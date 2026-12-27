@@ -64,6 +64,7 @@ Every AI coding agent implementing **any** sub-step below MUST follow these inva
 | `fracture.rs` | Voronoi glass shatter, lysis bubbles, shard floor bounces |
 | `ink.rs` | `ThemeConfig`, palette & hatching primitives |
 | `noise.rs` | Deterministic hash/FBM/curl noise, trauma shake |
+| `particles.rs` | 5,000-particle emitter engine & `f64` RK4 chaos attractor swarms (`Arc<ParticleBakeCache>`) |
 | `physics.rs` | `TimelineClock`, easing, camera evaluation, action kinematics |
 | `subtitles.rs` | `.srt` parser, responsive wrapping, Bangla/English pill rendering |
 | `text.rs` | `TextRenderer`, `fontdue` Latin + `rustybuzz` Bangla shaping |
@@ -106,8 +107,8 @@ Copy-paste prompt template:
 | **5** | **5.1** | Multi-Pass Quarter-Res Bloom & Emissive Buffer | `v2.2` | `[x]` | 1.1 |
 | | **5.2** | Chromatic Aberration, Zoom Blur, Flares & Grading | `v2.2` | `[ ]` | 5.1 |
 | | **5.3** | Z-Depth Camera Depth-of-Field (Rack Focus) | `v2.2` | `[ ]` | 1.4, 5.1 |
-| **6** | **6.1** | Deterministic 5,000-Particle Engine | `v2.2` | `[ ]` | 1.1, 5.1 |
-| | **6.2** | Math Attractors & Glowing Rainbow Ribbons (Lorenz) | `v2.2` | `[ ]` | 6.1 |
+| **6** | **6.1** | Deterministic 5,000-Particle Engine | `v2.2` | `[x]` | 1.1, 5.1 |
+| | **6.2** | Math Attractors & Glowing Rainbow Ribbons (Lorenz) | `v2.2` | `[x]` | 6.1 |
 | | **6.3** | Anime Weather VFX (Clouds, Lightning, Rain, Sakura) | `v2.2` | `[ ]` | 6.1, 5.1 |
 | **7** | **7.1** | Stepped On-2s / On-3s Clock & Pose-to-Pose Timing | `v2.5` | `[ ]` | 1.2 |
 | | **7.2** | Smear Frames & Elemental Blade Ribbons | `v2.5` | `[ ]` | 4.1, 5.1, 7.1 |

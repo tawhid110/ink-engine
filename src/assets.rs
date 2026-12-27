@@ -1,4 +1,4 @@
-use crate::schema::{KenBurns, LayerMeta, Scene, SchematicNode};
+use crate::schema::{KenBurns, LayerMeta, ParticleDrawShape, Scene, SchematicNode};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -80,16 +80,29 @@ impl AssetCache {
         Ok(arc)
     }
 
-    /// Pre-loads every file-backed `SchematicNode::Sprite` in `scene` once before rendering.
+    /// Pre-loads every file-backed `SchematicNode::Sprite` and custom particle sprite once before rendering.
     pub fn preload_for_scene(scene: &Scene) -> Result<Self, String> {
         let mut cache = Self::new();
         for node in &scene.schematics {
-            if let SchematicNode::Sprite { src, .. } = node {
-                if src.starts_with("mem://") {
-                    continue;
+            match node {
+                SchematicNode::Sprite { src, .. } => {
+                    if src.starts_with("mem://") {
+                        continue;
+                    }
+                    let resolved = resolve_asset_path(src, scene.base_dir.as_deref());
+                    cache.load_png_file(src, &resolved)?;
                 }
-                let resolved = resolve_asset_path(src, scene.base_dir.as_deref());
-                cache.load_png_file(src, &resolved)?;
+                SchematicNode::ParticleEmitter {
+                    draw_shape: ParticleDrawShape::CustomSprite(src),
+                    ..
+                } => {
+                    if src.starts_with("mem://") {
+                        continue;
+                    }
+                    let resolved = resolve_asset_path(src, scene.base_dir.as_deref());
+                    cache.load_png_file(src, &resolved)?;
+                }
+                _ => {}
             }
         }
         Ok(cache)

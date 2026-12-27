@@ -8,6 +8,7 @@ use crate::ink::{
     draw_shaded_polygon_with_path, draw_speed_lines, draw_theme_stroke, BackdropCache,
     GlowScratch, ThemeConfig,
 };
+use crate::particles::{self, ParticleBakeCache};
 use crate::physics::{
     eval_easing, eval_kinematic_state_pub, evaluate_actor_pose, evaluate_camera, CameraState,
     FrameTiming, ResolvedGait, TimelineClock, Vec2,
@@ -31,6 +32,7 @@ pub struct WorkerScratch {
     pub cfg: ThemeConfig,
     pub backdrop: Arc<BackdropCache>,
     pub assets: Arc<AssetCache>,
+    pub particle_bakes: Arc<ParticleBakeCache>,
     pub hatch_mask: Mask,
     pub glow: Option<GlowScratch>,
     pub postfx: Option<PostFxScratch>,
@@ -46,6 +48,7 @@ impl WorkerScratch {
         theme: Theme,
         backdrop: Arc<BackdropCache>,
         assets: Arc<AssetCache>,
+        particle_bakes: Arc<ParticleBakeCache>,
     ) -> Self {
         let cfg = ThemeConfig::for_theme(theme);
         let hatch_mask = Mask::new(out_w, out_h).expect("valid hatch mask resolution");
@@ -57,6 +60,7 @@ impl WorkerScratch {
             cfg,
             backdrop,
             assets,
+            particle_bakes,
             hatch_mask,
             glow,
             postfx: None,
@@ -165,7 +169,8 @@ impl RenderContext {
         let cfg = ThemeConfig::for_theme(theme);
         let preset = scene.resolved_depth_preset(theme);
         let backdrop = Arc::new(BackdropCache::new_with_depth(out_w, out_h, &cfg, preset));
-        let scratch = WorkerScratch::new(out_w, out_h, theme, backdrop, assets);
+        let particle_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(scene));
+        let scratch = WorkerScratch::new(out_w, out_h, theme, backdrop, assets, particle_bakes);
         let pixmap = Pixmap::new(out_w, out_h).expect("valid output resolution");
         Self { scratch, pixmap }
     }
@@ -370,6 +375,7 @@ pub fn render_frame_into_pixmap(
     let ground_y = scene.ground_y;
     let scene_duration = scene.duration;
     let shared_assets = Arc::clone(&scratch.assets);
+    let shared_bakes = Arc::clone(&scratch.particle_bakes);
     for item in world_items {
         match item.kind {
             WorldDrawKind::Schematic(idx) => {
@@ -392,6 +398,7 @@ pub fn render_frame_into_pixmap(
                         },
                         &mut sc.text,
                         &shared_assets,
+                        &shared_bakes,
                         &mut sc.sprite_scratch,
                         node,
                         idx as u32,
@@ -413,6 +420,7 @@ pub fn render_frame_into_pixmap(
                             None,
                             &mut scratch.text,
                             &shared_assets,
+                            &shared_bakes,
                             &mut scratch.sprite_scratch,
                             node,
                             idx as u32,
@@ -747,6 +755,7 @@ pub fn render_frame_into_pixmap(
                     },
                     &mut sc.text,
                     &shared_assets,
+                    &shared_bakes,
                     &mut sc.sprite_scratch,
                     node,
                     idx as u32,
@@ -1845,6 +1854,7 @@ fn draw_schematic_node(
     mut glow_buf: Option<&mut Pixmap>,
     text: &mut TextRenderer,
     assets: &AssetCache,
+    particle_bakes: &ParticleBakeCache,
     sprite_scratch: &mut Option<Pixmap>,
     node: &SchematicNode,
     idx: u32,
@@ -3073,6 +3083,74 @@ fn draw_schematic_node(
                 }
             }
         }
+        SchematicNode::ParticleEmitter {
+            id,
+            center,
+            shape,
+            motion,
+            draw_shape,
+            count,
+            lifetime,
+            size,
+            color_stops,
+            color_ramp,
+            seed,
+            meta,
+        } => {
+            particles::draw_particle_emitter(
+                pixmap,
+                assets,
+                particle_bakes,
+                id,
+                *center,
+                shape,
+                motion,
+                draw_shape,
+                *count,
+                *lifetime,
+                *size,
+                color_stops,
+                *color_ramp,
+                *seed,
+                meta,
+                timing.real_time,
+                xform,
+            );
+        }
+        SchematicNode::AttractorSwarm {
+            id,
+            center,
+            scale,
+            trail_len,
+            line_width,
+            color_ramp,
+            custom_stops,
+            yaw_deg,
+            yaw_deg_per_s,
+            pitch_deg,
+            fov_deg,
+            meta,
+            ..
+        } => {
+            particles::draw_attractor_swarm(
+                pixmap,
+                particle_bakes,
+                id,
+                *center,
+                *scale,
+                *trail_len,
+                *line_width,
+                *color_ramp,
+                custom_stops,
+                *yaw_deg,
+                *yaw_deg_per_s,
+                *pitch_deg,
+                *fov_deg,
+                meta,
+                timing.real_time,
+                xform,
+            );
+        }
     }
 }
 
@@ -3168,6 +3246,7 @@ where
         &cfg,
         preset,
     ));
+    let shared_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(scene));
     // Bounded batch (`batch_size = num_threads`) keeps Peak RAM tightly bounded on 1080p runs.
     let batch_size = num_threads.min(total_frames as usize).max(1);
     let mut batch_pixmaps: Vec<Pixmap> = (0..batch_size)
@@ -3184,6 +3263,7 @@ where
         let count = ((end_f - cursor) as usize).min(batch_size);
         let bd = Arc::clone(&shared_backdrop);
         let assets = Arc::clone(&shared_assets);
+        let bakes = Arc::clone(&shared_bakes);
         pool.install(|| {
             batch_pixmaps[..count]
                 .par_iter_mut()
@@ -3196,6 +3276,7 @@ where
                             theme,
                             Arc::clone(&bd),
                             Arc::clone(&assets),
+                            Arc::clone(&bakes),
                         )
                     },
                     |scratch, (offset, pix)| {
@@ -3917,5 +3998,70 @@ beats:
         })
         .unwrap();
         assert_eq!(f_on.data(), rayon_hit.unwrap().as_slice());
+    }
+
+    #[test]
+    fn particles_and_lorenz_swarm_rayon_byte_identical() {
+        let yaml = r##"
+title: "Particles & Lorenz Rayon"
+version: 2
+theme: kurzgesagt_vector
+width: 640
+height: 360
+fps: 30
+parallax: false
+postfx:
+  bloom:
+    enabled: true
+    threshold: 0.45
+    intensity: 1.15
+    radius: 1.2
+environment:
+  - kind: particle_emitter
+    id: sparks
+    at: [180, 180]
+    shape: point
+    motion: { burst: { speed: 180, spread_deg: 360, gravity: 80 } }
+    draw_shape: streak
+    count: 1000
+    lifetime: 1.8
+    size: 2.2
+    color_stops: ["#FFFFFF", "#FFE066", "#FF5522", "#44001100"]
+    blend_mode: add
+    emissive: 1.0
+  - kind: attractor_swarm
+    id: chaos
+    at: [440, 180]
+    attractor: lorenz
+    count: 200
+    epsilon: 0.0005
+    trail_len: 32
+    line_width: 1.6
+    color_ramp: rainbow_spectrum
+    yaw_deg_per_s: 11.0
+    pitch_deg: 18.0
+    scale: 6.0
+    blend_mode: add
+    emissive: 1.1
+beats:
+  - label: "FLOW"
+    duration: 2.5
+    verbs: []
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+
+        let target_frame = 45u32; // t = 1.5s
+        let single = render_single_frame_with_subtitles(&scene, 1.5, None, None);
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 41, 49, 4, None, |f, pix| {
+            if f == target_frame {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
     }
 }

@@ -220,6 +220,175 @@ fn default_shadow_color() -> String {
 fn default_shadow_blur() -> f32 {
     6.0
 }
+fn default_180() -> f32 {
+    180.0
+}
+fn default_260() -> f32 {
+    260.0
+}
+fn default_360() -> f32 {
+    360.0
+}
+fn default_curl_freq() -> f32 {
+    0.008
+}
+fn default_rise() -> f32 {
+    45.0
+}
+fn default_rain_speed() -> f32 {
+    900.0
+}
+fn default_rain_angle() -> f32 {
+    14.0
+}
+fn default_rain_width() -> f32 {
+    1200.0
+}
+fn default_rain_height() -> f32 {
+    1920.0
+}
+fn default_particle_count() -> u32 {
+    250
+}
+fn default_1_8() -> f32 {
+    1.8
+}
+fn default_particle_ramp() -> ColorRampKind {
+    ColorRampKind::Thermal
+}
+fn default_attractor_count() -> u32 {
+    500
+}
+fn default_epsilon() -> f32 {
+    0.0005
+}
+fn default_trail_len() -> u32 {
+    52
+}
+fn default_line_width() -> f32 {
+    2.2
+}
+fn default_yaw_deg_per_s() -> f32 {
+    12.0
+}
+fn default_pitch_deg() -> f32 {
+    18.0
+}
+fn default_fov_deg() -> f32 {
+    50.0
+}
+fn default_attractor_scale() -> f32 {
+    21.0
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmitterShape {
+    #[default]
+    Point,
+    Line {
+        to: [f32; 2],
+    },
+    Circle {
+        #[serde(default = "default_42")]
+        radius: f32,
+    },
+    Rect {
+        size: [f32; 2],
+    },
+    Path {
+        points: Vec<[f32; 2]>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleMotion {
+    Burst {
+        #[serde(default = "default_220")]
+        speed: f32,
+        #[serde(default = "default_360")]
+        spread_deg: f32,
+        #[serde(default = "default_180")]
+        gravity: f32,
+    },
+    Fountain {
+        #[serde(default = "default_220")]
+        speed: f32,
+        #[serde(default = "default_68")]
+        spread_deg: f32,
+        #[serde(default = "default_260")]
+        gravity: f32,
+    },
+    CurlDrift {
+        #[serde(default = "default_68")]
+        speed: f32,
+        #[serde(default = "default_curl_freq")]
+        freq: f32,
+        #[serde(default = "default_rise")]
+        rise: f32,
+    },
+    Rain {
+        #[serde(default = "default_rain_speed")]
+        speed: f32,
+        #[serde(default = "default_rain_angle")]
+        angle_deg: f32,
+        #[serde(default = "default_rain_width")]
+        width: f32,
+        #[serde(default = "default_rain_height")]
+        height: f32,
+    },
+    Vortex {
+        #[serde(default = "default_180")]
+        swirl_speed: f32,
+        #[serde(default = "default_42")]
+        radial_pull: f32,
+    },
+}
+
+impl Default for ParticleMotion {
+    fn default() -> Self {
+        ParticleMotion::Burst {
+            speed: 220.0,
+            spread_deg: 360.0,
+            gravity: 180.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleDrawShape {
+    #[default]
+    SoftDot,
+    SharpCircle,
+    Streak,
+    Petal,
+    Diamond,
+    Spark,
+    CustomSprite(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttractorKind {
+    #[default]
+    Lorenz,
+    Aizawa,
+    Thomas,
+    Rossler,
+    DoublePendulum,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorRampKind {
+    #[default]
+    RainbowSpectrum,
+    Thermal,
+    CyberNeon,
+    CustomStops,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -971,6 +1140,62 @@ pub enum SchematicNode {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    ParticleEmitter {
+        id: String,
+        center: [f32; 2],
+        #[serde(default)]
+        shape: EmitterShape,
+        #[serde(default)]
+        motion: ParticleMotion,
+        #[serde(default)]
+        draw_shape: ParticleDrawShape,
+        #[serde(default = "default_particle_count")]
+        count: u32,
+        #[serde(default = "default_1_8")]
+        lifetime: f32,
+        #[serde(default = "default_3_5")]
+        size: f32,
+        #[serde(default)]
+        color_stops: Vec<String>,
+        #[serde(default = "default_particle_ramp")]
+        color_ramp: ColorRampKind,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    AttractorSwarm {
+        id: String,
+        center: [f32; 2],
+        #[serde(default)]
+        attractor: AttractorKind,
+        #[serde(default = "default_attractor_count")]
+        count: u32,
+        #[serde(default = "default_epsilon")]
+        epsilon: f32,
+        #[serde(default = "default_trail_len")]
+        trail_len: u32,
+        #[serde(default = "default_line_width")]
+        line_width: f32,
+        #[serde(default)]
+        color_ramp: ColorRampKind,
+        #[serde(default)]
+        custom_stops: Vec<String>,
+        #[serde(default)]
+        yaw_deg: f32,
+        #[serde(default = "default_yaw_deg_per_s")]
+        yaw_deg_per_s: f32,
+        #[serde(default = "default_pitch_deg")]
+        pitch_deg: f32,
+        #[serde(default = "default_fov_deg")]
+        fov_deg: f32,
+        #[serde(default = "default_attractor_scale")]
+        scale: f32,
+        #[serde(default = "default_one")]
+        time_scale: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
 }
 
 impl SchematicNode {
@@ -990,7 +1215,9 @@ impl SchematicNode {
             | SchematicNode::CalloutBox { id, .. }
             | SchematicNode::Waveform { id, .. }
             | SchematicNode::Bracket { id, .. }
-            | SchematicNode::Sprite { id, .. } => id.as_str(),
+            | SchematicNode::Sprite { id, .. }
+            | SchematicNode::ParticleEmitter { id, .. }
+            | SchematicNode::AttractorSwarm { id, .. } => id.as_str(),
         }
     }
 
@@ -1010,7 +1237,9 @@ impl SchematicNode {
             | SchematicNode::CalloutBox { meta, .. }
             | SchematicNode::Waveform { meta, .. }
             | SchematicNode::Bracket { meta, .. }
-            | SchematicNode::Sprite { meta, .. } => meta,
+            | SchematicNode::Sprite { meta, .. }
+            | SchematicNode::ParticleEmitter { meta, .. }
+            | SchematicNode::AttractorSwarm { meta, .. } => meta,
         }
     }
 
@@ -1030,7 +1259,9 @@ impl SchematicNode {
             | SchematicNode::CalloutBox { meta, .. }
             | SchematicNode::Waveform { meta, .. }
             | SchematicNode::Bracket { meta, .. }
-            | SchematicNode::Sprite { meta, .. } => meta,
+            | SchematicNode::Sprite { meta, .. }
+            | SchematicNode::ParticleEmitter { meta, .. }
+            | SchematicNode::AttractorSwarm { meta, .. } => meta,
         }
     }
 
@@ -1042,7 +1273,9 @@ impl SchematicNode {
             | SchematicNode::MembraneOrb { center, .. }
             | SchematicNode::CutawayLens { center, .. }
             | SchematicNode::SynapseReceptor { center, .. }
-            | SchematicNode::Sprite { center, .. } => *center,
+            | SchematicNode::Sprite { center, .. }
+            | SchematicNode::ParticleEmitter { center, .. }
+            | SchematicNode::AttractorSwarm { center, .. } => *center,
             SchematicNode::Pipe { points, .. } | SchematicNode::Vessel { points, .. } => {
                 if points.is_empty() {
                     [0.0, 0.0]
@@ -1773,6 +2006,87 @@ impl Scene {
                     }
                     if let Err(e) = crate::assets::validate_png_source(src, self.base_dir.as_deref()) {
                         errs.push(format!("{}: {}", lbl, e));
+                    }
+                }
+                SchematicNode::ParticleEmitter {
+                    id,
+                    center,
+                    draw_shape,
+                    count,
+                    lifetime,
+                    size,
+                    color_stops,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] particle_emitter '{}'", i, id);
+                    if !center[0].is_finite() || !center[1].is_finite() {
+                        errs.push(format!("{}: center must be finite", lbl));
+                    }
+                    if *count == 0 || *count > 10_000 {
+                        errs.push(format!("{}: count must be in 1..=10000 (got {})", lbl, count));
+                    }
+                    if !lifetime.is_finite() || *lifetime <= 0.0 {
+                        errs.push(format!("{}: lifetime must be finite and > 0.0 (got {})", lbl, lifetime));
+                    }
+                    if !size.is_finite() || *size <= 0.0 {
+                        errs.push(format!("{}: size must be finite and > 0.0 (got {})", lbl, size));
+                    }
+                    for cs in color_stops {
+                        if let Err(e) = crate::subtitles::parse_subtitle_color(cs) {
+                            errs.push(format!("{}: invalid color_stop '{}' ({})", lbl, cs, e));
+                        }
+                    }
+                    if let ParticleDrawShape::CustomSprite(src) = draw_shape {
+                        if let Err(e) = crate::assets::validate_png_source(src, self.base_dir.as_deref()) {
+                            errs.push(format!("{}: custom_sprite {}", lbl, e));
+                        }
+                    }
+                }
+                SchematicNode::AttractorSwarm {
+                    id,
+                    center,
+                    count,
+                    epsilon,
+                    trail_len,
+                    line_width,
+                    custom_stops,
+                    yaw_deg,
+                    yaw_deg_per_s,
+                    pitch_deg,
+                    fov_deg,
+                    scale,
+                    time_scale,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] attractor_swarm '{}'", i, id);
+                    if !center[0].is_finite() || !center[1].is_finite() {
+                        errs.push(format!("{}: center must be finite", lbl));
+                    }
+                    if *count == 0 || *count > 5_000 {
+                        errs.push(format!("{}: count must be in 1..=5000 (got {})", lbl, count));
+                    }
+                    if !epsilon.is_finite() || *epsilon < 0.0 {
+                        errs.push(format!("{}: epsilon must be finite and >= 0.0 (got {})", lbl, epsilon));
+                    }
+                    if *trail_len > 240 {
+                        errs.push(format!("{}: trail_len must be <= 240 (got {})", lbl, trail_len));
+                    }
+                    if !line_width.is_finite() || *line_width <= 0.0 {
+                        errs.push(format!("{}: line_width must be finite and > 0.0 (got {})", lbl, line_width));
+                    }
+                    if !scale.is_finite() || *scale <= 0.0 {
+                        errs.push(format!("{}: scale must be finite and > 0.0 (got {})", lbl, scale));
+                    }
+                    if !time_scale.is_finite() || *time_scale <= 0.0 {
+                        errs.push(format!("{}: time_scale must be finite and > 0.0 (got {})", lbl, time_scale));
+                    }
+                    if !yaw_deg.is_finite() || !yaw_deg_per_s.is_finite() || !pitch_deg.is_finite() || !fov_deg.is_finite() {
+                        errs.push(format!("{}: yaw/pitch/fov must be finite", lbl));
+                    }
+                    for cs in custom_stops {
+                        if let Err(e) = crate::subtitles::parse_subtitle_color(cs) {
+                            errs.push(format!("{}: invalid custom_stop '{}' ({})", lbl, cs, e));
+                        }
                     }
                 }
             }

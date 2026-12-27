@@ -7,6 +7,7 @@ mod dsl;
 mod fracture;
 mod ink;
 mod noise;
+mod particles;
 mod physics;
 mod postfx;
 #[cfg(feature = "preview")]

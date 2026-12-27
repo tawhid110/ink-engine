@@ -1,10 +1,11 @@
 use crate::bio;
 use crate::physics::{self, Vec2};
 use crate::schema::{
-    AccentColor, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset, BioAction,
-    BioAgent, BioKind, BreakEvent, BreakMode, CameraBeat, CameraTracks, DepthPreset, DropShadow,
-    Easing, GaitMode, Headgear, KenBurns, LayerMeta, PostFxSpec, ReceptorMode, Scene,
-    SchematicNode, SpriteFilterQuality, Theme,
+    AccentColor, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset, AttractorKind,
+    BioAction, BioAgent, BioKind, BreakEvent, BreakMode, CameraBeat, CameraTracks, ColorRampKind,
+    DepthPreset, DropShadow, Easing, EmitterShape, GaitMode, Headgear, KenBurns, LayerMeta,
+    ParticleDrawShape, ParticleMotion, PostFxSpec, ReceptorMode, Scene, SchematicNode,
+    SpriteFilterQuality, Theme,
 };
 use crate::timeline::{CurveKind, Keyframe};
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,42 @@ fn default_220() -> f32 {
 }
 fn default_1_2() -> f32 {
     1.2
+}
+fn default_particle_count() -> u32 {
+    250
+}
+fn default_1_8() -> f32 {
+    1.8
+}
+fn default_particle_ramp() -> ColorRampKind {
+    ColorRampKind::Thermal
+}
+fn default_attractor_count() -> u32 {
+    500
+}
+fn default_epsilon() -> f32 {
+    0.0005
+}
+fn default_trail_len() -> u32 {
+    52
+}
+fn default_line_width() -> f32 {
+    2.2
+}
+fn default_yaw_deg_per_s() -> f32 {
+    12.0
+}
+fn default_pitch_deg() -> f32 {
+    18.0
+}
+fn default_fov_deg() -> f32 {
+    50.0
+}
+fn default_attractor_scale() -> f32 {
+    21.0
+}
+fn default_one() -> f32 {
+    1.0
 }
 fn default_68() -> f32 {
     68.0
@@ -374,6 +411,62 @@ pub enum EnvProp {
         ken_burns: Option<KenBurns>,
         #[serde(default)]
         filter_quality: SpriteFilterQuality,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    ParticleEmitter {
+        id: String,
+        at: AnchorRef,
+        #[serde(default)]
+        shape: EmitterShape,
+        #[serde(default)]
+        motion: ParticleMotion,
+        #[serde(default)]
+        draw_shape: ParticleDrawShape,
+        #[serde(default = "default_particle_count")]
+        count: u32,
+        #[serde(default = "default_1_8")]
+        lifetime: f32,
+        #[serde(default = "default_3_5")]
+        size: f32,
+        #[serde(default)]
+        color_stops: Vec<String>,
+        #[serde(default = "default_particle_ramp")]
+        color_ramp: ColorRampKind,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    AttractorSwarm {
+        id: String,
+        at: AnchorRef,
+        #[serde(default)]
+        attractor: AttractorKind,
+        #[serde(default = "default_attractor_count")]
+        count: u32,
+        #[serde(default = "default_epsilon")]
+        epsilon: f32,
+        #[serde(default = "default_trail_len")]
+        trail_len: u32,
+        #[serde(default = "default_line_width")]
+        line_width: f32,
+        #[serde(default)]
+        color_ramp: ColorRampKind,
+        #[serde(default)]
+        custom_stops: Vec<String>,
+        #[serde(default)]
+        yaw_deg: f32,
+        #[serde(default = "default_yaw_deg_per_s")]
+        yaw_deg_per_s: f32,
+        #[serde(default = "default_pitch_deg")]
+        pitch_deg: f32,
+        #[serde(default = "default_fov_deg")]
+        fov_deg: f32,
+        #[serde(default = "default_attractor_scale")]
+        scale: f32,
+        #[serde(default = "default_one")]
+        time_scale: f32,
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
@@ -1425,6 +1518,76 @@ pub fn compile_beatsheet_with_base_dir(
                     shadow: shadow.clone(),
                     ken_burns: ken_burns.clone(),
                     filter_quality: *filter_quality,
+                    meta: meta.clone(),
+                });
+            }
+            EnvProp::ParticleEmitter {
+                id,
+                at,
+                shape,
+                motion,
+                draw_shape,
+                count,
+                lifetime,
+                size,
+                color_stops,
+                color_ramp,
+                seed,
+                meta,
+            } => {
+                let c = spatial.resolve(at)?;
+                spatial.entity_pos.insert(id_key(id).to_string(), c);
+                schematics.push(SchematicNode::ParticleEmitter {
+                    id: id_key(id).to_string(),
+                    center: c,
+                    shape: shape.clone(),
+                    motion: motion.clone(),
+                    draw_shape: draw_shape.clone(),
+                    count: *count,
+                    lifetime: *lifetime,
+                    size: *size,
+                    color_stops: color_stops.clone(),
+                    color_ramp: *color_ramp,
+                    seed: *seed,
+                    meta: meta.clone(),
+                });
+            }
+            EnvProp::AttractorSwarm {
+                id,
+                at,
+                attractor,
+                count,
+                epsilon,
+                trail_len,
+                line_width,
+                color_ramp,
+                custom_stops,
+                yaw_deg,
+                yaw_deg_per_s,
+                pitch_deg,
+                fov_deg,
+                scale,
+                time_scale,
+                meta,
+            } => {
+                let c = spatial.resolve(at)?;
+                spatial.entity_pos.insert(id_key(id).to_string(), c);
+                schematics.push(SchematicNode::AttractorSwarm {
+                    id: id_key(id).to_string(),
+                    center: c,
+                    attractor: *attractor,
+                    count: *count,
+                    epsilon: *epsilon,
+                    trail_len: *trail_len,
+                    line_width: *line_width,
+                    color_ramp: *color_ramp,
+                    custom_stops: custom_stops.clone(),
+                    yaw_deg: *yaw_deg,
+                    yaw_deg_per_s: *yaw_deg_per_s,
+                    pitch_deg: *pitch_deg,
+                    fov_deg: *fov_deg,
+                    scale: *scale,
+                    time_scale: *time_scale,
                     meta: meta.clone(),
                 });
             }
