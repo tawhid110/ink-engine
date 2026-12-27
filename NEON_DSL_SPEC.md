@@ -78,6 +78,11 @@ All `EnvProp` entries accept `active_color` **or** alias `color`.
 | `sprite` | `id`, `src` (relative PNG path or `mem://` key), `at`, `size?` (`[w, h]`; `0` preserves aspect), `pivot` (`[0.5, 0.5]`), `flip_x` (`false`), `flip_y` (`false`), `rot_deg` (`0`), `tint?`, `tint_amount` (`0`), `shadow?` (`{ offset, color, blur }`), `ken_burns?` (`{ start_scale, end_scale, start_offset, end_offset, t_start?, t_end? }`), `filter_quality` (`nearest` \| `bilinear` \| `bicubic`) |
 | `particle_emitter` | `id`, `at`, `shape` (`point` \| `{ line: { to } }` \| `{ circle: { radius } }` \| `{ rect: { size } }` \| `{ path: { points } }`), `motion` (`burst` \| `fountain` \| `curl_drift` \| `rain` \| `vortex`), `draw_shape` (`soft_dot` \| `sharp_circle` \| `streak` \| `petal` \| `diamond` \| `spark` \| `{ custom_sprite: path }`), `count` (`250`, `1..=10000`), `lifetime` (`1.8`), `size` (`3.5`), `color_stops` (`[]`), `color_ramp` (`thermal`), `seed` (`0`) |
 | `attractor_swarm` | `id`, `at`, `attractor` (`lorenz` \| `aizawa` \| `thomas` \| `rossler` \| `double_pendulum`), `count` (`500`, `1..=5000`), `epsilon` (`0.0005`), `trail_len` (`52`, `<=240`), `line_width` (`2.2`), `color_ramp` (`rainbow_spectrum` \| `thermal` \| `cyber_neon` \| `custom_stops`), `custom_stops` (`[]`), `yaw_deg` (`0`), `yaw_deg_per_s` (`12`), `pitch_deg` (`18`), `fov_deg` (`50`), `scale` (`21`), `time_scale` (`1.0`), `prewarm_s` (`0.0`) |
+| `storm_clouds` | `id`, `storminess` (`0.75`, `0..=1`, animatable via `animate` `prop: storminess`), `wind_speed` (`38`), `coverage` (`0.78`), `sky_height` (`0.48`), `layers` (`3`, `1..=6`), `seed` (`0`) |
+| `lightning` | `id`, `from`, `to`, `color` (`"#A8F0FF"`), `strike_at` (`[]`), `flash_frames` (`2`), `duration` (`0.42`), `branch_depth` (`3`), `jaggedness` (`0.24`), `width` (`7.5`), `ambient_flash` (`0.38`), `seed` (`0`) |
+| `rain` | `id`, `intensity` (`0.75`), `angle_deg` (`14`), `ground_y?`, `color` (`"#CFE8FF"`), `splash_ripples` (`true`), `seed` (`0`) |
+| `sakura` | `id`, `style` (`sakura` \| `snow` \| `embers`), `count` (`160`, `1..=2000`), `wind_x` (`42`), `fall_speed` (`95`), `size` (`9`), `color` (`"#FFB7D5"`), `secondary_color?` (`"#FFE6F0"`), `dof_foreground` (`true`), `seed` (`0`) |
+| `snow` / `embers` | Convenience aliases compiling to `sakura` with tuned defaults (`snow`: `#F0F8FF`, `fall_speed: 62`; `embers`: `#FF6B1A`/`#FFE066`, `fall_speed: -125`) |
 | `vessel` | `id`, `points?`, `radius` (`95`), `active_color` (`"crimson"`), `flow_speed` (`0`) |
 | `tissue_layer` | `id`, `rect?` or (`at?`, `width?`, `height?`), `rows` (`3`), `active_color` (`"coral"`), `breach_x?`, `breach_width` (`0`) |
 | `cutaway_lens` | `id`, `at`, `radius` (`250`), `label` (`""`), `active_color` (`"cyan"`) |
@@ -125,7 +130,7 @@ Every `environment[]` prop, `cast[]` member, `enter`, and `spawn_bio` accepts op
 | `show` | `target`, `fade` (`0.0`) — sets `t_in`/`fade_in` (or fades opacity up) |
 | `hide` | `target`, `fade` (`0.0`) — sets `t_out = t_start + fade` and `fade_out = fade` |
 | `fade` | `target`, `to`, `from?`, `curve?` (`ease_in_out`) |
-| `animate` | `target` (entity id, `"camera"`, or `"postfx"`), `prop` (`pos` \| `scale` \| `rot_deg` \| `opacity` \| `emissive` \| `tint_amount` \| `bloom_intensity` \| `chromatic_aberration` \| `zoom` \| `shake`), `to`, `from?`, `curve?` |
+| `animate` | `target` (entity id, `"camera"`, `"postfx"`, or `storm_clouds` id), `prop` (`pos` \| `scale` \| `rot_deg` \| `opacity` \| `emissive` \| `tint_amount` \| `bloom_intensity` \| `chromatic_aberration` \| `zoom` \| `shake` \| `storminess`), `to`, `from?`, `curve?` |
 
 ### Anime / Mechanical Verbs
 | `verb` | Fields & Defaults |

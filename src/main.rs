@@ -18,6 +18,7 @@ mod subtitles;
 mod text;
 mod timeline;
 mod vfx;
+mod weather;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use physics::TimelineClock;

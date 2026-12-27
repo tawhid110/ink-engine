@@ -69,6 +69,7 @@ Every AI coding agent implementing **any** sub-step below MUST follow these inva
 | `subtitles.rs` | `.srt` parser, responsive wrapping, Bangla/English pill rendering |
 | `text.rs` | `TextRenderer`, `fontdue` Latin + `rustybuzz` Bangla shaping |
 | `vfx.rs` | Slash arcs, sparks, dust puffs, speedlines, impact flash |
+| `weather.rs` | Anime weather VFX (`storm_clouds`, branching emissive `lightning` + ambient flash, 3-plane `rain` + splash ripples, `sakura` / `snow` / `embers` 3D-tumbled drift with DOF bokeh) |
 | `audio.rs` | Pure-Rust 44.1 kHz stereo procedural `--auto-sfx` Foley synthesizer |
 | `preview.rs` | Optional Win32 live preview (`--features preview`) |
 
@@ -109,7 +110,7 @@ Copy-paste prompt template:
 | | **5.3** | Z-Depth Camera Depth-of-Field (Rack Focus) | `v2.2` | `[ ]` | 1.4, 5.1 |
 | **6** | **6.1** | Deterministic 5,000-Particle Engine | `v2.2` | `[x]` | 1.1, 5.1 |
 | | **6.2** | Math Attractors & Glowing Rainbow Ribbons (Lorenz) | `v2.2` | `[x]` | 6.1 |
-| | **6.3** | Anime Weather VFX (Clouds, Lightning, Rain, Sakura) | `v2.2` | `[ ]` | 6.1, 5.1 |
+| | **6.3** | Anime Weather VFX (Clouds, Lightning, Rain, Sakura) | `v2.2` | `[x]` | 6.1, 5.1 |
 | **7** | **7.1** | Stepped On-2s / On-3s Clock & Pose-to-Pose Timing | `v2.5` | `[ ]` | 1.2 |
 | | **7.2** | Smear Frames & Elemental Blade Ribbons | `v2.5` | `[ ]` | 4.1, 5.1, 7.1 |
 | | **7.3** | Yutapon Debris Cubes & Kanada Cel Smoke | `v2.5` | `[ ]` | 1.4, 4.4, 7.1 |

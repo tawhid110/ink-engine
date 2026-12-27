@@ -18,6 +18,7 @@ use crate::schema::{BlendMode2D, Easing, LayerMeta, Scene, SchematicNode, Theme}
 use crate::subtitles::{draw_subtitles, SubtitleTrack};
 use crate::text::{FontStyle, TextRenderer};
 use crate::vfx;
+use crate::weather;
 use rayon::prelude::*;
 use std::f32::consts::PI;
 use std::sync::Arc;
@@ -376,6 +377,8 @@ pub fn render_frame_into_pixmap(
 
     let ground_y = scene.ground_y;
     let scene_duration = scene.duration;
+    let scene_dims = (scene.width as f32, scene.height as f32);
+    let scene_fps = scene.fps as f32;
     let shared_assets = Arc::clone(&scratch.assets);
     let shared_bakes = Arc::clone(&scratch.particle_bakes);
     for item in world_items {
@@ -409,6 +412,8 @@ pub fn render_frame_into_pixmap(
                         timing,
                         ground_y,
                         scene_duration,
+                        scene_dims,
+                        scene_fps,
                         &sc.cfg,
                         boil_step,
                         ixf,
@@ -437,6 +442,8 @@ pub fn render_frame_into_pixmap(
                                 timing,
                                 ground_y,
                                 scene_duration,
+                                scene_dims,
+                                scene_fps,
                                 &scratch.cfg,
                                 boil_step,
                                 igxf,
@@ -790,6 +797,8 @@ pub fn render_frame_into_pixmap(
                     timing,
                     ground_y,
                     scene_duration,
+                    scene_dims,
+                    scene_fps,
                     &sc.cfg,
                     boil_step,
                     ixf,
@@ -816,6 +825,11 @@ pub fn render_frame_into_pixmap(
                 scene.postfx.bloom.enabled,
             );
         }
+    }
+
+    // 11a'. Synchronized lightning ambient screen flash (applied post-bloom so only bolts bloom)
+    if let Some((rgb, strength)) = weather::compute_scene_lightning_flash(scene, timing.real_time) {
+        weather::apply_lightning_ambient_flash(pixmap, rgb, strength);
     }
 
     // 11b. Optional bilingual Bangla + English SRT subtitle pill (on top of scene + HUD + glow)
@@ -1890,6 +1904,8 @@ fn draw_schematic_node(
     timing: FrameTiming,
     ground_y: f32,
     scene_duration: f32,
+    scene_dims: (f32, f32),
+    scene_fps: f32,
     cfg: &ThemeConfig,
     boil_step: u32,
     xform: Transform,
@@ -3164,6 +3180,114 @@ fn draw_schematic_node(
                 xform,
             );
         }
+        SchematicNode::StormClouds {
+            storminess,
+            storminess_track,
+            wind_speed,
+            coverage,
+            sky_height,
+            layers,
+            seed,
+            ..
+        } => {
+            let eff_storminess = storminess_track.eval(timing.real_time, *storminess);
+            weather::draw_storm_clouds(
+                pixmap,
+                scene_dims.0,
+                scene_dims.1,
+                eff_storminess,
+                *wind_speed,
+                *coverage,
+                *sky_height,
+                *layers,
+                *seed,
+                timing.real_time,
+                cfg,
+                xform,
+            );
+        }
+        SchematicNode::Lightning {
+            from,
+            to,
+            color,
+            strike_at,
+            flash_frames,
+            duration,
+            branch_depth,
+            jaggedness,
+            width,
+            seed,
+            ..
+        } => {
+            weather::draw_lightning(
+                pixmap,
+                *from,
+                *to,
+                color,
+                strike_at,
+                *flash_frames,
+                *duration,
+                *branch_depth,
+                *jaggedness,
+                *width,
+                *seed,
+                timing.real_time,
+                scene_fps,
+                xform,
+            );
+        }
+        SchematicNode::Rain {
+            intensity,
+            angle_deg,
+            ground_y: rain_ground_y,
+            color,
+            splash_ripples,
+            seed,
+            ..
+        } => {
+            weather::draw_rain(
+                pixmap,
+                scene_dims.0,
+                scene_dims.1,
+                rain_ground_y.unwrap_or(ground_y),
+                *intensity,
+                *angle_deg,
+                color,
+                *splash_ripples,
+                *seed,
+                timing.real_time,
+                xform,
+            );
+        }
+        SchematicNode::Sakura {
+            style,
+            count,
+            wind_x,
+            fall_speed,
+            size,
+            color,
+            secondary_color,
+            dof_foreground,
+            seed,
+            ..
+        } => {
+            weather::draw_sakura_drift(
+                pixmap,
+                scene_dims.0,
+                scene_dims.1,
+                *style,
+                *count,
+                *wind_x,
+                *fall_speed,
+                *size,
+                color,
+                secondary_color.as_deref(),
+                *dof_foreground,
+                *seed,
+                timing.real_time,
+                xform,
+            );
+        }
     }
 }
 
@@ -4076,5 +4200,73 @@ beats:
         })
         .unwrap();
         assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
+    }
+
+    #[test]
+    fn step6_3_weather_vfx_dsl_and_rayon_deterministic() {
+        let yaml = r##"
+title: "Weather VFX Rayon Determinism"
+version: 2
+theme: kurzgesagt_vector
+width: 540
+height: 960
+fps: 30
+postfx:
+  bloom:
+    enabled: true
+    threshold: 0.65
+    intensity: 0.95
+    radius: 1.2
+environment:
+  - { kind: storm_clouds, id: sky, storminess: 0.15, wind_speed: 45, layers: 3, z_index: -3, seed: 11 }
+  - { kind: rain, id: downpour, intensity: 0.9, angle_deg: 14, ground_y: 720, z_index: 1, seed: 22 }
+  - { kind: lightning, id: bolt1, from: [310, 140], to: [250, 720], color: "#A8F0FF", strike_at: [1.0, 2.2], flash_frames: 2, duration: 0.42, emissive: 1.35, z_index: 0, seed: 33 }
+  - { kind: sakura, id: petals, count: 60, wind_x: 35, fall_speed: 85, size: 8, z_index: 2, seed: 44 }
+  - { kind: snow, id: flurries, count: 40, z_index: 3, seed: 55 }
+  - { kind: embers, id: sparks, count: 35, blend_mode: add, emissive: 0.8, z_index: 4, seed: 66 }
+beats:
+  - label: "STORM_BUILD"
+    duration: 2.6
+    verbs:
+      - { verb: animate, target: sky, prop: storminess, from: 0.05, to: 0.95, curve: ease_in_out }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        scene.validate().expect("weather scene validates cleanly");
+
+        // Compare both calm (t=0.3s) and peak lightning strike (t=1.0s) frames: 1T vs 4T rayon
+        let clock = TimelineClock::build(&scene);
+        for &(frame, t) in &[(9u32, 0.3f32), (30u32, 1.0f32)] {
+            let single = render_single_frame_with_subtitles(&scene, t, None, None);
+            let mut rayon_hit: Option<Vec<u8>> = None;
+            render_frames(
+                &scene,
+                &clock,
+                None,
+                frame.saturating_sub(2),
+                frame + 3,
+                4,
+                None,
+                |f, pix| {
+                    if f == frame {
+                        rayon_hit = Some(pix.data().to_vec());
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                single.data(),
+                rayon_hit.unwrap().as_slice(),
+                "frame {} (t={}s) must be byte-identical across 1T and 4T rayon",
+                frame,
+                t
+            );
+        }
+
+        // Peak lightning strike frame must visibly differ from pre-strike frame due to bolt + flash
+        let pre = render_single_frame_with_subtitles(&scene, 0.9333, None, None);
+        let peak = render_single_frame_with_subtitles(&scene, 1.0, None, None);
+        assert_ne!(pre.data(), peak.data(), "lightning strike must visibly illuminate the frame");
     }
 }

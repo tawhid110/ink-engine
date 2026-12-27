@@ -5,9 +5,9 @@ use crate::schema::{
     BioAction, BioAgent, BioKind, BreakEvent, BreakMode, CameraBeat, CameraTracks, ColorRampKind,
     DepthPreset, DropShadow, Easing, EmitterShape, GaitMode, Headgear, KenBurns, LayerMeta,
     ParticleDrawShape, ParticleMotion, PostFxSpec, ReceptorMode, Scene, SchematicNode,
-    SpriteFilterQuality, Theme,
+    SpriteFilterQuality, Theme, WeatherDriftStyle,
 };
-use crate::timeline::{CurveKind, Keyframe};
+use crate::timeline::{CurveKind, Keyframe, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -147,6 +147,99 @@ fn default_pivot() -> [f32; 2] {
 }
 fn default_force() -> f32 {
     1.0
+}
+fn default_storminess() -> f32 {
+    0.75
+}
+fn default_wind_speed() -> f32 {
+    38.0
+}
+fn default_cloud_coverage() -> f32 {
+    0.78
+}
+fn default_sky_height() -> f32 {
+    0.48
+}
+fn default_cloud_layers() -> u32 {
+    3
+}
+fn default_lightning_color() -> String {
+    "#A8F0FF".to_string()
+}
+fn default_flash_frames() -> u32 {
+    2
+}
+fn default_lightning_duration() -> f32 {
+    0.42
+}
+fn default_branch_depth() -> u32 {
+    3
+}
+fn default_jaggedness() -> f32 {
+    0.24
+}
+fn default_lightning_width() -> f32 {
+    7.5
+}
+fn default_ambient_flash() -> f32 {
+    0.38
+}
+fn default_rain_intensity() -> f32 {
+    0.75
+}
+fn default_rain_angle() -> f32 {
+    14.0
+}
+fn default_rain_color() -> String {
+    "#CFE8FF".to_string()
+}
+fn default_sakura_count() -> u32 {
+    160
+}
+fn default_sakura_fall() -> f32 {
+    95.0
+}
+fn default_sakura_wind() -> f32 {
+    42.0
+}
+fn default_sakura_size() -> f32 {
+    9.0
+}
+fn default_sakura_color() -> String {
+    "#FFB7D5".to_string()
+}
+fn default_sakura_secondary() -> Option<String> {
+    Some("#FFE6F0".to_string())
+}
+fn default_snow_fall() -> f32 {
+    62.0
+}
+fn default_snow_wind() -> f32 {
+    18.0
+}
+fn default_snow_size() -> f32 {
+    6.0
+}
+fn default_snow_color() -> String {
+    "#F0F8FF".to_string()
+}
+fn default_snow_secondary() -> Option<String> {
+    Some("#C8E0FA".to_string())
+}
+fn default_embers_fall() -> f32 {
+    -125.0
+}
+fn default_embers_wind() -> f32 {
+    24.0
+}
+fn default_embers_size() -> f32 {
+    5.5
+}
+fn default_embers_color() -> String {
+    "#FF6B1A".to_string()
+}
+fn default_embers_secondary() -> Option<String> {
+    Some("#FFE066".to_string())
 }
 
 /// Spatial anchor reference accepted anywhere a position is expected in a Beat-Sheet.
@@ -472,6 +565,132 @@ pub enum EnvProp {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    StormClouds {
+        id: String,
+        #[serde(default = "default_storminess")]
+        storminess: f32,
+        #[serde(default, skip_serializing_if = "Track::is_empty")]
+        storminess_track: crate::timeline::Track<f32>,
+        #[serde(default = "default_wind_speed")]
+        wind_speed: f32,
+        #[serde(default = "default_cloud_coverage")]
+        coverage: f32,
+        #[serde(default = "default_sky_height")]
+        sky_height: f32,
+        #[serde(default = "default_cloud_layers")]
+        layers: u32,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    Lightning {
+        id: String,
+        from: AnchorRef,
+        to: AnchorRef,
+        #[serde(default = "default_lightning_color")]
+        color: String,
+        #[serde(default)]
+        strike_at: Vec<f32>,
+        #[serde(default = "default_flash_frames")]
+        flash_frames: u32,
+        #[serde(default = "default_lightning_duration")]
+        duration: f32,
+        #[serde(default = "default_branch_depth")]
+        branch_depth: u32,
+        #[serde(default = "default_jaggedness")]
+        jaggedness: f32,
+        #[serde(default = "default_lightning_width")]
+        width: f32,
+        #[serde(default = "default_ambient_flash")]
+        ambient_flash: f32,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    Rain {
+        id: String,
+        #[serde(default = "default_rain_intensity")]
+        intensity: f32,
+        #[serde(default = "default_rain_angle")]
+        angle_deg: f32,
+        #[serde(default)]
+        ground_y: Option<f32>,
+        #[serde(default = "default_rain_color")]
+        color: String,
+        #[serde(default = "default_true")]
+        splash_ripples: bool,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    Sakura {
+        id: String,
+        #[serde(default)]
+        style: WeatherDriftStyle,
+        #[serde(default = "default_sakura_count")]
+        count: u32,
+        #[serde(default = "default_sakura_wind")]
+        wind_x: f32,
+        #[serde(default = "default_sakura_fall")]
+        fall_speed: f32,
+        #[serde(default = "default_sakura_size")]
+        size: f32,
+        #[serde(default = "default_sakura_color")]
+        color: String,
+        #[serde(default = "default_sakura_secondary")]
+        secondary_color: Option<String>,
+        #[serde(default = "default_true")]
+        dof_foreground: bool,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    Snow {
+        id: String,
+        #[serde(default = "default_sakura_count")]
+        count: u32,
+        #[serde(default = "default_snow_wind")]
+        wind_x: f32,
+        #[serde(default = "default_snow_fall")]
+        fall_speed: f32,
+        #[serde(default = "default_snow_size")]
+        size: f32,
+        #[serde(default = "default_snow_color")]
+        color: String,
+        #[serde(default = "default_snow_secondary")]
+        secondary_color: Option<String>,
+        #[serde(default = "default_true")]
+        dof_foreground: bool,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    Embers {
+        id: String,
+        #[serde(default = "default_sakura_count")]
+        count: u32,
+        #[serde(default = "default_embers_wind")]
+        wind_x: f32,
+        #[serde(default = "default_embers_fall")]
+        fall_speed: f32,
+        #[serde(default = "default_embers_size")]
+        size: f32,
+        #[serde(default = "default_embers_color")]
+        color: String,
+        #[serde(default = "default_embers_secondary")]
+        secondary_color: Option<String>,
+        #[serde(default = "default_true")]
+        dof_foreground: bool,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -553,6 +772,8 @@ pub enum AnimProp {
     ChromaticAberration,
     Zoom,
     Shake,
+    #[serde(alias = "storm")]
+    Storminess,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1592,6 +1813,186 @@ pub fn compile_beatsheet_with_base_dir(
                     scale: *scale,
                     time_scale: *time_scale,
                     prewarm_s: *prewarm_s,
+                    meta: meta.clone(),
+                });
+            }
+            EnvProp::StormClouds {
+                id,
+                storminess,
+                storminess_track,
+                wind_speed,
+                coverage,
+                sky_height,
+                layers,
+                seed,
+                meta,
+            } => {
+                let key = id_key(id).to_string();
+                spatial
+                    .entity_pos
+                    .insert(key.clone(), [spatial.w * 0.5, spatial.h * 0.22]);
+                schematics.push(SchematicNode::StormClouds {
+                    id: key,
+                    storminess: *storminess,
+                    storminess_track: storminess_track.clone(),
+                    wind_speed: *wind_speed,
+                    coverage: *coverage,
+                    sky_height: *sky_height,
+                    layers: *layers,
+                    seed: *seed,
+                    meta: meta.clone(),
+                });
+            }
+            EnvProp::Lightning {
+                id,
+                from,
+                to,
+                color,
+                strike_at,
+                flash_frames,
+                duration,
+                branch_depth,
+                jaggedness,
+                width,
+                ambient_flash,
+                seed,
+                meta,
+            } => {
+                let p0 = spatial.resolve(from)?;
+                let p1 = spatial.resolve(to)?;
+                let key = id_key(id).to_string();
+                spatial
+                    .entity_pos
+                    .insert(key.clone(), [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5]);
+                schematics.push(SchematicNode::Lightning {
+                    id: key,
+                    from: p0,
+                    to: p1,
+                    color: color.clone(),
+                    strike_at: strike_at.clone(),
+                    flash_frames: *flash_frames,
+                    duration: *duration,
+                    branch_depth: *branch_depth,
+                    jaggedness: *jaggedness,
+                    width: *width,
+                    ambient_flash: *ambient_flash,
+                    seed: *seed,
+                    meta: meta.clone(),
+                });
+            }
+            EnvProp::Rain {
+                id,
+                intensity,
+                angle_deg,
+                ground_y,
+                color,
+                splash_ripples,
+                seed,
+                meta,
+            } => {
+                let key = id_key(id).to_string();
+                spatial
+                    .entity_pos
+                    .insert(key.clone(), [spatial.w * 0.5, spatial.h * 0.5]);
+                schematics.push(SchematicNode::Rain {
+                    id: key,
+                    intensity: *intensity,
+                    angle_deg: *angle_deg,
+                    ground_y: *ground_y,
+                    color: color.clone(),
+                    splash_ripples: *splash_ripples,
+                    seed: *seed,
+                    meta: meta.clone(),
+                });
+            }
+            EnvProp::Sakura {
+                id,
+                style,
+                count,
+                wind_x,
+                fall_speed,
+                size,
+                color,
+                secondary_color,
+                dof_foreground,
+                seed,
+                meta,
+            } => {
+                let key = id_key(id).to_string();
+                spatial
+                    .entity_pos
+                    .insert(key.clone(), [spatial.w * 0.5, spatial.h * 0.5]);
+                schematics.push(SchematicNode::Sakura {
+                    id: key,
+                    style: *style,
+                    count: *count,
+                    wind_x: *wind_x,
+                    fall_speed: *fall_speed,
+                    size: *size,
+                    color: color.clone(),
+                    secondary_color: secondary_color.clone(),
+                    dof_foreground: *dof_foreground,
+                    seed: *seed,
+                    meta: meta.clone(),
+                });
+            }
+            EnvProp::Snow {
+                id,
+                count,
+                wind_x,
+                fall_speed,
+                size,
+                color,
+                secondary_color,
+                dof_foreground,
+                seed,
+                meta,
+            } => {
+                let key = id_key(id).to_string();
+                spatial
+                    .entity_pos
+                    .insert(key.clone(), [spatial.w * 0.5, spatial.h * 0.5]);
+                schematics.push(SchematicNode::Sakura {
+                    id: key,
+                    style: WeatherDriftStyle::Snow,
+                    count: *count,
+                    wind_x: *wind_x,
+                    fall_speed: *fall_speed,
+                    size: *size,
+                    color: color.clone(),
+                    secondary_color: secondary_color.clone(),
+                    dof_foreground: *dof_foreground,
+                    seed: *seed,
+                    meta: meta.clone(),
+                });
+            }
+            EnvProp::Embers {
+                id,
+                count,
+                wind_x,
+                fall_speed,
+                size,
+                color,
+                secondary_color,
+                dof_foreground,
+                seed,
+                meta,
+            } => {
+                let key = id_key(id).to_string();
+                spatial
+                    .entity_pos
+                    .insert(key.clone(), [spatial.w * 0.5, spatial.h * 0.5]);
+                schematics.push(SchematicNode::Sakura {
+                    id: key,
+                    style: WeatherDriftStyle::Embers,
+                    count: *count,
+                    wind_x: *wind_x,
+                    fall_speed: *fall_speed,
+                    size: *size,
+                    color: color.clone(),
+                    secondary_color: secondary_color.clone(),
+                    dof_foreground: *dof_foreground,
+                    seed: *seed,
                     meta: meta.clone(),
                 });
             }
@@ -2638,6 +3039,38 @@ pub fn compile_beatsheet_with_base_dir(
                                 ));
                             }
                         }
+                    } else if *prop == AnimProp::Storminess {
+                        let node = schematics
+                            .iter_mut()
+                            .find(|n| n.id() == key)
+                            .ok_or_else(|| format!("animate: unknown target '{}'", key))?;
+                        let SchematicNode::StormClouds {
+                            storminess,
+                            storminess_track,
+                            ..
+                        } = node
+                        else {
+                            return Err(format!(
+                                "animate: property 'storminess' is only valid on storm_clouds target '{}'",
+                                key
+                            ));
+                        };
+                        let start_v = match from {
+                            Some(fv) => anim_value_to_scalar(fv, key)?,
+                            None => storminess_track.eval(t_start, *storminess),
+                        }
+                        .clamp(0.0, 1.0);
+                        let end_v = anim_value_to_scalar(to, key)?.clamp(0.0, 1.0);
+                        storminess_track.upsert_key(Keyframe {
+                            t: t_start,
+                            value: start_v,
+                            curve: c,
+                        });
+                        storminess_track.upsert_key(Keyframe {
+                            t: t_end,
+                            value: end_v,
+                            curve: CurveKind::Linear,
+                        });
                     } else {
                         let (meta, origin) = find_target_meta_and_origin(
                             &mut schematics,

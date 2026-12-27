@@ -392,6 +392,73 @@ pub enum ColorRampKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum WeatherDriftStyle {
+    #[default]
+    Sakura,
+    Snow,
+    Embers,
+}
+
+fn default_storminess() -> f32 {
+    0.75
+}
+fn default_wind_speed() -> f32 {
+    38.0
+}
+fn default_cloud_coverage() -> f32 {
+    0.78
+}
+fn default_sky_height() -> f32 {
+    0.48
+}
+fn default_cloud_layers() -> u32 {
+    3
+}
+fn default_lightning_color() -> String {
+    "#A8F0FF".to_string()
+}
+fn default_flash_frames() -> u32 {
+    2
+}
+fn default_lightning_duration() -> f32 {
+    0.42
+}
+fn default_branch_depth() -> u32 {
+    3
+}
+fn default_jaggedness() -> f32 {
+    0.24
+}
+fn default_lightning_width() -> f32 {
+    7.5
+}
+fn default_ambient_flash() -> f32 {
+    0.38
+}
+fn default_rain_intensity() -> f32 {
+    0.75
+}
+fn default_rain_color() -> String {
+    "#CFE8FF".to_string()
+}
+fn default_sakura_count() -> u32 {
+    160
+}
+fn default_sakura_fall() -> f32 {
+    95.0
+}
+fn default_sakura_wind() -> f32 {
+    42.0
+}
+fn default_sakura_size() -> f32 {
+    9.0
+}
+fn default_sakura_color() -> String {
+    "#FFB7D5".to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BloomCompositeMode {
     #[default]
     Screen,
@@ -1198,6 +1265,90 @@ pub enum SchematicNode {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    StormClouds {
+        id: String,
+        #[serde(default = "default_storminess")]
+        storminess: f32,
+        #[serde(default, skip_serializing_if = "Track::is_empty")]
+        storminess_track: Track<f32>,
+        #[serde(default = "default_wind_speed")]
+        wind_speed: f32,
+        #[serde(default = "default_cloud_coverage")]
+        coverage: f32,
+        #[serde(default = "default_sky_height")]
+        sky_height: f32,
+        #[serde(default = "default_cloud_layers")]
+        layers: u32,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    Lightning {
+        id: String,
+        from: [f32; 2],
+        to: [f32; 2],
+        #[serde(default = "default_lightning_color")]
+        color: String,
+        #[serde(default)]
+        strike_at: Vec<f32>,
+        #[serde(default = "default_flash_frames")]
+        flash_frames: u32,
+        #[serde(default = "default_lightning_duration")]
+        duration: f32,
+        #[serde(default = "default_branch_depth")]
+        branch_depth: u32,
+        #[serde(default = "default_jaggedness")]
+        jaggedness: f32,
+        #[serde(default = "default_lightning_width")]
+        width: f32,
+        #[serde(default = "default_ambient_flash")]
+        ambient_flash: f32,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    Rain {
+        id: String,
+        #[serde(default = "default_rain_intensity")]
+        intensity: f32,
+        #[serde(default = "default_rain_angle")]
+        angle_deg: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ground_y: Option<f32>,
+        #[serde(default = "default_rain_color")]
+        color: String,
+        #[serde(default = "default_true")]
+        splash_ripples: bool,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    Sakura {
+        id: String,
+        #[serde(default)]
+        style: WeatherDriftStyle,
+        #[serde(default = "default_sakura_count")]
+        count: u32,
+        #[serde(default = "default_sakura_wind")]
+        wind_x: f32,
+        #[serde(default = "default_sakura_fall")]
+        fall_speed: f32,
+        #[serde(default = "default_sakura_size")]
+        size: f32,
+        #[serde(default = "default_sakura_color")]
+        color: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secondary_color: Option<String>,
+        #[serde(default = "default_true")]
+        dof_foreground: bool,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
 }
 
 impl SchematicNode {
@@ -1219,7 +1370,11 @@ impl SchematicNode {
             | SchematicNode::Bracket { id, .. }
             | SchematicNode::Sprite { id, .. }
             | SchematicNode::ParticleEmitter { id, .. }
-            | SchematicNode::AttractorSwarm { id, .. } => id.as_str(),
+            | SchematicNode::AttractorSwarm { id, .. }
+            | SchematicNode::StormClouds { id, .. }
+            | SchematicNode::Lightning { id, .. }
+            | SchematicNode::Rain { id, .. }
+            | SchematicNode::Sakura { id, .. } => id.as_str(),
         }
     }
 
@@ -1241,7 +1396,11 @@ impl SchematicNode {
             | SchematicNode::Bracket { meta, .. }
             | SchematicNode::Sprite { meta, .. }
             | SchematicNode::ParticleEmitter { meta, .. }
-            | SchematicNode::AttractorSwarm { meta, .. } => meta,
+            | SchematicNode::AttractorSwarm { meta, .. }
+            | SchematicNode::StormClouds { meta, .. }
+            | SchematicNode::Lightning { meta, .. }
+            | SchematicNode::Rain { meta, .. }
+            | SchematicNode::Sakura { meta, .. } => meta,
         }
     }
 
@@ -1263,7 +1422,11 @@ impl SchematicNode {
             | SchematicNode::Bracket { meta, .. }
             | SchematicNode::Sprite { meta, .. }
             | SchematicNode::ParticleEmitter { meta, .. }
-            | SchematicNode::AttractorSwarm { meta, .. } => meta,
+            | SchematicNode::AttractorSwarm { meta, .. }
+            | SchematicNode::StormClouds { meta, .. }
+            | SchematicNode::Lightning { meta, .. }
+            | SchematicNode::Rain { meta, .. }
+            | SchematicNode::Sakura { meta, .. } => meta,
         }
     }
 
@@ -1278,6 +1441,9 @@ impl SchematicNode {
             | SchematicNode::Sprite { center, .. }
             | SchematicNode::ParticleEmitter { center, .. }
             | SchematicNode::AttractorSwarm { center, .. } => *center,
+            SchematicNode::StormClouds { .. }
+            | SchematicNode::Rain { .. }
+            | SchematicNode::Sakura { .. } => [0.0, 0.0],
             SchematicNode::Pipe { points, .. } | SchematicNode::Vessel { points, .. } => {
                 if points.is_empty() {
                     [0.0, 0.0]
@@ -1295,7 +1461,8 @@ impl SchematicNode {
             }
             SchematicNode::DnaHelix { from, to, .. }
             | SchematicNode::Arrow { from, to, .. }
-            | SchematicNode::Bracket { from, to, .. } => {
+            | SchematicNode::Bracket { from, to, .. }
+            | SchematicNode::Lightning { from, to, .. } => {
                 [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5]
             }
         }
@@ -2092,6 +2259,136 @@ impl Scene {
                     for cs in custom_stops {
                         if let Err(e) = crate::subtitles::parse_subtitle_color(cs) {
                             errs.push(format!("{}: invalid custom_stop '{}' ({})", lbl, cs, e));
+                        }
+                    }
+                }
+                SchematicNode::StormClouds {
+                    id,
+                    storminess,
+                    storminess_track,
+                    wind_speed,
+                    coverage,
+                    sky_height,
+                    layers,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] storm_clouds '{}'", i, id);
+                    if !storminess.is_finite() || !(0.0..=1.0).contains(storminess) {
+                        errs.push(format!("{}: storminess must be in 0.0..=1.0 (got {})", lbl, storminess));
+                    }
+                    if !wind_speed.is_finite() {
+                        errs.push(format!("{}: wind_speed must be finite (got {})", lbl, wind_speed));
+                    }
+                    if !coverage.is_finite() || !(0.1..=1.0).contains(coverage) {
+                        errs.push(format!("{}: coverage must be in 0.1..=1.0 (got {})", lbl, coverage));
+                    }
+                    if !sky_height.is_finite() || !(0.15..=1.0).contains(sky_height) {
+                        errs.push(format!("{}: sky_height must be in 0.15..=1.0 (got {})", lbl, sky_height));
+                    }
+                    if *layers == 0 || *layers > 6 {
+                        errs.push(format!("{}: layers must be in 1..=6 (got {})", lbl, layers));
+                    }
+                    storminess_track.validate_finite(
+                        &format!("{}.storminess_track", lbl),
+                        |v| v.is_finite() && (0.0..=1.0).contains(v),
+                        &mut errs,
+                    );
+                }
+                SchematicNode::Lightning {
+                    id,
+                    from,
+                    to,
+                    color,
+                    strike_at,
+                    flash_frames,
+                    duration,
+                    branch_depth,
+                    jaggedness,
+                    width,
+                    ambient_flash,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] lightning '{}'", i, id);
+                    if !from[0].is_finite() || !from[1].is_finite() || !to[0].is_finite() || !to[1].is_finite() {
+                        errs.push(format!("{}: from/to must be finite", lbl));
+                    }
+                    if let Err(e) = crate::subtitles::parse_subtitle_color(color) {
+                        errs.push(format!("{}: invalid color '{}' ({})", lbl, color, e));
+                    }
+                    for (si, ts) in strike_at.iter().enumerate() {
+                        if !ts.is_finite() || *ts < 0.0 {
+                            errs.push(format!("{}: strike_at[{}] must be finite and >= 0.0 (got {})", lbl, si, ts));
+                        }
+                    }
+                    if *flash_frames > 30 {
+                        errs.push(format!("{}: flash_frames must be <= 30 (got {})", lbl, flash_frames));
+                    }
+                    if !duration.is_finite() || !(0.05..=5.0).contains(duration) {
+                        errs.push(format!("{}: duration must be in 0.05..=5.0 (got {})", lbl, duration));
+                    }
+                    if *branch_depth > 5 {
+                        errs.push(format!("{}: branch_depth must be <= 5 (got {})", lbl, branch_depth));
+                    }
+                    if !jaggedness.is_finite() || !(0.01..=1.0).contains(jaggedness) {
+                        errs.push(format!("{}: jaggedness must be in 0.01..=1.0 (got {})", lbl, jaggedness));
+                    }
+                    if !width.is_finite() || !(0.5..=40.0).contains(width) {
+                        errs.push(format!("{}: width must be in 0.5..=40.0 (got {})", lbl, width));
+                    }
+                    if !ambient_flash.is_finite() || !(0.0..=1.0).contains(ambient_flash) {
+                        errs.push(format!("{}: ambient_flash must be in 0.0..=1.0 (got {})", lbl, ambient_flash));
+                    }
+                }
+                SchematicNode::Rain {
+                    id,
+                    intensity,
+                    angle_deg,
+                    ground_y,
+                    color,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] rain '{}'", i, id);
+                    if !intensity.is_finite() || !(0.0..=2.5).contains(intensity) {
+                        errs.push(format!("{}: intensity must be in 0.0..=2.5 (got {})", lbl, intensity));
+                    }
+                    if !angle_deg.is_finite() || !(-70.0..=70.0).contains(angle_deg) {
+                        errs.push(format!("{}: angle_deg must be in -70.0..=70.0 (got {})", lbl, angle_deg));
+                    }
+                    if let Some(gy) = ground_y {
+                        if !gy.is_finite() {
+                            errs.push(format!("{}: ground_y must be finite (got {})", lbl, gy));
+                        }
+                    }
+                    if let Err(e) = crate::subtitles::parse_subtitle_color(color) {
+                        errs.push(format!("{}: invalid color '{}' ({})", lbl, color, e));
+                    }
+                }
+                SchematicNode::Sakura {
+                    id,
+                    count,
+                    wind_x,
+                    fall_speed,
+                    size,
+                    color,
+                    secondary_color,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] sakura '{}'", i, id);
+                    if *count == 0 || *count > 2000 {
+                        errs.push(format!("{}: count must be in 1..=2000 (got {})", lbl, count));
+                    }
+                    if !wind_x.is_finite() || !fall_speed.is_finite() {
+                        errs.push(format!("{}: wind_x/fall_speed must be finite", lbl));
+                    }
+                    if !size.is_finite() || !(0.5..=80.0).contains(size) {
+                        errs.push(format!("{}: size must be in 0.5..=80.0 (got {})", lbl, size));
+                    }
+                    if let Err(e) = crate::subtitles::parse_subtitle_color(color) {
+                        errs.push(format!("{}: invalid color '{}' ({})", lbl, color, e));
+                    }
+                    if let Some(sc) = secondary_color {
+                        if let Err(e) = crate::subtitles::parse_subtitle_color(sc) {
+                            errs.push(format!("{}: invalid secondary_color '{}' ({})", lbl, sc, e));
                         }
                     }
                 }

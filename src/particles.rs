@@ -120,7 +120,7 @@ fn lifetime_envelope(age_frac: f32) -> f32 {
 // ---------------------------------------------------------------------------
 
 #[inline(always)]
-fn splat_pixel(
+pub(crate) fn splat_pixel(
     data: &mut [u8],
     w: i32,
     h: i32,
