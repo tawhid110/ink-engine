@@ -1164,6 +1164,7 @@ mod tests {
             camera_tracks: crate::schema::CameraTracks::default(),
             schematics: vec![],
             bio_agents: vec![],
+            postfx: crate::schema::PostFxSpec::default(),
             base_dir: None,
             actors: vec![
                 ActorSpec {
@@ -1381,6 +1382,7 @@ mod tests {
             camera_tracks: crate::schema::CameraTracks::default(),
             schematics: vec![],
             bio_agents: vec![],
+            postfx: crate::schema::PostFxSpec::default(),
             base_dir: None,
             actors: vec![ActorSpec {
                 id: "hero".to_string(),

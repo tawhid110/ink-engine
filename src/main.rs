@@ -8,6 +8,7 @@ mod fracture;
 mod ink;
 mod noise;
 mod physics;
+mod postfx;
 #[cfg(feature = "preview")]
 mod preview;
 mod render;

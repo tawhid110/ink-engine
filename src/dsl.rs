@@ -3,8 +3,8 @@ use crate::physics::{self, Vec2};
 use crate::schema::{
     AccentColor, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset, BioAction,
     BioAgent, BioKind, BreakEvent, BreakMode, CameraBeat, CameraTracks, DepthPreset, DropShadow,
-    Easing, GaitMode, Headgear, KenBurns, LayerMeta, ReceptorMode, Scene, SchematicNode,
-    SpriteFilterQuality, Theme,
+    Easing, GaitMode, Headgear, KenBurns, LayerMeta, PostFxSpec, ReceptorMode, Scene,
+    SchematicNode, SpriteFilterQuality, Theme,
 };
 use crate::timeline::{CurveKind, Keyframe};
 use serde::{Deserialize, Serialize};
@@ -153,6 +153,8 @@ pub struct BeatSheet {
     pub depth_preset: DepthPreset,
     #[serde(default)]
     pub camera_tracks: CameraTracks,
+    #[serde(default)]
+    pub postfx: PostFxSpec,
     #[serde(default)]
     pub environment: Vec<EnvProp>,
     #[serde(default)]
@@ -450,6 +452,10 @@ pub enum AnimProp {
     Emissive,
     #[serde(alias = "tint")]
     TintAmount,
+    #[serde(alias = "bloom")]
+    BloomIntensity,
+    #[serde(alias = "rgb_split")]
+    ChromaticAberration,
     Zoom,
     Shake,
 }
@@ -1028,6 +1034,7 @@ pub fn compile_beatsheet_with_base_dir(
 
     let mut schematics: Vec<SchematicNode> = Vec::new();
     let mut camera_tracks: CameraTracks = sheet.camera_tracks.clone();
+    let mut postfx: PostFxSpec = sheet.postfx.clone();
     let mut primary_vessel_points: Option<Vec<[f32; 2]>> = None;
     let mut primary_vessel_flow_speed: f32 = 0.0;
 
@@ -2356,7 +2363,54 @@ pub fn compile_beatsheet_with_base_dir(
                     let c = curve
                         .or_else(|| easing.map(Into::into))
                         .unwrap_or(CurveKind::EaseInOut);
-                    if key.eq_ignore_ascii_case("camera") {
+                    if key.eq_ignore_ascii_case("postfx") {
+                        match prop {
+                            AnimProp::BloomIntensity => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "postfx.bloom_intensity")?,
+                                    None => postfx.effective_bloom_intensity(t_start),
+                                }
+                                .max(0.0);
+                                let end_v = anim_value_to_scalar(to, "postfx.bloom_intensity")?.max(0.0);
+                                postfx.bloom_intensity_track.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: start_v,
+                                    curve: c,
+                                });
+                                postfx.bloom_intensity_track.upsert_key(Keyframe {
+                                    t: t_end,
+                                    value: end_v,
+                                    curve: CurveKind::Linear,
+                                });
+                            }
+                            AnimProp::ChromaticAberration => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "postfx.chromatic_aberration")?,
+                                    None => postfx
+                                        .chromatic_aberration_track
+                                        .eval(t_start, postfx.chromatic_aberration),
+                                }
+                                .max(0.0);
+                                let end_v = anim_value_to_scalar(to, "postfx.chromatic_aberration")?.max(0.0);
+                                postfx.chromatic_aberration_track.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: start_v,
+                                    curve: c,
+                                });
+                                postfx.chromatic_aberration_track.upsert_key(Keyframe {
+                                    t: t_end,
+                                    value: end_v,
+                                    curve: CurveKind::Linear,
+                                });
+                            }
+                            other => {
+                                return Err(format!(
+                                    "animate: property '{:?}' is not supported on postfx (use bloom_intensity or chromatic_aberration)",
+                                    other
+                                ));
+                            }
+                        }
+                    } else if key.eq_ignore_ascii_case("camera") {
                         match prop {
                             AnimProp::Pos => {
                                 let center = spatial.named_anchors["center"];
@@ -2853,6 +2907,7 @@ pub fn compile_beatsheet_with_base_dir(
         schematics,
         actors,
         bio_agents,
+        postfx,
         base_dir: base_dir.map(Path::to_path_buf),
     };
 

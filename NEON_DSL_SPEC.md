@@ -18,6 +18,7 @@ ground_y: 840              # optional override (default: 840 on 16:9/1:1, 1380 o
 parallax: true             # default true; false renders flat backdrop
 depth_preset: auto         # auto | industrial | microscopic | blueprint_cad | none
 camera_tracks: {}          # optional continuous Track overrides: { target?, zoom?, shake? }
+postfx: {}                 # optional { bloom: { enabled, threshold, soft_knee, intensity, radius, mode: screen|add } }
 environment: []            # optional list of EnvProp (tagged by `kind`)
 cast: []                   # optional upfront entities (`type: actor` | `type: bio`)
 beats: []                  # required (>= 1 beat): { label?, at?, duration, camera?, caption?, callout?, verbs[] }
@@ -122,7 +123,7 @@ Every `environment[]` prop, `cast[]` member, `enter`, and `spawn_bio` accepts op
 | `show` | `target`, `fade` (`0.0`) — sets `t_in`/`fade_in` (or fades opacity up) |
 | `hide` | `target`, `fade` (`0.0`) — sets `t_out = t_start + fade` and `fade_out = fade` |
 | `fade` | `target`, `to`, `from?`, `curve?` (`ease_in_out`) |
-| `animate` | `target` (entity id or `"camera"`), `prop` (`pos` \| `scale` \| `rot_deg` \| `opacity` \| `emissive` \| `tint_amount` \| `zoom` \| `shake`), `to`, `from?`, `curve?` |
+| `animate` | `target` (entity id, `"camera"`, or `"postfx"`), `prop` (`pos` \| `scale` \| `rot_deg` \| `opacity` \| `emissive` \| `tint_amount` \| `bloom_intensity` \| `chromatic_aberration` \| `zoom` \| `shake`), `to`, `from?`, `curve?` |
 
 ### Anime / Mechanical Verbs
 | `verb` | Fields & Defaults |

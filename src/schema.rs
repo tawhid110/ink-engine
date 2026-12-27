@@ -223,6 +223,142 @@ fn default_shadow_blur() -> f32 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum BloomCompositeMode {
+    #[default]
+    Screen,
+    Add,
+}
+
+fn default_bloom_threshold() -> f32 {
+    0.72
+}
+fn default_bloom_soft_knee() -> f32 {
+    0.25
+}
+fn default_bloom_intensity() -> f32 {
+    0.85
+}
+fn default_bloom_radius() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BloomSpec {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_bloom_threshold")]
+    pub threshold: f32,
+    #[serde(default = "default_bloom_soft_knee")]
+    pub soft_knee: f32,
+    #[serde(default = "default_bloom_intensity")]
+    pub intensity: f32,
+    #[serde(default = "default_bloom_radius")]
+    pub radius: f32,
+    #[serde(default)]
+    pub mode: BloomCompositeMode,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub intensity_track: Track<f32>,
+}
+
+impl Default for BloomSpec {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            threshold: default_bloom_threshold(),
+            soft_knee: default_bloom_soft_knee(),
+            intensity: default_bloom_intensity(),
+            radius: default_bloom_radius(),
+            mode: BloomCompositeMode::Screen,
+            intensity_track: Track::default(),
+        }
+    }
+}
+
+/// Scene-level post-processing pipeline settings (Step 5.1 bloom + reserved slots for 5.2/5.3).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PostFxSpec {
+    #[serde(default)]
+    pub bloom: BloomSpec,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub chromatic_aberration: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub zoom_blur: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub lens_flare: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub vignette: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub film_grain: f32,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub bloom_intensity_track: Track<f32>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub chromatic_aberration_track: Track<f32>,
+}
+
+impl PostFxSpec {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn effective_bloom_intensity(&self, t: f32) -> f32 {
+        let base = if !self.bloom.intensity_track.is_empty() {
+            self.bloom.intensity_track.eval(t, self.bloom.intensity)
+        } else {
+            self.bloom.intensity
+        };
+        if !self.bloom_intensity_track.is_empty() {
+            self.bloom_intensity_track.eval(t, base).max(0.0)
+        } else {
+            base.max(0.0)
+        }
+    }
+
+    pub fn validate(&self, errs: &mut Vec<String>) {
+        let b = &self.bloom;
+        if !b.threshold.is_finite() || !(0.0..=1.0).contains(&b.threshold) {
+            errs.push(format!(
+                "postfx.bloom.threshold must be in 0.0..=1.0 (got {})",
+                b.threshold
+            ));
+        }
+        if !b.soft_knee.is_finite() || !(0.0..=1.0).contains(&b.soft_knee) {
+            errs.push(format!(
+                "postfx.bloom.soft_knee must be in 0.0..=1.0 (got {})",
+                b.soft_knee
+            ));
+        }
+        if !b.intensity.is_finite() || b.intensity < 0.0 {
+            errs.push(format!(
+                "postfx.bloom.intensity must be finite and >= 0.0 (got {})",
+                b.intensity
+            ));
+        }
+        if !b.radius.is_finite() || !(0.1..=4.0).contains(&b.radius) {
+            errs.push(format!(
+                "postfx.bloom.radius must be in 0.1..=4.0 (got {})",
+                b.radius
+            ));
+        }
+        self.bloom.intensity_track.validate_finite(
+            "postfx.bloom.intensity_track",
+            |v| v.is_finite() && *v >= 0.0,
+            errs,
+        );
+        self.bloom_intensity_track.validate_finite(
+            "postfx.bloom_intensity_track",
+            |v| v.is_finite() && *v >= 0.0,
+            errs,
+        );
+        self.chromatic_aberration_track.validate_finite(
+            "postfx.chromatic_aberration_track",
+            |v| v.is_finite() && *v >= 0.0,
+            errs,
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SpriteFilterQuality {
     Nearest,
     #[default]
@@ -574,6 +710,8 @@ pub struct Scene {
     pub actors: Vec<ActorSpec>,
     #[serde(default)]
     pub bio_agents: Vec<BioAgent>,
+    #[serde(default, skip_serializing_if = "PostFxSpec::is_default")]
+    pub postfx: PostFxSpec,
     #[serde(skip)]
     pub base_dir: Option<std::path::PathBuf>,
 }
@@ -1643,6 +1781,7 @@ impl Scene {
         }
 
         self.camera_tracks.validate(&mut errs);
+        self.postfx.validate(&mut errs);
 
         let mut bio_ids = HashSet::new();
         for (i, agent) in self.bio_agents.iter().enumerate() {
@@ -2004,6 +2143,7 @@ impl Scene {
                 ],
             }],
             bio_agents: vec![],
+            postfx: PostFxSpec::default(),
             base_dir: None,
         }
     }

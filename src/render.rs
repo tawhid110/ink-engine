@@ -12,6 +12,7 @@ use crate::physics::{
     eval_easing, eval_kinematic_state_pub, evaluate_actor_pose, evaluate_camera, CameraState,
     FrameTiming, ResolvedGait, TimelineClock, Vec2,
 };
+use crate::postfx::PostFxScratch;
 use crate::schema::{BlendMode2D, Easing, LayerMeta, Scene, SchematicNode, Theme};
 use crate::subtitles::{draw_subtitles, SubtitleTrack};
 use crate::text::{FontStyle, TextRenderer};
@@ -32,6 +33,7 @@ pub struct WorkerScratch {
     pub assets: Arc<AssetCache>,
     pub hatch_mask: Mask,
     pub glow: Option<GlowScratch>,
+    pub postfx: Option<PostFxScratch>,
     pub layer_scratch: Option<Pixmap>,
     pub sprite_scratch: Option<Pixmap>,
     pub text: TextRenderer,
@@ -57,6 +59,7 @@ impl WorkerScratch {
             assets,
             hatch_mask,
             glow,
+            postfx: None,
             layer_scratch: None,
             sprite_scratch: None,
             text,
@@ -247,6 +250,32 @@ pub fn render_frame_into_pixmap(
         g.clear();
     }
 
+    // 2b. Lazily initialize & clear multi-pass HDR bloom emissive buffer when active
+    let bloom_intensity = scene.postfx.effective_bloom_intensity(timing.real_time);
+    let has_emissive = scene
+        .schematics
+        .iter()
+        .any(|n| n.meta().effective_emissive(timing.real_time) > 1e-3)
+        || scene
+            .actors
+            .iter()
+            .any(|a| a.meta.effective_emissive(timing.real_time) > 1e-3)
+        || scene
+            .bio_agents
+            .iter()
+            .any(|b| b.meta.effective_emissive(timing.real_time) > 1e-3);
+    let bloom_active = bloom_intensity > 1e-4 && (scene.postfx.bloom.enabled || has_emissive);
+    if bloom_active {
+        let pf = match &mut scratch.postfx {
+            Some(p) if p.matches_size(out_w, out_h) => p,
+            slot => {
+                *slot = Some(PostFxScratch::new(out_w, out_h));
+                slot.as_mut().unwrap()
+            }
+        };
+        pf.clear_emissive();
+    }
+
     let mut cam_xform = Transform::from_translate(
         out_w as f32 * 0.5 + cam.shake_offset.x * res_scale,
         out_h as f32 * 0.5 + cam.shake_offset.y * res_scale,
@@ -347,14 +376,16 @@ pub fn render_frame_into_pixmap(
                 let node = &scene.schematics[idx];
                 let meta = node.meta();
                 let alpha = meta.effective_alpha(timing.real_time);
+                let emissive = meta.effective_emissive(timing.real_time);
                 let local_xf = entity_local_transform(meta, node.anchor_origin(), timing.real_time);
                 let ixf = cam_xform.pre_concat(local_xf);
                 let igxf = glow_xform.pre_concat(local_xf);
+                let suppress_legacy_glow = bloom_active && emissive > 1e-3;
                 draw_with_layer_meta(pixmap, scratch, alpha, meta.blend_mode, |dst, sc, allow_glow| {
                     draw_schematic_node(
                         dst,
                         &mut sc.hatch_mask,
-                        if allow_glow {
+                        if allow_glow && !suppress_legacy_glow {
                             sc.glow.as_mut().map(|g| &mut g.glow_buf)
                         } else {
                             None
@@ -373,6 +404,30 @@ pub fn render_frame_into_pixmap(
                         igxf,
                     );
                 });
+                if bloom_active && emissive > 1e-3 {
+                    if let Some(mut pf) = scratch.postfx.take() {
+                        let e_pm = pf.begin_emissive_item();
+                        draw_schematic_node(
+                            e_pm,
+                            &mut scratch.hatch_mask,
+                            None,
+                            &mut scratch.text,
+                            &shared_assets,
+                            &mut scratch.sprite_scratch,
+                            node,
+                            idx as u32,
+                            timing,
+                            ground_y,
+                            scene_duration,
+                            &scratch.cfg,
+                            boil_step,
+                            igxf,
+                            igxf,
+                        );
+                        pf.accumulate_emissive_item(emissive * alpha);
+                        scratch.postfx = Some(pf);
+                    }
+                }
             }
             WorldDrawKind::GroundShockwaves => {
                 for vf in &actor_vfx {
@@ -389,6 +444,7 @@ pub fn render_frame_into_pixmap(
             WorldDrawKind::BioAgent(idx) => {
                 let agent = &scene.bio_agents[idx];
                 let alpha = agent.meta.effective_alpha(timing.real_time);
+                let emissive = agent.meta.effective_emissive(timing.real_time);
                 let local_xf = entity_local_transform(&agent.meta, agent.pos, timing.real_time);
                 let ixf = cam_xform.pre_concat(local_xf);
                 let igxf = glow_xform.pre_concat(local_xf);
@@ -415,6 +471,24 @@ pub fn render_frame_into_pixmap(
                         );
                     },
                 );
+                if bloom_active && emissive > 1e-3 {
+                    if let Some(mut pf) = scratch.postfx.take() {
+                        let e_pm = pf.begin_emissive_item();
+                        bio::draw_bio_agent(
+                            e_pm,
+                            None,
+                            agent,
+                            idx as u32,
+                            timing.real_time,
+                            ground_y,
+                            &scratch.cfg,
+                            igxf,
+                            igxf,
+                        );
+                        pf.accumulate_emissive_item(emissive * alpha);
+                        scratch.postfx = Some(pf);
+                    }
+                }
             }
             WorldDrawKind::Actor(idx) => {
                 let actor = &scene.actors[idx];
@@ -422,6 +496,7 @@ pub fn render_frame_into_pixmap(
                 let scarf = clock.scarf_at_frame(idx, frame);
                 let pose = evaluate_actor_pose(actor, actor_timing, scarf, scene);
                 let alpha = actor.meta.effective_alpha(timing.real_time);
+                let emissive = actor.meta.effective_emissive(timing.real_time);
                 let local_xf =
                     entity_local_transform(&actor.meta, actor.base_pos, timing.real_time);
                 let ixf = cam_xform.pre_concat(local_xf);
@@ -475,6 +550,26 @@ pub fn render_frame_into_pixmap(
                         );
                     },
                 );
+                if bloom_active && emissive > 1e-3 {
+                    if let Some(mut pf) = scratch.postfx.take() {
+                        let e_pm = pf.begin_emissive_item();
+                        character::draw_actor(
+                            e_pm,
+                            &mut scratch.hatch_mask,
+                            None,
+                            actor,
+                            &pose,
+                            idx as u32,
+                            &scratch.cfg,
+                            boil_step,
+                            timing.real_time,
+                            igxf,
+                            igxf,
+                        );
+                        pf.accumulate_emissive_item(emissive * alpha);
+                        scratch.postfx = Some(pf);
+                    }
+                }
             }
         }
     }
@@ -672,6 +767,18 @@ pub fn render_frame_into_pixmap(
     // 11. Separable-blur glow composite with soft-clamp (Blueprint & Kurzgesagt)
     if let (Some(ref mut g), Some(gain)) = (scratch.glow.as_mut(), cfg.glow_gain) {
         g.composite_onto(pixmap, gain);
+    }
+
+    // 11a. Multi-pass HDR dual-pyramid bloom (1/2 -> 1/4 -> 1/8) + emissive buffer
+    if bloom_active {
+        if let Some(ref mut pf) = scratch.postfx {
+            pf.apply_bloom(
+                pixmap,
+                &scene.postfx.bloom,
+                bloom_intensity,
+                scene.postfx.bloom.enabled,
+            );
+        }
     }
 
     // 11b. Optional bilingual Bangla + English SRT subtitle pill (on top of scene + HUD + glow)
@@ -3752,5 +3859,63 @@ beats:
         assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
         // No leaked extra clones of the sprite Pixmap after workers finish.
         assert_eq!(Arc::strong_count(&arc_pix), 2);
+    }
+
+    #[test]
+    fn bloom_and_emissive_single_vs_rayon_byte_identical() {
+        let yaml_base = r#"
+title: "Bloom Determinism"
+version: 2
+theme: kurzgesagt_vector
+width: 640
+height: 360
+fps: 30
+environment:
+  - { kind: membrane_orb, id: core, at: [320, 180], radius: 55, color: cyan, emissive: 0.0 }
+beats:
+  - label: "PULSE"
+    duration: 2.0
+    verbs: []
+"#;
+        let yaml_bloom = r#"
+title: "Bloom Determinism"
+version: 2
+theme: kurzgesagt_vector
+width: 640
+height: 360
+fps: 30
+postfx:
+  bloom:
+    enabled: true
+    threshold: 0.55
+    soft_knee: 0.25
+    intensity: 1.1
+    radius: 1.3
+environment:
+  - { kind: membrane_orb, id: core, at: [320, 180], radius: 55, color: cyan, emissive: 1.25 }
+beats:
+  - label: "PULSE"
+    duration: 2.0
+    verbs:
+      - { verb: animate, target: postfx, prop: bloom_intensity, from: 0.6, to: 1.8, curve: ease_in_out }
+"#;
+        let s_off = crate::dsl::compile_beatsheet(&serde_yaml::from_str(yaml_base).unwrap()).unwrap();
+        let s_on = crate::dsl::compile_beatsheet(&serde_yaml::from_str(yaml_bloom).unwrap()).unwrap();
+
+        let f_off = render_single_frame_with_subtitles(&s_off, 1.0, None, None);
+        let f_on = render_single_frame_with_subtitles(&s_on, 1.0, None, None);
+        assert_ne!(f_off.data(), f_on.data(), "bloom should radiate visibly beyond un-bloomed frame");
+
+        let target_frame = 30u32;
+        let clock = TimelineClock::build(&s_on);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&s_on, &clock, None, 26, 34, 4, None, |f, pix| {
+            if f == target_frame {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(f_on.data(), rayon_hit.unwrap().as_slice());
     }
 }
