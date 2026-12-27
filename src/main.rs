@@ -15,7 +15,7 @@ mod subtitles;
 mod text;
 mod vfx;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use physics::TimelineClock;
 use render::{
     render_contact_sheet_with_subtitles, render_frames, render_single_frame_with_subtitles,
@@ -27,7 +27,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use subtitles::SubtitleTrack;
+use subtitles::{parse_subtitle_color, SubtitleStyle, SubtitleStyleConfig, SubtitleTrack};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliTheme {
@@ -61,6 +61,72 @@ struct Cli {
     cmd: Cmd,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+enum CliSrtStyle {
+    #[default]
+    Pill,
+    #[value(name = "bold_outline", alias = "bold-outline")]
+    BoldOutline,
+    Karaoke,
+    Minimal,
+}
+
+impl From<CliSrtStyle> for SubtitleStyle {
+    fn from(s: CliSrtStyle) -> Self {
+        match s {
+            CliSrtStyle::Pill => SubtitleStyle::Pill,
+            CliSrtStyle::BoldOutline => SubtitleStyle::BoldOutline,
+            CliSrtStyle::Karaoke => SubtitleStyle::Karaoke,
+            CliSrtStyle::Minimal => SubtitleStyle::Minimal,
+        }
+    }
+}
+
+#[derive(Args, Debug, Clone)]
+struct SrtArgs {
+    #[arg(long)]
+    srt: Option<PathBuf>,
+    #[arg(long)]
+    font_bn: Option<PathBuf>,
+    #[arg(long, default_value_t = 1.0)]
+    srt_scale: f32,
+    #[arg(long, value_enum, default_value_t = CliSrtStyle::Pill)]
+    srt_style: CliSrtStyle,
+    #[arg(long)]
+    srt_y: Option<f32>,
+    #[arg(long)]
+    srt_words: Option<PathBuf>,
+    #[arg(long)]
+    srt_highlight: Option<String>,
+}
+
+fn build_subtitle_style_config(srt_args: &SrtArgs) -> Result<SubtitleStyleConfig, String> {
+    if !srt_args.srt_scale.is_finite() || srt_args.srt_scale <= 0.0 {
+        return Err(format!(
+            "Invalid --srt-scale {} (must be finite and > 0.0)",
+            srt_args.srt_scale
+        ));
+    }
+    if let Some(y) = srt_args.srt_y {
+        if !y.is_finite() || !(0.0..=1.0).contains(&y) {
+            return Err(format!(
+                "Invalid --srt-y {} (must be finite and within 0.0..=1.0)",
+                y
+            ));
+        }
+    }
+    let highlight_color = match srt_args.srt_highlight.as_deref() {
+        Some(raw) => Some(parse_subtitle_color(raw)?),
+        None => None,
+    };
+    Ok(SubtitleStyleConfig {
+        style: srt_args.srt_style.into(),
+        scale: srt_args.srt_scale,
+        anchor_y: srt_args.srt_y,
+        highlight_color,
+    })
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Validate a Scene JSON or Beat-Sheet YAML/JSON file strictly before rendering
@@ -82,10 +148,8 @@ enum Cmd {
         out: PathBuf,
         #[arg(long, value_enum)]
         theme: Option<CliTheme>,
-        #[arg(long)]
-        srt: Option<PathBuf>,
-        #[arg(long)]
-        font_bn: Option<PathBuf>,
+        #[command(flatten)]
+        srt_args: SrtArgs,
     },
     /// Render scene directly to MP4 via FFmpeg h264_qsv stdin pipe (optional --audio & --srt)
     Render {
@@ -106,10 +170,8 @@ enum Cmd {
         sfx_gain: Option<f32>,
         #[arg(long)]
         sfx_out: Option<PathBuf>,
-        #[arg(long)]
-        srt: Option<PathBuf>,
-        #[arg(long)]
-        font_bn: Option<PathBuf>,
+        #[command(flatten)]
+        srt_args: SrtArgs,
         #[arg(long)]
         threads: Option<usize>,
         #[arg(long)]
@@ -122,10 +184,8 @@ enum Cmd {
         time: f32,
         #[arg(long, default_value = "part1_themes_sheet.png")]
         out: PathBuf,
-        #[arg(long)]
-        srt: Option<PathBuf>,
-        #[arg(long)]
-        font_bn: Option<PathBuf>,
+        #[command(flatten)]
+        srt_args: SrtArgs,
     },
     /// Render a single full-resolution PNG frame at a specific timestamp
     Frame {
@@ -136,10 +196,8 @@ enum Cmd {
         out: PathBuf,
         #[arg(long, value_enum)]
         theme: Option<CliTheme>,
-        #[arg(long)]
-        srt: Option<PathBuf>,
-        #[arg(long)]
-        font_bn: Option<PathBuf>,
+        #[command(flatten)]
+        srt_args: SrtArgs,
     },
     /// Write the built-in 4-second anime stress-test demo JSON
     Demo {
@@ -152,10 +210,8 @@ enum Cmd {
         scene: PathBuf,
         #[arg(long, value_enum)]
         theme: Option<CliTheme>,
-        #[arg(long)]
-        srt: Option<PathBuf>,
-        #[arg(long)]
-        font_bn: Option<PathBuf>,
+        #[command(flatten)]
+        srt_args: SrtArgs,
         #[arg(long, default_value_t = 0.5)]
         scale: f32,
         #[arg(long)]
@@ -169,15 +225,19 @@ fn load_and_validate(path: &Path) -> Result<Scene, String> {
     dsl::load_scene_or_beatsheet(path)
 }
 
-fn load_optional_subtitles(
-    srt: Option<&PathBuf>,
-    font_bn: Option<&PathBuf>,
-) -> Result<Option<SubtitleTrack>, String> {
-    if let Some(bn) = font_bn {
+fn load_optional_subtitles(srt_args: &SrtArgs) -> Result<Option<SubtitleTrack>, String> {
+    if let Some(bn) = &srt_args.font_bn {
         text::set_bangla_font_override(bn.clone());
     }
-    match srt {
-        Some(p) => SubtitleTrack::from_file(p).map(Some),
+    let style_cfg = build_subtitle_style_config(srt_args)?;
+    match &srt_args.srt {
+        Some(p) => {
+            let mut track = SubtitleTrack::from_file(p)?.with_style(style_cfg);
+            if let Some(wp) = &srt_args.srt_words {
+                track.apply_whisper_words_file(wp)?;
+            }
+            Ok(Some(track))
+        }
         None => Ok(None),
     }
 }
@@ -497,10 +557,9 @@ fn main() {
             times,
             out,
             theme,
-            srt,
-            font_bn,
+            srt_args,
         } => load_and_validate(&scene).and_then(|s| {
-            let subs = load_optional_subtitles(srt.as_ref(), font_bn.as_ref())?;
+            let subs = load_optional_subtitles(&srt_args)?;
             let t0 = Instant::now();
             ensure_parent_dir(&out);
             let sheet = render_contact_sheet_with_subtitles(
@@ -529,12 +588,11 @@ fn main() {
             auto_sfx,
             sfx_gain,
             sfx_out,
-            srt,
-            font_bn,
+            srt_args,
             threads,
             progress_json,
         } => load_and_validate(&scene).and_then(|s| {
-            let subs = load_optional_subtitles(srt.as_ref(), font_bn.as_ref())?;
+            let subs = load_optional_subtitles(&srt_args)?;
             let t0 = Instant::now();
             ensure_parent_dir(&out);
             let start_s = start.unwrap_or(0.0).clamp(0.0, s.duration);
@@ -628,10 +686,9 @@ fn main() {
             scene,
             time,
             out,
-            srt,
-            font_bn,
+            srt_args,
         } => load_and_validate(&scene).and_then(|s| {
-            let subs = load_optional_subtitles(srt.as_ref(), font_bn.as_ref())?;
+            let subs = load_optional_subtitles(&srt_args)?;
             let t0 = Instant::now();
             ensure_parent_dir(&out);
             let sheet = render_theme_sheet_with_subtitles(&s, time, subs.as_ref());
@@ -650,10 +707,9 @@ fn main() {
             time,
             out,
             theme,
-            srt,
-            font_bn,
+            srt_args,
         } => load_and_validate(&scene).and_then(|s| {
-            let subs = load_optional_subtitles(srt.as_ref(), font_bn.as_ref())?;
+            let subs = load_optional_subtitles(&srt_args)?;
             let t0 = Instant::now();
             ensure_parent_dir(&out);
             let frame =
@@ -685,22 +741,25 @@ fn main() {
         Cmd::Preview {
             scene,
             theme,
-            srt,
-            font_bn,
+            srt_args,
             scale,
             start,
             auto_close_ms,
         } => {
-            if let Some(bn) = font_bn {
-                text::set_bangla_font_override(bn);
+            if let Some(bn) = &srt_args.font_bn {
+                text::set_bangla_font_override(bn.clone());
             }
-            preview::run_preview(preview::PreviewOptions {
-                scene_path: scene,
-                srt_path: srt,
-                theme_override: theme.map(Into::into),
-                scale,
-                start_time: start,
-                auto_close_ms,
+            build_subtitle_style_config(&srt_args).and_then(|srt_style| {
+                preview::run_preview(preview::PreviewOptions {
+                    scene_path: scene,
+                    srt_path: srt_args.srt,
+                    srt_words_path: srt_args.srt_words,
+                    srt_style,
+                    theme_override: theme.map(Into::into),
+                    scale,
+                    start_time: start,
+                    auto_close_ms,
+                })
             })
         }
     };
@@ -708,5 +767,55 @@ fn main() {
     if let Err(err) = res {
         eprintln!("Error: {}", err);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_all_four_srt_styles_and_flags() {
+        for (raw_style, expected) in [
+            ("pill", SubtitleStyle::Pill),
+            ("bold_outline", SubtitleStyle::BoldOutline),
+            ("bold-outline", SubtitleStyle::BoldOutline),
+            ("karaoke", SubtitleStyle::Karaoke),
+            ("minimal", SubtitleStyle::Minimal),
+        ] {
+            let cli = Cli::try_parse_from([
+                "ink_engine",
+                "render",
+                "scene.yaml",
+                "--out",
+                "out.mp4",
+                "--srt",
+                "subs.srt",
+                "--srt-style",
+                raw_style,
+                "--srt-scale",
+                "1.25",
+                "--srt-y",
+                "0.78",
+                "--srt-words",
+                "words.json",
+                "--srt-highlight",
+                "#FFD166",
+            ])
+            .unwrap_or_else(|e| panic!("failed parsing --srt-style {}: {}", raw_style, e));
+
+            let Cmd::Render { srt_args, .. } = cli.cmd else {
+                panic!("expected Render command");
+            };
+            let cfg = build_subtitle_style_config(&srt_args).expect("valid subtitle config");
+            assert_eq!(cfg.style, expected);
+            assert!((cfg.scale - 1.25).abs() < 1e-5);
+            assert!((cfg.anchor_y.unwrap() - 0.78).abs() < 1e-5);
+            assert_eq!(
+                cfg.highlight_color,
+                Some(tiny_skia::Color::from_rgba8(255, 209, 102, 255))
+            );
+            assert_eq!(srt_args.srt_words.as_deref(), Some(Path::new("words.json")));
+        }
     }
 }

@@ -2,7 +2,7 @@ use crate::dsl;
 use crate::physics::TimelineClock;
 use crate::render::{render_frame_into_with_subtitles, RenderContext};
 use crate::schema::{Scene, Theme};
-use crate::subtitles::SubtitleTrack;
+use crate::subtitles::{SubtitleStyleConfig, SubtitleTrack};
 use crate::text::{FontStyle, TextRenderer};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,8 @@ const HOT_RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(300);
 pub struct PreviewOptions {
     pub scene_path: PathBuf,
     pub srt_path: Option<PathBuf>,
+    pub srt_words_path: Option<PathBuf>,
+    pub srt_style: SubtitleStyleConfig,
     pub theme_override: Option<Theme>,
     pub scale: f32,
     pub start_time: Option<f32>,
@@ -29,6 +31,8 @@ pub struct PreviewOptions {
 pub struct PreviewSession {
     pub scene_path: PathBuf,
     pub srt_path: Option<PathBuf>,
+    pub srt_words_path: Option<PathBuf>,
+    pub srt_style: SubtitleStyleConfig,
     pub scene: Scene,
     pub clock: TimelineClock,
     pub subtitles: Option<SubtitleTrack>,
@@ -46,6 +50,7 @@ pub struct PreviewSession {
     pub show_hud: bool,
     pub scene_mtime: Option<SystemTime>,
     pub srt_mtime: Option<SystemTime>,
+    pub srt_words_mtime: Option<SystemTime>,
     pub last_error: Option<String>,
     pub reload_flash_until: Option<Instant>,
     pub dirty: bool,
@@ -121,7 +126,13 @@ impl PreviewSession {
     pub fn new(opts: &PreviewOptions) -> Result<Self, String> {
         let scene = dsl::load_scene_or_beatsheet(&opts.scene_path)?;
         let subtitles = match &opts.srt_path {
-            Some(p) => Some(SubtitleTrack::from_file(p)?),
+            Some(p) => {
+                let mut track = SubtitleTrack::from_file(p)?.with_style(opts.srt_style);
+                if let Some(wp) = &opts.srt_words_path {
+                    track.apply_whisper_words_file(wp)?;
+                }
+                Some(track)
+            }
             None => None,
         };
         let active_theme = opts.theme_override.unwrap_or(scene.theme);
@@ -143,10 +154,13 @@ impl PreviewSession {
         };
         let scene_mtime = file_mtime(&opts.scene_path);
         let srt_mtime = opts.srt_path.as_deref().and_then(file_mtime);
+        let srt_words_mtime = opts.srt_words_path.as_deref().and_then(file_mtime);
 
         Ok(Self {
             scene_path: opts.scene_path.clone(),
             srt_path: opts.srt_path.clone(),
+            srt_words_path: opts.srt_words_path.clone(),
+            srt_style: opts.srt_style,
             scene,
             clock,
             subtitles,
@@ -164,6 +178,7 @@ impl PreviewSession {
             show_hud: true,
             scene_mtime,
             srt_mtime,
+            srt_words_mtime,
             last_error: None,
             reload_flash_until: None,
             dirty: true,
@@ -254,10 +269,14 @@ impl PreviewSession {
     pub fn check_hot_reload(&mut self) -> bool {
         let cur_scene_mtime = file_mtime(&self.scene_path);
         let cur_srt_mtime = self.srt_path.as_deref().and_then(file_mtime);
-        let changed = cur_scene_mtime != self.scene_mtime || cur_srt_mtime != self.srt_mtime;
+        let cur_words_mtime = self.srt_words_path.as_deref().and_then(file_mtime);
+        let changed = cur_scene_mtime != self.scene_mtime
+            || cur_srt_mtime != self.srt_mtime
+            || cur_words_mtime != self.srt_words_mtime;
         if changed {
             self.scene_mtime = cur_scene_mtime;
             self.srt_mtime = cur_srt_mtime;
+            self.srt_words_mtime = cur_words_mtime;
             self.reload_now();
             return true;
         }
@@ -267,8 +286,10 @@ impl PreviewSession {
     pub fn reload_now(&mut self) {
         let prev_scene_mtime = file_mtime(&self.scene_path);
         let prev_srt_mtime = self.srt_path.as_deref().and_then(file_mtime);
+        let prev_words_mtime = self.srt_words_path.as_deref().and_then(file_mtime);
         self.scene_mtime = prev_scene_mtime;
         self.srt_mtime = prev_srt_mtime;
+        self.srt_words_mtime = prev_words_mtime;
 
         let new_scene = match dsl::load_scene_or_beatsheet(&self.scene_path) {
             Ok(s) => s,
@@ -283,7 +304,19 @@ impl PreviewSession {
 
         let new_subs = match &self.srt_path {
             Some(p) => match SubtitleTrack::from_file(p) {
-                Ok(track) => Some(track),
+                Ok(mut track) => {
+                    track.style = self.srt_style;
+                    if let Some(wp) = &self.srt_words_path {
+                        if let Err(e) = track.apply_whisper_words_file(wp) {
+                            eprintln!("[preview] Whisper words reload failed: {}", e);
+                            self.last_error = Some(e);
+                            self.reload_flash_until = None;
+                            self.dirty = true;
+                            return;
+                        }
+                    }
+                    Some(track)
+                }
                 Err(e) => {
                     eprintln!("[preview] SRT reload failed: {}", e);
                     self.last_error = Some(e);
@@ -1153,6 +1186,8 @@ mod tests {
         let opts = PreviewOptions {
             scene_path,
             srt_path: None,
+            srt_words_path: None,
+            srt_style: SubtitleStyleConfig::default(),
             theme_override: None,
             scale: 0.5,
             start_time: Some(0.0),
@@ -1213,6 +1248,8 @@ beats:
         let mut session = PreviewSession::new(&PreviewOptions {
             scene_path: tmp_path.clone(),
             srt_path: None,
+            srt_words_path: None,
+            srt_style: SubtitleStyleConfig::default(),
             theme_override: None,
             scale: 0.25,
             start_time: None,

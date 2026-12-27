@@ -163,11 +163,16 @@ ink_engine contact-sheet scene.yaml --times 0.6,2.0,3.4,4.5 --srt subs.srt --out
 ink_engine preview scene.yaml --srt subs.srt --scale 0.5   # live Win32 hot-reload
 
 # 3. Final hardware h264_qsv + AAC render (--auto-sfx solo or mixed with --audio)
-ink_engine render scene.yaml --auto-sfx --srt subs.srt --out final.mp4
-ink_engine render scene.yaml --audio vo.wav --auto-sfx --sfx-gain -14.0 --srt subs.srt --out final_vo.mp4
+ink_engine render scene.yaml --auto-sfx --srt subs.srt --srt-style karaoke --srt-scale 1.0 --out final.mp4
+ink_engine render scene.yaml --audio vo.wav --auto-sfx --sfx-gain -14.0 --srt subs.srt --srt-style bold_outline --srt-scale 1.15 --out final_vo.mp4
 ```
 
-- Portrait `9:16` captions automatically wrap inside safe margins and sit at `bottom_y = 0.82 * H` (YouTube Shorts / Reels safe zone).
+- **Subtitle flags (available on `render`, `frame`, `contact-sheet`, `theme-sheet`, `preview`):**
+  - `--srt-style <pill|bold_outline|karaoke|minimal>` (default `pill`; `bold-outline` alias accepted)
+  - `--srt-scale <f32>` (default `1.0`) · `--srt-y <0.0..=1.0>` (overrides vertical anchor)
+  - `--srt-words <words.json>` (Whisper nested/flat word timestamps; auto punctuation-weighted timing when omitted)
+  - `--srt-highlight <color>` (`#RRGGBB`, `#RRGGBBAA`, or named color; default `#FFD166` gold)
+- Portrait `9:16` captions use bold mobile sizing (`52px` single-line / `46px` multi-line × `srt_scale` at 1080p width), wrap cleanly inside safe margins, and sit at `bottom_y = 0.82 * H` (YouTube Shorts / Reels safe zone).
 
 ---
 

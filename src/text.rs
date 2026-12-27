@@ -239,7 +239,7 @@ impl TextRenderer {
     }
 
     fn quantize_px(px: f32) -> u16 {
-        px.round().clamp(8.0, 180.0) as u16
+        px.round().clamp(8.0, 260.0) as u16
     }
 
     fn get_or_rasterize_indexed(
@@ -344,25 +344,17 @@ impl TextRenderer {
         (width, px_int as f32)
     }
 
-    /// Draws `text` starting at `(x, baseline_y)` directly into an opaque premultiplied RGBA `Pixmap`.
-    /// When `max_x` is provided, stops drawing cleanly before overflowing the panel edge.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_text(
+    fn blit_positioned_glyphs(
         &mut self,
         pixmap: &mut Pixmap,
-        style: FontStyle,
-        text: &str,
+        glyphs: &[PositionedGlyph],
         x: f32,
         baseline_y: f32,
-        px: f32,
+        px_int: u16,
         color: Color,
         max_x: Option<f32>,
     ) {
-        if text.is_empty() {
-            return;
-        }
-        let px_int = Self::quantize_px(px);
-
         let src_r = (color.red().clamp(0.0, 1.0) * 255.0).round() as u32;
         let src_g = (color.green().clamp(0.0, 1.0) * 255.0).round() as u32;
         let src_b = (color.blue().clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -371,7 +363,6 @@ impl TextRenderer {
             return;
         }
 
-        let glyphs = self.shape_text_runs(style, text, px_int);
         let pw = pixmap.width() as i32;
         let ph = pixmap.height() as i32;
         let data = pixmap.data_mut();
@@ -430,7 +421,8 @@ impl TextRenderer {
                                 ((src_g * a + data[idx + 1] as u32 * inv_a + 127) / 255) as u8;
                             data[idx + 2] =
                                 ((src_b * a + data[idx + 2] as u32 * inv_a + 127) / 255) as u8;
-                            data[idx + 3] = 255;
+                            data[idx + 3] =
+                                (a + (data[idx + 3] as u32 * inv_a + 127) / 255).min(255) as u8;
                         }
                     }
                 }
@@ -438,6 +430,149 @@ impl TextRenderer {
 
             pen_x += pg.x_advance;
         }
+    }
+
+    /// Draws `text` starting at `(x, baseline_y)` directly into an opaque premultiplied RGBA `Pixmap`.
+    /// When `max_x` is provided, stops drawing cleanly before overflowing the panel edge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text(
+        &mut self,
+        pixmap: &mut Pixmap,
+        style: FontStyle,
+        text: &str,
+        x: f32,
+        baseline_y: f32,
+        px: f32,
+        color: Color,
+        max_x: Option<f32>,
+    ) {
+        if text.is_empty() || color.alpha() <= 0.0 {
+            return;
+        }
+        let px_int = Self::quantize_px(px);
+        let glyphs = self.shape_text_runs(style, text, px_int);
+        self.blit_positioned_glyphs(pixmap, &glyphs, x, baseline_y, px_int, color, max_x);
+    }
+
+    /// Draws `text` with a crisp multi-pass circular outline and optional drop shadow.
+    /// Shapes mixed Latin (`fontdue`) and Bangla (`rustybuzz`) runs once and reuses the glyph layout.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_stroked(
+        &mut self,
+        pixmap: &mut Pixmap,
+        style: FontStyle,
+        text: &str,
+        x: f32,
+        baseline_y: f32,
+        px: f32,
+        fill_color: Color,
+        stroke_color: Color,
+        stroke_w: f32,
+        shadow_color: Option<Color>,
+        shadow_offset: (f32, f32),
+        max_x: Option<f32>,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let px_int = Self::quantize_px(px);
+        let glyphs = self.shape_text_runs(style, text, px_int);
+        let tau = std::f32::consts::TAU;
+
+        if let Some(sc) = shadow_color {
+            if sc.alpha() > 0.0 {
+                let sx = x + shadow_offset.0;
+                let sy = baseline_y + shadow_offset.1;
+                if stroke_w >= 2.0 {
+                    let sr = stroke_w * 0.45;
+                    for k in 0..4 {
+                        let ang = k as f32 * (tau / 4.0) + std::f32::consts::FRAC_PI_4;
+                        self.blit_positioned_glyphs(
+                            pixmap,
+                            &glyphs,
+                            sx + ang.cos() * sr,
+                            sy + ang.sin() * sr,
+                            px_int,
+                            sc,
+                            max_x,
+                        );
+                    }
+                }
+                self.blit_positioned_glyphs(pixmap, &glyphs, sx, sy, px_int, sc, max_x);
+            }
+        }
+
+        if stroke_w > 0.25 && stroke_color.alpha() > 0.0 {
+            if stroke_w >= 4.0 {
+                let inner_r = stroke_w * 0.52;
+                for k in 0..8 {
+                    let ang = k as f32 * (tau / 8.0);
+                    self.blit_positioned_glyphs(
+                        pixmap,
+                        &glyphs,
+                        x + ang.cos() * inner_r,
+                        baseline_y + ang.sin() * inner_r,
+                        px_int,
+                        stroke_color,
+                        max_x,
+                    );
+                }
+            }
+            for k in 0..12 {
+                let ang = k as f32 * (tau / 12.0);
+                self.blit_positioned_glyphs(
+                    pixmap,
+                    &glyphs,
+                    x + ang.cos() * stroke_w,
+                    baseline_y + ang.sin() * stroke_w,
+                    px_int,
+                    stroke_color,
+                    max_x,
+                );
+            }
+        }
+
+        self.blit_positioned_glyphs(pixmap, &glyphs, x, baseline_y, px_int, fill_color, max_x);
+    }
+
+    /// Draws stroked `text` horizontally and optically vertically centered at `(cx, cy)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_stroked_centered(
+        &mut self,
+        pixmap: &mut Pixmap,
+        style: FontStyle,
+        text: &str,
+        cx: f32,
+        cy: f32,
+        px: f32,
+        fill_color: Color,
+        stroke_color: Color,
+        stroke_w: f32,
+        shadow_color: Option<Color>,
+        shadow_offset: (f32, f32),
+    ) {
+        let (w, px_h) = self.measure_text(style, text, px);
+        let x = cx - w * 0.5;
+        let baseline_y = cy + px_h * 0.34;
+        self.draw_text_stroked(
+            pixmap,
+            style,
+            text,
+            x,
+            baseline_y,
+            px,
+            fill_color,
+            stroke_color,
+            stroke_w,
+            shadow_color,
+            shadow_offset,
+            None,
+        );
+    }
+
+    /// Returns the optical baseline offset downward from vertical center `(cy)` matching `draw_text_centered`.
+    pub fn measure_baseline_offset(px: f32) -> f32 {
+        Self::quantize_px(px) as f32 * 0.34
     }
 
     /// Draws `text` horizontally and optically vertically centered at `(cx, cy)`.
@@ -564,5 +699,64 @@ mod tests {
             "expected rich Bangla ink pixels drawn, got {}",
             diff_pixels
         );
+    }
+
+    #[test]
+    fn draw_text_stroked_renders_latin_and_bangla_outline_and_fill() {
+        let mut tr = TextRenderer::new();
+        for sample in ["ACTION", "প্রতিরোধ"] {
+            let mut fill_only = Pixmap::new(420, 120).unwrap();
+            let mut stroked = Pixmap::new(420, 120).unwrap();
+            let bg = Color::from_rgba8(24, 30, 48, 255);
+            fill_only.fill(bg);
+            stroked.fill(bg);
+
+            let fg = Color::from_rgba8(255, 255, 255, 255);
+            let outline = Color::from_rgba8(8, 10, 18, 255);
+            let shadow = Color::from_rgba8(0, 0, 0, 180);
+
+            tr.draw_text_centered(&mut fill_only, FontStyle::Bold, sample, 210.0, 60.0, 48.0, fg);
+            tr.draw_text_stroked_centered(
+                &mut stroked,
+                FontStyle::Bold,
+                sample,
+                210.0,
+                60.0,
+                48.0,
+                fg,
+                outline,
+                6.5,
+                Some(shadow),
+                (2.5, 3.5),
+            );
+
+            let count_diff = |pm: &Pixmap| {
+                pm.data()
+                    .chunks_exact(4)
+                    .filter(|p| p[0] != 24 || p[1] != 30 || p[2] != 48)
+                    .count()
+            };
+            let count_bright = |pm: &Pixmap| {
+                pm.data()
+                    .chunks_exact(4)
+                    .filter(|p| p[0] > 235 && p[1] > 235 && p[2] > 235)
+                    .count()
+            };
+
+            let fill_px = count_diff(&fill_only);
+            let stroke_px = count_diff(&stroked);
+            assert!(
+                stroke_px > fill_px + 1000,
+                "expected stroked '{}' ({}) to exceed fill-only ({}) by outline area",
+                sample,
+                stroke_px,
+                fill_px
+            );
+            assert!(
+                count_bright(&stroked) >= count_bright(&fill_only).saturating_sub(20),
+                "expected foreground fill pixels to remain bright for '{}'",
+                sample
+            );
+        }
     }
 }

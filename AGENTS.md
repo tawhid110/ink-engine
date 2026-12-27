@@ -34,11 +34,11 @@ Installed binary: **`C:\Users\hp\.cargo\bin\ink_engine.exe`** (`ink_engine 1.1.0
 | `ink_engine --version` | Print installed engine version (`ink_engine 1.1.0`). |
 | `ink_engine validate <scene_or_dsl>` | Parse, compile (if DSL), and run strict `Scene::validate()`. |
 | `ink_engine compile <beatsheet.yaml> --out <scene.json>` | Compile a Beat-Sheet YAML/JSON into pretty-printed, validated Scene JSON. |
-| `ink_engine preview <file> [--theme <t>] [--srt <subs.srt>] [--font-bn <path>] [--scale 0.5] [--start <s>]` | *(Enabled with `--features preview`, installed on `PATH`)* Native pure-CPU Win32 live preview window with scrubber, speed control, theme cycling, PNG capture, and automatic YAML/SRT hot-reload. |
-| `ink_engine contact-sheet <file> --times 0.5,1.5,2.5,3.5 --out qa.png [--theme <t>] [--srt <subs.srt>] [--font-bn <path>]` | Fast PNG contact sheet (2×2 for ≤4 timestamps, 3×2 for 5–6 timestamps, `~0.3–1.2s`). |
-| `ink_engine theme-sheet <file> --time 2.0 --out themes.png [--srt <subs.srt>] [--font-bn <path>]` | Identical timestamp across all 4 themes in a 2×2 PNG. |
-| `ink_engine frame <file> --time 1.8 --out frame.png [--theme <t>] [--srt <subs.srt>] [--font-bn <path>]` | Single full-resolution PNG frame. |
-| `ink_engine render <file> --out out.mp4 [--theme <t>] [--start 0] [--end 5] [--audio track.wav] [--auto-sfx] [--sfx-gain <dB>] [--sfx-out <path.wav>] [--srt subs.srt] [--font-bn path.ttf] [--threads N] [--progress-json path.json]` | Hardware `h264_qsv` MP4 render with optional AAC audio mux (`-c:a aac -b:a 192k`), pure-Rust procedural Auto-Foley (`--auto-sfx`), dual-track `-filter_complex` mixing when paired with `--audio`, Bangla/English `.srt` burn-in, and live JSON progress telemetry. |
+| `ink_engine preview <file> [--theme <t>] [--srt <subs.srt>] [--srt-style <s>] [--srt-scale <f>] [--srt-y <f>] [--srt-words <json>] [--srt-highlight <col>] [--font-bn <path>] [--scale 0.5] [--start <s>]` | *(Enabled with `--features preview`, installed on `PATH`)* Native pure-CPU Win32 live preview window with scrubber, speed control, theme cycling, PNG capture, and automatic YAML/SRT/Whisper-JSON hot-reload. |
+| `ink_engine contact-sheet <file> --times 0.5,1.5,2.5,3.5 --out qa.png [--theme <t>] [--srt <subs.srt>] [--srt-style <s>] [--srt-scale <f>] [--srt-y <f>] [--srt-words <json>] [--srt-highlight <col>] [--font-bn <path>]` | Fast PNG contact sheet (2×2 for ≤4 timestamps, 3×2 for 5–6 timestamps, `~0.3–1.2s`). |
+| `ink_engine theme-sheet <file> --time 2.0 --out themes.png [--srt <subs.srt>] [--srt-style <s>] [--srt-scale <f>] [--srt-y <f>] [--srt-words <json>] [--srt-highlight <col>] [--font-bn <path>]` | Identical timestamp across all 4 themes in a 2×2 PNG. |
+| `ink_engine frame <file> --time 1.8 --out frame.png [--theme <t>] [--srt <subs.srt>] [--srt-style <s>] [--srt-scale <f>] [--srt-y <f>] [--srt-words <json>] [--srt-highlight <col>] [--font-bn <path>]` | Single full-resolution PNG frame. |
+| `ink_engine render <file> --out out.mp4 [--theme <t>] [--start 0] [--end 5] [--audio track.wav] [--auto-sfx] [--sfx-gain <dB>] [--sfx-out <path.wav>] [--srt subs.srt] [--srt-style <s>] [--srt-scale <f>] [--srt-y <f>] [--srt-words <json>] [--srt-highlight <col>] [--font-bn path.ttf] [--threads N] [--progress-json path.json]` | Hardware `h264_qsv` MP4 render with optional AAC audio mux (`-c:a aac -b:a 192k`), pure-Rust procedural Auto-Foley (`--auto-sfx`), dual-track `-filter_complex` mixing when paired with `--audio`, Bangla/English `.srt` burn-in, and live JSON progress telemetry. |
 | `ink_engine demo --out-dir demos` | Write the built-in 4-second `demo_anime.json`. |
 
 **Accepted `--theme` values:** `engraving`, `blueprint`, `tinted-engraving` (`tinted_engraving`), `kurzgesagt-vector` (`kurzgesagt_vector`).
@@ -131,9 +131,16 @@ Any position field accepts `[x, y]`, `"anchor_name"`, `"anchor_name + [dx, dy]"`
 ## 5. Subtitles & Bangla Typography
 
 - Pass UTF-8 `.srt` via `--srt <file.srt>` (supports BOM, `\r\n`, `.` or `,` ms separators, simple HTML tag stripping, multi-line cues).
+- **Subtitle Styles & Flags (v2 Step 2.1 + 2.2):**
+  - `--srt-style <pill|bold_outline|karaoke|minimal>` (default `pill`; accepts `bold-outline` alias).
+  - `--srt-scale <f32>` (default `1.0`, must be finite and `> 0.0`).
+  - `--srt-y <f32>` (optional normalized vertical anchor `0.0..=1.0`; defaults to `0.82` on `9:16` portrait, `1022/1080` on landscape/square).
+  - `--srt-words <words.json>` (optional Whisper / faster-whisper word-timing JSON, nested `{ "segments": [{ "words": [...] }] }` or flat `[{ "word", "start", "end" }]`). Without it, `karaoke` auto-computes punctuation-weighted word timings from the `.srt` cue span.
+  - `--srt-highlight <color>` (optional `#RRGGBB`, `#RRGGBBAA`, or named color like `gold`, `cyan`, `amber`, `crimson`, `lime`; default `#FFD166`).
+- **Responsive Mobile Shorts Sizing:** Portrait `9:16` uses **`52.0 * s * srt_scale`** (1 line) / **`46.0 * s * srt_scale`** (2+ lines), while `16:9` / `1:1` uses `40.0` / `36.0 * s * srt_scale` (`s = min(w, h) / 1080`). `minimal` uses `0.88×` base size.
+- `bold_outline` and `karaoke` render multi-pass circular outlines (`0.14 * font_px`) + drop shadow for **both** Latin (`fontdue`) and Bangla (`rustybuzz` shaped glyph clusters) identically, with `karaoke` popping the active word `1.0 → 1.12×` over `0.09s`.
 - Mixed Bangla (`U+0980..=U+09FF`) + English strings are split into script runs: Latin renders in `Segoe UI Bold`, Bangla shapes via `rustybuzz` (`BENGALI` script, `LeftToRight`) using `kalpurush.ttf` (with fallbacks to `Shonarb.ttf`, `Shonar.ttf`, `vrindab.ttf`, `vrinda.ttf`, `NirmalaB.ttf`, `Nirmala.ttf`, `Nirmala.ttc`), or `--font-bn <path.ttf>`.
-- Long lines wrap cleanly on whitespace inside `<= width - 110 * s` (`s = min(w, h) / 1080`).
-- **Portrait `9:16` safe zone:** when `height > width`, the caption pill automatically sits at `bottom_y = 0.82 * height`, safely above the bottom mobile UI overlay (~345 px) and below `ground_y = 1380`.
+- Long lines wrap cleanly on whitespace inside safe margins (`55 * s` each side) at each line's rendered scale (`0.94×` for line 2+).
 
 ---
 
