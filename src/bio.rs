@@ -2732,6 +2732,7 @@ mod tests {
                 } else {
                     None
                 },
+                meta: crate::schema::LayerMeta::default(),
                 actions: vec![match i % 7 {
                     0 => BioAction::Idle {
                         t_start: 0.0,
@@ -2814,6 +2815,7 @@ mod tests {
             seed: 7,
             break_event: None,
             actions,
+            meta: crate::schema::LayerMeta::default(),
         }
     }
 

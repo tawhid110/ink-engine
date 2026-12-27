@@ -13,6 +13,7 @@ mod render;
 mod schema;
 mod subtitles;
 mod text;
+mod timeline;
 mod vfx;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};

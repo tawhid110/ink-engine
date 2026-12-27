@@ -2,9 +2,10 @@ use crate::bio;
 use crate::physics::{self, Vec2};
 use crate::schema::{
     AccentColor, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset, BioAction,
-    BioAgent, BioKind, BreakEvent, BreakMode, CameraBeat, DepthPreset, Easing, GaitMode, Headgear,
-    ReceptorMode, Scene, SchematicNode, Theme,
+    BioAgent, BioKind, BreakEvent, BreakMode, CameraBeat, CameraTracks, DepthPreset, Easing,
+    GaitMode, Headgear, LayerMeta, ReceptorMode, Scene, SchematicNode, Theme,
 };
+use crate::timeline::{CurveKind, Keyframe};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -127,6 +128,8 @@ pub enum AnchorRef {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BeatSheet {
+    #[serde(default)]
+    pub version: Option<u32>,
     pub title: String,
     #[serde(default = "default_theme")]
     pub theme: Theme,
@@ -144,6 +147,8 @@ pub struct BeatSheet {
     pub parallax: bool,
     #[serde(default)]
     pub depth_preset: DepthPreset,
+    #[serde(default)]
+    pub camera_tracks: CameraTracks,
     #[serde(default)]
     pub environment: Vec<EnvProp>,
     #[serde(default)]
@@ -165,6 +170,8 @@ pub enum EnvProp {
         active_color: String,
         #[serde(default)]
         flow_speed: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     TissueLayer {
         id: String,
@@ -184,6 +191,8 @@ pub enum EnvProp {
         breach_x: Option<f32>,
         #[serde(default)]
         breach_width: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     CutawayLens {
         id: String,
@@ -194,6 +203,8 @@ pub enum EnvProp {
         label: String,
         #[serde(default = "default_lens_color", alias = "color")]
         active_color: String,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     Neuron {
         id: String,
@@ -209,6 +220,8 @@ pub enum EnvProp {
         impulse_times: Vec<f32>,
         #[serde(default = "default_0_65")]
         impulse_duration: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     SynapseReceptor {
         id: String,
@@ -225,6 +238,8 @@ pub enum EnvProp {
         dock_at: Option<f32>,
         #[serde(default = "default_1_2")]
         open_duration: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     DnaHelix {
         id: String,
@@ -242,6 +257,8 @@ pub enum EnvProp {
         unzip_at: Option<f32>,
         #[serde(default = "default_1_4")]
         unzip_duration: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     Pipe {
         id: String,
@@ -253,6 +270,8 @@ pub enum EnvProp {
         active_color: AccentColor,
         #[serde(default = "default_true")]
         hatch: bool,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     Chamber {
         id: String,
@@ -265,6 +284,8 @@ pub enum EnvProp {
         gears: u8,
         #[serde(default, alias = "color")]
         active_color: AccentColor,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     GlassBottle {
         id: String,
@@ -275,6 +296,8 @@ pub enum EnvProp {
         active_color: AccentColor,
         #[serde(default = "default_fill_level")]
         fill_level: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     MembraneOrb {
         id: String,
@@ -284,6 +307,8 @@ pub enum EnvProp {
         active_color: AccentColor,
         #[serde(default = "default_wobble_hz")]
         wobble_hz: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     Waveform {
         id: String,
@@ -303,6 +328,8 @@ pub enum EnvProp {
         spike_at: Option<f32>,
         #[serde(default)]
         spikes: Vec<f32>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     Bracket {
         id: String,
@@ -314,6 +341,8 @@ pub enum EnvProp {
         label: Option<String>,
         #[serde(default, alias = "color")]
         active_color: AccentColor,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
 }
 
@@ -337,6 +366,8 @@ pub enum CastMember {
         style: Option<ActorStyle>,
         #[serde(default)]
         headgear: Option<Headgear>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     Bio {
         id: String,
@@ -350,6 +381,8 @@ pub enum CastMember {
         expressive: bool,
         #[serde(default)]
         seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
 }
 
@@ -369,8 +402,30 @@ pub enum CameraDirective {
         #[serde(default)]
         easing: Option<Easing>,
         #[serde(default)]
+        curve: Option<CurveKind>,
+        #[serde(default)]
         transition: Option<f32>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimProp {
+    Pos,
+    Scale,
+    #[serde(alias = "rot", alias = "rotation")]
+    RotDeg,
+    Opacity,
+    Emissive,
+    Zoom,
+    Shake,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AnimValue {
+    Scalar(f32),
+    Anchor(AnchorRef),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -434,6 +489,8 @@ pub enum BeatVerb {
         headgear: Option<Headgear>,
         #[serde(default)]
         gait: GaitMode,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     DashTo {
         actor: String,
@@ -506,6 +563,10 @@ pub enum BeatVerb {
         expressive: bool,
         #[serde(default)]
         seed: u64,
+        #[serde(default)]
+        appear_at_beat: Option<bool>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     #[serde(alias = "flow_along")]
     FlowVessel {
@@ -577,6 +638,39 @@ pub enum BeatVerb {
         #[serde(default)]
         duration: Option<f32>,
     },
+
+    // --- v2 Layer Lifecycle & Keyframe Verbs ---
+    Show {
+        target: String,
+        #[serde(default)]
+        fade: f32,
+    },
+    Hide {
+        target: String,
+        #[serde(default)]
+        fade: f32,
+    },
+    Fade {
+        target: String,
+        to: f32,
+        #[serde(default)]
+        from: Option<f32>,
+        #[serde(default)]
+        curve: Option<CurveKind>,
+        #[serde(default)]
+        easing: Option<Easing>,
+    },
+    Animate {
+        target: String,
+        prop: AnimProp,
+        to: AnimValue,
+        #[serde(default)]
+        from: Option<AnimValue>,
+        #[serde(default)]
+        curve: Option<CurveKind>,
+        #[serde(default)]
+        easing: Option<Easing>,
+    },
 }
 
 #[inline]
@@ -609,6 +703,10 @@ fn verb_name(verb: &BeatVerb) -> &'static str {
         BeatVerb::FireImpulse { .. } => "fire_impulse",
         BeatVerb::DockLigand { .. } => "dock_ligand",
         BeatVerb::UnzipDna { .. } => "unzip_dna",
+        BeatVerb::Show { .. } => "show",
+        BeatVerb::Hide { .. } => "hide",
+        BeatVerb::Fade { .. } => "fade",
+        BeatVerb::Animate { .. } => "animate",
     }
 }
 
@@ -825,6 +923,49 @@ fn push_actor_action(
     Ok(())
 }
 
+fn find_target_meta_and_origin<'a>(
+    schematics: &'a mut [SchematicNode],
+    actors: &'a mut [ActorSpec],
+    bio_agents: &'a mut [BioAgent],
+    target_key: &str,
+) -> Option<(&'a mut LayerMeta, [f32; 2])> {
+    if let Some(node) = schematics.iter_mut().find(|n| n.id() == target_key) {
+        let origin = node.anchor_origin();
+        return Some((node.meta_mut(), origin));
+    }
+    if let Some(actor) = actors.iter_mut().find(|a| a.id == target_key) {
+        let origin = actor.base_pos;
+        return Some((&mut actor.meta, origin));
+    }
+    if let Some(agent) = bio_agents.iter_mut().find(|b| b.id == target_key) {
+        let origin = agent.pos;
+        return Some((&mut agent.meta, origin));
+    }
+    None
+}
+
+fn anim_value_to_scalar(val: &AnimValue, name: &str) -> Result<f32, String> {
+    match val {
+        AnimValue::Scalar(v) => Ok(*v),
+        _ => Err(format!("animate '{}': expected scalar number", name)),
+    }
+}
+
+fn anim_value_to_vec2(val: &AnimValue, spatial: &SpatialContext, name: &str) -> Result<[f32; 2], String> {
+    match val {
+        AnimValue::Scalar(s) => Ok([*s, *s]),
+        AnimValue::Anchor(aref) => spatial.resolve(aref),
+    }
+    .map_err(|e| format!("animate '{}': {}", name, e))
+}
+
+fn anim_value_to_pos(val: &AnimValue, spatial: &SpatialContext, name: &str) -> Result<[f32; 2], String> {
+    match val {
+        AnimValue::Anchor(aref) => spatial.resolve(aref),
+        AnimValue::Scalar(_) => Err(format!("animate '{}': expected [x, y] or anchor reference for pos", name)),
+    }
+}
+
 /// Compiles a declarative `BeatSheet` into a strictly validated `Scene`.
 pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
     if sheet.beats.is_empty() {
@@ -844,6 +985,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
     let mut spatial = SpatialContext::new(width, height, ground_y);
 
     let mut schematics: Vec<SchematicNode> = Vec::new();
+    let mut camera_tracks: CameraTracks = sheet.camera_tracks.clone();
     let mut primary_vessel_points: Option<Vec<[f32; 2]>> = None;
     let mut primary_vessel_flow_speed: f32 = 0.0;
 
@@ -856,6 +998,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 radius,
                 active_color,
                 flow_speed,
+                meta,
             } => {
                 let resolved = if points.is_empty() {
                     let sx = spatial.w / 1920.0;
@@ -891,6 +1034,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     radius: *radius,
                     active_color: active_color.clone(),
                     flow_speed: *flow_speed,
+                    meta: meta.clone(),
                 });
             }
             EnvProp::TissueLayer {
@@ -903,6 +1047,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 active_color,
                 breach_x,
                 breach_width,
+                meta,
             } => {
                 let r = if let Some(explicit) = rect {
                     *explicit
@@ -933,6 +1078,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     active_color: active_color.clone(),
                     breach_x: *breach_x,
                     breach_width: *breach_width,
+                    meta: meta.clone(),
                 });
             }
             EnvProp::CutawayLens {
@@ -941,6 +1087,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 radius,
                 label,
                 active_color,
+                meta,
             } => {
                 let c = spatial.resolve(at)?;
                 spatial.named_anchors.insert("lens_center".into(), c);
@@ -957,6 +1104,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     radius: *radius,
                     label: label.clone(),
                     active_color: active_color.clone(),
+                    meta: meta.clone(),
                 });
             }
             EnvProp::Neuron {
@@ -968,6 +1116,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 active_color,
                 impulse_times,
                 impulse_duration,
+                meta,
             } => {
                 let s_pt = spatial.resolve(soma)?;
                 let e_pt = spatial.resolve(axon_end)?;
@@ -984,6 +1133,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     active_color: active_color.clone(),
                     impulse_times: impulse_times.clone(),
                     impulse_duration: *impulse_duration,
+                    meta: meta.clone(),
                 });
             }
             EnvProp::SynapseReceptor {
@@ -995,6 +1145,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 mode,
                 dock_at,
                 open_duration,
+                meta,
             } => {
                 let c = spatial.resolve(at)?;
                 spatial.entity_pos.insert(id_key(id).to_string(), c);
@@ -1007,6 +1158,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     mode: *mode,
                     dock_at: *dock_at,
                     open_duration: *open_duration,
+                    meta: meta.clone(),
                 });
             }
             EnvProp::DnaHelix {
@@ -1019,6 +1171,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 spin_hz,
                 unzip_at,
                 unzip_duration,
+                meta,
             } => {
                 let p0 = spatial.resolve(from)?;
                 let p1 = spatial.resolve(to)?;
@@ -1036,6 +1189,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     spin_hz: *spin_hz,
                     unzip_at: *unzip_at,
                     unzip_duration: *unzip_duration,
+                    meta: meta.clone(),
                 });
             }
             EnvProp::Pipe {
@@ -1045,6 +1199,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 flow_speed,
                 active_color,
                 hatch,
+                meta,
             } => {
                 let resolved = points
                     .iter()
@@ -1060,6 +1215,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     flow_speed: *flow_speed,
                     active_color: *active_color,
                     hatch: *hatch,
+                    meta: meta.clone(),
                 });
             }
             EnvProp::Chamber {
@@ -1070,6 +1226,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 pulse_hz,
                 gears,
                 active_color,
+                meta,
             } => {
                 let c = spatial.resolve(at)?;
                 spatial.entity_pos.insert(id.clone(), c);
@@ -1082,6 +1239,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     gears: *gears,
                     active_color: *active_color,
                     break_event: None,
+                    meta: meta.clone(),
                 });
             }
             EnvProp::GlassBottle {
@@ -1091,6 +1249,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 height,
                 active_color,
                 fill_level,
+                meta,
             } => {
                 let c = spatial.resolve(at)?;
                 spatial.entity_pos.insert(id.clone(), c);
@@ -1102,6 +1261,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     active_color: *active_color,
                     fill_level: *fill_level,
                     break_event: None,
+                    meta: meta.clone(),
                 });
             }
             EnvProp::MembraneOrb {
@@ -1110,6 +1270,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 radius,
                 active_color,
                 wobble_hz,
+                meta,
             } => {
                 let c = spatial.resolve(at)?;
                 spatial.entity_pos.insert(id.clone(), c);
@@ -1120,6 +1281,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     active_color: *active_color,
                     wobble_hz: *wobble_hz,
                     break_event: None,
+                    meta: meta.clone(),
                 });
             }
             EnvProp::Waveform {
@@ -1127,35 +1289,37 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 rect,
                 at,
                 size,
-                    freq_hz,
-                    label,
-                    active_color,
-                    spike_at,
-                    spikes,
-                } => {
-                    let r = if let Some(explicit) = rect {
-                        *explicit
-                    } else {
-                        let pos = match at {
-                            Some(a) => spatial.resolve(a)?,
-                            None => spatial.named_anchors["hud_top_right"],
-                        };
-                        let sz = size.unwrap_or([360.0, 108.0]);
-                        [pos[0], pos[1], sz[0], sz[1]]
+                freq_hz,
+                label,
+                active_color,
+                spike_at,
+                spikes,
+                meta,
+            } => {
+                let r = if let Some(explicit) = rect {
+                    *explicit
+                } else {
+                    let pos = match at {
+                        Some(a) => spatial.resolve(a)?,
+                        None => spatial.named_anchors["hud_top_right"],
                     };
-                    spatial
-                        .entity_pos
-                        .insert(id.clone(), [r[0] + r[2] * 0.5, r[1] + r[3] * 0.5]);
-                    schematics.push(SchematicNode::Waveform {
-                        id: id.clone(),
-                        rect: r,
-                        freq_hz: *freq_hz,
-                        label: label.clone(),
-                        active_color: *active_color,
-                        spike_at: *spike_at,
-                        spikes: spikes.clone(),
-                    });
-                }
+                    let sz = size.unwrap_or([360.0, 108.0]);
+                    [pos[0], pos[1], sz[0], sz[1]]
+                };
+                spatial
+                    .entity_pos
+                    .insert(id.clone(), [r[0] + r[2] * 0.5, r[1] + r[3] * 0.5]);
+                schematics.push(SchematicNode::Waveform {
+                    id: id.clone(),
+                    rect: r,
+                    freq_hz: *freq_hz,
+                    label: label.clone(),
+                    active_color: *active_color,
+                    spike_at: *spike_at,
+                    spikes: spikes.clone(),
+                    meta: meta.clone(),
+                });
+            }
             EnvProp::Bracket {
                 id,
                 from,
@@ -1163,6 +1327,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 offset,
                 label,
                 active_color,
+                meta,
             } => {
                 let p0 = spatial.resolve(from)?;
                 let p1 = spatial.resolve(to)?;
@@ -1176,6 +1341,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     offset: *offset,
                     label: label.clone(),
                     active_color: *active_color,
+                    meta: meta.clone(),
                 });
             }
         }
@@ -1199,6 +1365,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 accent,
                 style,
                 headgear,
+                meta,
             } => {
                 let pos = spatial.resolve(at)?;
                 let key = id_key(id).to_string();
@@ -1216,6 +1383,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     style: *style,
                     headgear: *headgear,
                     actions: Vec::new(),
+                    meta: meta.clone(),
                 });
             }
             CastMember::Bio {
@@ -1226,6 +1394,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 color,
                 expressive,
                 seed,
+                meta,
             } => {
                 let pos = spatial.resolve(at)?;
                 let key = id_key(id).to_string();
@@ -1242,6 +1411,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     seed: *seed,
                     break_event: None,
                     actions: Vec::new(),
+                    meta: meta.clone(),
                 });
             }
         }
@@ -1294,6 +1464,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     style,
                     headgear,
                     gait,
+                    meta,
                 } => {
                     let key = id_key(actor);
                     let start_pos = spatial.resolve(at)?;
@@ -1313,6 +1484,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                             style: *style,
                             headgear: *headgear,
                             actions: Vec::new(),
+                            meta: meta.clone(),
                         });
                         new_idx
                     };
@@ -1617,6 +1789,8 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     color,
                     expressive,
                     seed,
+                    appear_at_beat,
+                    meta,
                 } => {
                     let key = id_key(id);
                     let pos = spatial.resolve(at)?;
@@ -1624,6 +1798,12 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     if let Some(&existing) = bio_idx_map.get(key) {
                         bio_agents[existing].pos = pos;
                     } else {
+                        let mut resolved_meta = meta.clone();
+                        let auto_appear =
+                            appear_at_beat.unwrap_or(sheet.version.unwrap_or(1) >= 2);
+                        if auto_appear && resolved_meta.t_in.is_none() {
+                            resolved_meta.t_in = Some(t_start);
+                        }
                         let idx = bio_agents.len();
                         bio_idx_map.insert(key.to_string(), idx);
                         bio_agents.push(BioAgent {
@@ -1636,6 +1816,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                             seed: *seed,
                             break_event: None,
                             actions: Vec::new(),
+                            meta: resolved_meta,
                         });
                     }
                 }
@@ -2016,6 +2197,255 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                         return Err(format!("unzip_dna: unknown dna_helix '{}'", target_key));
                     }
                 }
+                BeatVerb::Show { target, fade } => {
+                    let key = id_key(target);
+                    let (meta, _) =
+                        find_target_meta_and_origin(&mut schematics, &mut actors, &mut bio_agents, key)
+                            .ok_or_else(|| format!("show: unknown target '{}'", key))?;
+                    let fade_s = (*fade).max(0.0);
+                    if meta.t_in.is_none() {
+                        meta.t_in = Some(t_start);
+                        meta.fade_in = fade_s;
+                    } else {
+                        let target_op = meta.opacity.clamp(0.0, 1.0);
+                        let end_fade = snap_t(t_start + fade_s);
+                        if fade_s > 1e-4 {
+                            meta.keyframes.opacity.upsert_key(Keyframe {
+                                t: t_start,
+                                value: 0.0,
+                                curve: CurveKind::EaseInOut,
+                            });
+                            meta.keyframes.opacity.upsert_key(Keyframe {
+                                t: end_fade,
+                                value: target_op,
+                                curve: CurveKind::Linear,
+                            });
+                        } else {
+                            meta.keyframes.opacity.upsert_key(Keyframe {
+                                t: t_start,
+                                value: target_op,
+                                curve: CurveKind::Hold,
+                            });
+                        }
+                    }
+                }
+                BeatVerb::Hide { target, fade } => {
+                    let key = id_key(target);
+                    let (meta, _) =
+                        find_target_meta_and_origin(&mut schematics, &mut actors, &mut bio_agents, key)
+                            .ok_or_else(|| format!("hide: unknown target '{}'", key))?;
+                    let fade_s = (*fade).max(0.0);
+                    meta.fade_out = fade_s;
+                    meta.t_out = Some(snap_t(t_start + fade_s));
+                }
+                BeatVerb::Fade {
+                    target,
+                    to,
+                    from,
+                    curve,
+                    easing,
+                } => {
+                    let key = id_key(target);
+                    let (meta, _) =
+                        find_target_meta_and_origin(&mut schematics, &mut actors, &mut bio_agents, key)
+                            .ok_or_else(|| format!("fade: unknown target '{}'", key))?;
+                    let c = curve
+                        .or_else(|| easing.map(Into::into))
+                        .unwrap_or(CurveKind::EaseInOut);
+                    let start_val = from
+                        .unwrap_or_else(|| meta.keyframes.opacity.eval(t_start, meta.opacity))
+                        .clamp(0.0, 1.0);
+                    let end_val = (*to).clamp(0.0, 1.0);
+                    meta.keyframes.opacity.upsert_key(Keyframe {
+                        t: t_start,
+                        value: start_val,
+                        curve: c,
+                    });
+                    meta.keyframes.opacity.upsert_key(Keyframe {
+                        t: t_end,
+                        value: end_val,
+                        curve: CurveKind::Linear,
+                    });
+                }
+                BeatVerb::Animate {
+                    target,
+                    prop,
+                    to,
+                    from,
+                    curve,
+                    easing,
+                } => {
+                    let key = id_key(target);
+                    let c = curve
+                        .or_else(|| easing.map(Into::into))
+                        .unwrap_or(CurveKind::EaseInOut);
+                    if key.eq_ignore_ascii_case("camera") {
+                        match prop {
+                            AnimProp::Pos => {
+                                let center = spatial.named_anchors["center"];
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_pos(fv, &spatial, "camera.pos")?,
+                                    None => camera_tracks.target.eval(t_start, center),
+                                };
+                                let end_v = anim_value_to_pos(to, &spatial, "camera.pos")?;
+                                camera_tracks.target.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: start_v,
+                                    curve: c,
+                                });
+                                camera_tracks.target.upsert_key(Keyframe {
+                                    t: t_end,
+                                    value: end_v,
+                                    curve: CurveKind::Linear,
+                                });
+                            }
+                            AnimProp::Zoom => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "camera.zoom")?,
+                                    None => camera_tracks.zoom.eval(t_start, 1.0),
+                                };
+                                let end_v = anim_value_to_scalar(to, "camera.zoom")?;
+                                camera_tracks.zoom.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: start_v,
+                                    curve: c,
+                                });
+                                camera_tracks.zoom.upsert_key(Keyframe {
+                                    t: t_end,
+                                    value: end_v,
+                                    curve: CurveKind::Linear,
+                                });
+                            }
+                            AnimProp::Shake => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "camera.shake")?,
+                                    None => camera_tracks.shake.eval(t_start, 0.0),
+                                };
+                                let end_v = anim_value_to_scalar(to, "camera.shake")?;
+                                camera_tracks.shake.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: start_v,
+                                    curve: c,
+                                });
+                                camera_tracks.shake.upsert_key(Keyframe {
+                                    t: t_end,
+                                    value: end_v,
+                                    curve: CurveKind::Linear,
+                                });
+                            }
+                            other => {
+                                return Err(format!(
+                                    "animate: property '{:?}' is not supported on camera (use pos, zoom, or shake)",
+                                    other
+                                ));
+                            }
+                        }
+                    } else {
+                        let (meta, origin) = find_target_meta_and_origin(
+                            &mut schematics,
+                            &mut actors,
+                            &mut bio_agents,
+                            key,
+                        )
+                        .ok_or_else(|| format!("animate: unknown target '{}'", key))?;
+                        match prop {
+                            AnimProp::Pos => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_pos(fv, &spatial, key)?,
+                                    None => meta.keyframes.pos.eval(t_start, origin),
+                                };
+                                let end_v = anim_value_to_pos(to, &spatial, key)?;
+                                meta.keyframes.pos.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: start_v,
+                                    curve: c,
+                                });
+                                meta.keyframes.pos.upsert_key(Keyframe {
+                                    t: t_end,
+                                    value: end_v,
+                                    curve: CurveKind::Linear,
+                                });
+                                spatial.entity_pos.insert(key.to_string(), end_v);
+                            }
+                            AnimProp::Scale => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_vec2(fv, &spatial, key)?,
+                                    None => meta.keyframes.scale.eval(t_start, [1.0, 1.0]),
+                                };
+                                let end_v = anim_value_to_vec2(to, &spatial, key)?;
+                                meta.keyframes.scale.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: start_v,
+                                    curve: c,
+                                });
+                                meta.keyframes.scale.upsert_key(Keyframe {
+                                    t: t_end,
+                                    value: end_v,
+                                    curve: CurveKind::Linear,
+                                });
+                            }
+                            AnimProp::RotDeg => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, key)?,
+                                    None => meta.keyframes.rot_deg.eval(t_start, 0.0),
+                                };
+                                let end_v = anim_value_to_scalar(to, key)?;
+                                meta.keyframes.rot_deg.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: start_v,
+                                    curve: c,
+                                });
+                                meta.keyframes.rot_deg.upsert_key(Keyframe {
+                                    t: t_end,
+                                    value: end_v,
+                                    curve: CurveKind::Linear,
+                                });
+                            }
+                            AnimProp::Opacity => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, key)?,
+                                    None => meta.keyframes.opacity.eval(t_start, meta.opacity),
+                                }
+                                .clamp(0.0, 1.0);
+                                let end_v = anim_value_to_scalar(to, key)?.clamp(0.0, 1.0);
+                                meta.keyframes.opacity.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: start_v,
+                                    curve: c,
+                                });
+                                meta.keyframes.opacity.upsert_key(Keyframe {
+                                    t: t_end,
+                                    value: end_v,
+                                    curve: CurveKind::Linear,
+                                });
+                            }
+                            AnimProp::Emissive => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, key)?,
+                                    None => meta.keyframes.emissive.eval(t_start, meta.emissive),
+                                }
+                                .max(0.0);
+                                let end_v = anim_value_to_scalar(to, key)?.max(0.0);
+                                meta.keyframes.emissive.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: start_v,
+                                    curve: c,
+                                });
+                                meta.keyframes.emissive.upsert_key(Keyframe {
+                                    t: t_end,
+                                    value: end_v,
+                                    curve: CurveKind::Linear,
+                                });
+                            }
+                            other => {
+                                return Err(format!(
+                                    "animate: property '{:?}' is only valid on target 'camera'",
+                                    other
+                                ));
+                            }
+                        }
+                    }
+                }
                 }
                 Ok(())
             })()
@@ -2034,18 +2464,18 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
         // Camera directive
         if let Some(ref cam_dir) = beat.camera {
             let center = spatial.named_anchors["center"];
-            let (target, zoom, shake, easing, transition, follow_actor) = (|| -> Result<([f32; 2], f32, f32, Easing, Option<f32>, Option<String>), String> {
+            let (target, zoom, shake, easing, curve, transition, follow_actor) = (|| -> Result<([f32; 2], f32, f32, Easing, Option<CurveKind>, Option<f32>, Option<String>), String> {
                 match cam_dir {
                     CameraDirective::Preset(s) => {
                         let raw = s.trim();
                         let lower = raw.to_ascii_lowercase();
                         let norm = lower.replace(['-', ' '], "_");
                         if norm == "wide" {
-                            Ok((center, 0.90, 0.0, Easing::EaseInOut, Some(1.0), None))
+                            Ok((center, 0.90, 0.0, Easing::EaseInOut, None, Some(1.0), None))
                         } else if norm == "push_in" {
-                            Ok((center, 1.18, 0.0, Easing::EaseOut, Some(1.0), None))
+                            Ok((center, 1.18, 0.0, Easing::EaseOut, None, Some(1.0), None))
                         } else if norm == "impact_shake" {
-                            Ok((center, 1.12, 16.0, Easing::EaseOut, Some(0.3), None))
+                            Ok((center, 1.12, 16.0, Easing::EaseOut, None, Some(0.3), None))
                         } else if let Some(inner) = lower
                             .strip_prefix("follow(")
                             .and_then(|r| r.strip_suffix(')'))
@@ -2078,11 +2508,12 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                                     zoom,
                                     0.0,
                                     Easing::EaseInOut,
+                                    None,
                                     Some(0.55),
                                     Some(key.to_string()),
                                 ))
                             } else {
-                                Ok((tp, zoom, 0.0, Easing::EaseInOut, Some(1.0), None))
+                                Ok((tp, zoom, 0.0, Easing::EaseInOut, None, Some(1.0), None))
                             }
                         } else {
                             Err(format!(
@@ -2097,6 +2528,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                         zoom,
                         shake,
                         easing,
+                        curve,
                         transition,
                     } => {
                         let norm_mode = mode
@@ -2144,6 +2576,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                             z,
                             shake.unwrap_or(def_shake),
                             easing.unwrap_or(Easing::EaseInOut),
+                            *curve,
                             transition.or(def_tr),
                             follow_actor,
                         ))
@@ -2165,6 +2598,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 zoom,
                 shake,
                 easing,
+                curve,
                 transition,
                 follow_actor,
             });
@@ -2212,6 +2646,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 t_start: Some(t_start),
                 t_end: Some(t_end),
                 target_id,
+                meta: LayerMeta::default(),
             });
         }
 
@@ -2231,6 +2666,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                 t_start: Some(t_start),
                 t_end: Some(t_end),
                 target_id: None,
+                meta: LayerMeta::default(),
             });
         }
     }
@@ -2318,6 +2754,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
         parallax: sheet.parallax,
         depth_preset: sheet.depth_preset,
         camera: camera_beats,
+        camera_tracks,
         schematics,
         actors,
         bio_agents,
@@ -2904,5 +3341,78 @@ beats:
             n,
             SchematicNode::Waveform { spikes, .. } if spikes.len() >= 2
         )));
+    }
+
+    #[test]
+    fn compiles_show_hide_fade_and_animate_verbs_with_curves() {
+        let yaml = r#"
+title: "Keyframe Verbs Test"
+version: 2
+theme: kurzgesagt_vector
+environment:
+  - kind: membrane_orb
+    id: sun
+    at: [540, 540]
+    radius: 80
+    z_index: 5
+    blend_mode: screen
+    emissive: 0.8
+    keyframes:
+      pos:
+        - { t: 0.0, value: [300, 540], curve: hold }
+        - { t: 1.0, value: [700, 540], curve: linear }
+beats:
+  - label: "REVEAL"
+    duration: 1.5
+    verbs:
+      - { verb: show, target: sun, fade: 0.25 }
+      - { verb: animate, target: sun, prop: scale, from: [0.2, 0.2], to: [1.0, 1.0], curve: overshoot }
+      - { verb: animate, target: sun, prop: rot_deg, from: -12, to: 0, curve: { spring: { stiffness: 220, damping: 14 } } }
+      - { verb: animate, target: camera, prop: zoom, from: 1.0, to: 1.15, curve: { cubic_bezier: { x1: 0.25, y1: 0.1, x2: 0.25, y2: 1.0 } } }
+  - label: "EXIT"
+    duration: 1.0
+    verbs:
+      - { verb: fade, target: sun, to: 0.3, curve: ease_in_out }
+      - { verb: hide, target: sun, fade: 0.4 }
+"#;
+        let sheet: BeatSheet = serde_yaml::from_str(yaml).expect("valid v2 yaml");
+        let scene = compile_beatsheet(&sheet).expect("compiled v2 scene");
+        let sun = scene.schematics.iter().find(|n| n.id() == "sun").unwrap();
+        let meta = sun.meta();
+        assert_eq!(meta.z_index, 5);
+        assert_eq!(meta.blend_mode, crate::schema::BlendMode2D::Screen);
+        assert_eq!(meta.t_in, Some(0.0));
+        assert_eq!(meta.t_out, Some(1.9));
+        assert_eq!(meta.keyframes.pos.keys.len(), 2);
+        assert_eq!(meta.keyframes.scale.keys.len(), 2);
+        assert_eq!(meta.keyframes.rot_deg.keys.len(), 2);
+        assert_eq!(meta.keyframes.opacity.keys.len(), 2);
+        assert_eq!(scene.camera_tracks.zoom.keys.len(), 2);
+        assert!((sun.meta().effective_alpha(0.0) - 0.0).abs() < 1e-4);
+        assert!(sun.meta().effective_alpha(0.5) > 0.9);
+        assert_eq!(sun.meta().effective_alpha(2.0), 0.0);
+    }
+
+    #[test]
+    fn spawn_bio_v2_version_defaults_t_in_while_v1_preserves_compat() {
+        let base_body = r#"
+beats:
+  - label: "WAIT"
+    duration: 1.0
+    verbs: []
+  - label: "SPAWN"
+    duration: 1.0
+    verbs:
+      - { verb: spawn_bio, id: b1, kind: bacterium, at: [500, 500], radius: 30 }
+"#;
+        let v1_sheet: BeatSheet =
+            serde_yaml::from_str(&format!("title: \"V1\"\n{}", base_body)).unwrap();
+        let v1_scene = compile_beatsheet(&v1_sheet).unwrap();
+        assert_eq!(v1_scene.bio_agents[0].meta.t_in, None);
+
+        let v2_sheet: BeatSheet =
+            serde_yaml::from_str(&format!("title: \"V2\"\nversion: 2\n{}", base_body)).unwrap();
+        let v2_scene = compile_beatsheet(&v2_sheet).unwrap();
+        assert_eq!(v2_scene.bio_agents[0].meta.t_in, Some(1.0));
     }
 }

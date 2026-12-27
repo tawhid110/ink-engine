@@ -1235,6 +1235,7 @@ mod tests {
             accent: AccentColor::Crimson,
             style: None,
             headgear: None,
+            meta: crate::schema::LayerMeta::default(),
             actions: vec![
                 ActionEvent {
                     t_start: 0.0,

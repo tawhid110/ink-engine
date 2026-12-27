@@ -1,5 +1,215 @@
+use crate::timeline::{CurveKind, Track, TransformTrack};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendMode2D {
+    #[default]
+    Normal,
+    Add,
+    Screen,
+    Multiply,
+    Overlay,
+    SoftLight,
+    Darken,
+    Lighten,
+}
+
+impl BlendMode2D {
+    #[inline]
+    pub fn is_normal(&self) -> bool {
+        *self == BlendMode2D::Normal
+    }
+
+    #[inline]
+    pub fn to_skia(self) -> tiny_skia::BlendMode {
+        match self {
+            BlendMode2D::Normal => tiny_skia::BlendMode::SourceOver,
+            BlendMode2D::Add => tiny_skia::BlendMode::Plus,
+            BlendMode2D::Screen => tiny_skia::BlendMode::Screen,
+            BlendMode2D::Multiply => tiny_skia::BlendMode::Multiply,
+            BlendMode2D::Overlay => tiny_skia::BlendMode::Overlay,
+            BlendMode2D::SoftLight => tiny_skia::BlendMode::SoftLight,
+            BlendMode2D::Darken => tiny_skia::BlendMode::Darken,
+            BlendMode2D::Lighten => tiny_skia::BlendMode::Lighten,
+        }
+    }
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+fn is_zero_i32(v: &i32) -> bool {
+    *v == 0
+}
+fn is_one_f32(v: &f32) -> bool {
+    (*v - 1.0).abs() < 1e-6
+}
+
+/// Shared layer lifecycle, stacking order, blend mode, emissive intensity, and keyframe tracks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_in: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_out: Option<f32>,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub fade_in: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub fade_out: f32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub z_index: i32,
+    #[serde(default = "default_one", skip_serializing_if = "is_one_f32")]
+    pub opacity: f32,
+    #[serde(default, skip_serializing_if = "BlendMode2D::is_normal")]
+    pub blend_mode: BlendMode2D,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub emissive: f32,
+    #[serde(default, skip_serializing_if = "TransformTrack::is_empty")]
+    pub keyframes: TransformTrack,
+}
+
+impl Default for LayerMeta {
+    fn default() -> Self {
+        Self {
+            t_in: None,
+            t_out: None,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            z_index: 0,
+            opacity: 1.0,
+            blend_mode: BlendMode2D::Normal,
+            emissive: 0.0,
+            keyframes: TransformTrack::default(),
+        }
+    }
+}
+
+impl LayerMeta {
+    /// Returns effective opacity in `[0.0, 1.0]` at time `t`, enforcing `[t_in, t_out)` and smoothstep fades.
+    pub fn effective_alpha(&self, t: f32) -> f32 {
+        if let Some(tin) = self.t_in {
+            if t < tin {
+                return 0.0;
+            }
+        }
+        if let Some(tout) = self.t_out {
+            if t >= tout {
+                return 0.0;
+            }
+        }
+        let mut a = self.keyframes.opacity.eval(t, self.opacity).clamp(0.0, 1.0);
+        if self.fade_in > 1e-5 {
+            if let Some(tin) = self.t_in {
+                let u = ((t - tin) / self.fade_in).clamp(0.0, 1.0);
+                a *= u * u * (3.0 - 2.0 * u);
+            }
+        }
+        if self.fade_out > 1e-5 {
+            if let Some(tout) = self.t_out {
+                let u = ((tout - t) / self.fade_out).clamp(0.0, 1.0);
+                a *= u * u * (3.0 - 2.0 * u);
+            }
+        }
+        a.clamp(0.0, 1.0)
+    }
+
+    #[allow(dead_code)]
+    pub fn effective_emissive(&self, t: f32) -> f32 {
+        self.keyframes.emissive.eval(t, self.emissive).max(0.0)
+    }
+
+    pub fn validate(&self, label: &str, errs: &mut Vec<String>) {
+        if let Some(tin) = self.t_in {
+            if !tin.is_finite() || tin < 0.0 {
+                errs.push(format!(
+                    "{}: t_in must be finite and >= 0.0 (got {})",
+                    label, tin
+                ));
+            }
+        }
+        if let Some(tout) = self.t_out {
+            if !tout.is_finite() || tout < 0.0 {
+                errs.push(format!(
+                    "{}: t_out must be finite and >= 0.0 (got {})",
+                    label, tout
+                ));
+            }
+        }
+        if let (Some(tin), Some(tout)) = (self.t_in, self.t_out) {
+            if tin.is_finite() && tout.is_finite() && tout <= tin {
+                errs.push(format!(
+                    "{}: t_out ({}) must be > t_in ({})",
+                    label, tout, tin
+                ));
+            }
+        }
+        if !self.fade_in.is_finite() || self.fade_in < 0.0 {
+            errs.push(format!(
+                "{}: fade_in must be finite and >= 0.0 (got {})",
+                label, self.fade_in
+            ));
+        }
+        if !self.fade_out.is_finite() || self.fade_out < 0.0 {
+            errs.push(format!(
+                "{}: fade_out must be finite and >= 0.0 (got {})",
+                label, self.fade_out
+            ));
+        }
+        if !self.opacity.is_finite() || !(0.0..=1.0).contains(&self.opacity) {
+            errs.push(format!(
+                "{}: opacity must be finite and in 0.0..=1.0 (got {})",
+                label, self.opacity
+            ));
+        }
+        if !self.emissive.is_finite() || !(0.0..=2.0).contains(&self.emissive) {
+            errs.push(format!(
+                "{}: emissive must be finite and in 0.0..=2.0 (got {})",
+                label, self.emissive
+            ));
+        }
+        self.keyframes.validate(label, errs);
+    }
+}
+
+/// Optional scene-level keyframe tracks overriding camera parameters continuously.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CameraTracks {
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub target: Track<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub zoom: Track<f32>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub shake: Track<f32>,
+}
+
+impl CameraTracks {
+    pub fn is_empty(&self) -> bool {
+        self.target.is_empty() && self.zoom.is_empty() && self.shake.is_empty()
+    }
+
+    pub fn validate(&self, errs: &mut Vec<String>) {
+        self.target.validate_finite(
+            "camera_tracks.target",
+            |v| v[0].is_finite() && v[1].is_finite(),
+            errs,
+        );
+        self.zoom.validate_finite(
+            "camera_tracks.zoom",
+            |v| v.is_finite() && *v >= 0.1 && *v <= 10.0,
+            errs,
+        );
+        self.shake.validate_finite(
+            "camera_tracks.shake",
+            |v| v.is_finite() && *v >= 0.0,
+            errs,
+        );
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -244,6 +454,8 @@ pub struct BioAgent {
     pub break_event: Option<BreakEvent>,
     #[serde(default)]
     pub actions: Vec<BioAction>,
+    #[serde(default, flatten)]
+    pub meta: LayerMeta,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +510,8 @@ pub struct Scene {
     pub depth_preset: DepthPreset,
     #[serde(default)]
     pub camera: Vec<CameraBeat>,
+    #[serde(default, skip_serializing_if = "CameraTracks::is_empty")]
+    pub camera_tracks: CameraTracks,
     #[serde(default)]
     pub schematics: Vec<SchematicNode>,
     #[serde(default)]
@@ -318,6 +532,8 @@ pub struct CameraBeat {
     #[serde(default)]
     pub easing: Easing,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<CurveKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_actor: Option<String>,
@@ -336,6 +552,8 @@ pub enum SchematicNode {
         active_color: AccentColor,
         #[serde(default = "default_true")]
         hatch: bool,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     Chamber {
         id: String,
@@ -350,6 +568,8 @@ pub enum SchematicNode {
         active_color: AccentColor,
         #[serde(default)]
         break_event: Option<BreakEvent>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     GlassBottle {
         id: String,
@@ -362,6 +582,8 @@ pub enum SchematicNode {
         fill_level: f32,
         #[serde(default)]
         break_event: Option<BreakEvent>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     MembraneOrb {
         id: String,
@@ -373,6 +595,8 @@ pub enum SchematicNode {
         wobble_hz: f32,
         #[serde(default)]
         break_event: Option<BreakEvent>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     Vessel {
         id: String,
@@ -382,6 +606,8 @@ pub enum SchematicNode {
         active_color: String,
         #[serde(default)]
         flow_speed: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     TissueLayer {
         id: String,
@@ -394,6 +620,8 @@ pub enum SchematicNode {
         breach_x: Option<f32>,
         #[serde(default)]
         breach_width: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     CutawayLens {
         id: String,
@@ -403,6 +631,8 @@ pub enum SchematicNode {
         label: String,
         #[serde(default = "default_lens_color")]
         active_color: String,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     Neuron {
         id: String,
@@ -418,6 +648,8 @@ pub enum SchematicNode {
         impulse_times: Vec<f32>,
         #[serde(default = "default_0_65")]
         impulse_duration: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     SynapseReceptor {
         id: String,
@@ -434,6 +666,8 @@ pub enum SchematicNode {
         dock_at: Option<f32>,
         #[serde(default = "default_1_2")]
         open_duration: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     DnaHelix {
         id: String,
@@ -451,6 +685,8 @@ pub enum SchematicNode {
         unzip_at: Option<f32>,
         #[serde(default = "default_1_4")]
         unzip_duration: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     Arrow {
         id: String,
@@ -460,6 +696,8 @@ pub enum SchematicNode {
         pulse: bool,
         #[serde(default)]
         active_color: AccentColor,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     CalloutBox {
         id: String,
@@ -478,6 +716,8 @@ pub enum SchematicNode {
         t_end: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_id: Option<String>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     Waveform {
         id: String,
@@ -492,6 +732,8 @@ pub enum SchematicNode {
         spike_at: Option<f32>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         spikes: Vec<f32>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
     Bracket {
         id: String,
@@ -503,7 +745,99 @@ pub enum SchematicNode {
         label: Option<String>,
         #[serde(default)]
         active_color: AccentColor,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
     },
+}
+
+impl SchematicNode {
+    pub fn id(&self) -> &str {
+        match self {
+            SchematicNode::Pipe { id, .. }
+            | SchematicNode::Chamber { id, .. }
+            | SchematicNode::GlassBottle { id, .. }
+            | SchematicNode::MembraneOrb { id, .. }
+            | SchematicNode::Vessel { id, .. }
+            | SchematicNode::TissueLayer { id, .. }
+            | SchematicNode::CutawayLens { id, .. }
+            | SchematicNode::Neuron { id, .. }
+            | SchematicNode::SynapseReceptor { id, .. }
+            | SchematicNode::DnaHelix { id, .. }
+            | SchematicNode::Arrow { id, .. }
+            | SchematicNode::CalloutBox { id, .. }
+            | SchematicNode::Waveform { id, .. }
+            | SchematicNode::Bracket { id, .. } => id.as_str(),
+        }
+    }
+
+    pub fn meta(&self) -> &LayerMeta {
+        match self {
+            SchematicNode::Pipe { meta, .. }
+            | SchematicNode::Chamber { meta, .. }
+            | SchematicNode::GlassBottle { meta, .. }
+            | SchematicNode::MembraneOrb { meta, .. }
+            | SchematicNode::Vessel { meta, .. }
+            | SchematicNode::TissueLayer { meta, .. }
+            | SchematicNode::CutawayLens { meta, .. }
+            | SchematicNode::Neuron { meta, .. }
+            | SchematicNode::SynapseReceptor { meta, .. }
+            | SchematicNode::DnaHelix { meta, .. }
+            | SchematicNode::Arrow { meta, .. }
+            | SchematicNode::CalloutBox { meta, .. }
+            | SchematicNode::Waveform { meta, .. }
+            | SchematicNode::Bracket { meta, .. } => meta,
+        }
+    }
+
+    pub fn meta_mut(&mut self) -> &mut LayerMeta {
+        match self {
+            SchematicNode::Pipe { meta, .. }
+            | SchematicNode::Chamber { meta, .. }
+            | SchematicNode::GlassBottle { meta, .. }
+            | SchematicNode::MembraneOrb { meta, .. }
+            | SchematicNode::Vessel { meta, .. }
+            | SchematicNode::TissueLayer { meta, .. }
+            | SchematicNode::CutawayLens { meta, .. }
+            | SchematicNode::Neuron { meta, .. }
+            | SchematicNode::SynapseReceptor { meta, .. }
+            | SchematicNode::DnaHelix { meta, .. }
+            | SchematicNode::Arrow { meta, .. }
+            | SchematicNode::CalloutBox { meta, .. }
+            | SchematicNode::Waveform { meta, .. }
+            | SchematicNode::Bracket { meta, .. } => meta,
+        }
+    }
+
+    /// Returns the default geometric pivot / anchor origin used by `TransformTrack`.
+    pub fn anchor_origin(&self) -> [f32; 2] {
+        match self {
+            SchematicNode::Chamber { center, .. }
+            | SchematicNode::GlassBottle { center, .. }
+            | SchematicNode::MembraneOrb { center, .. }
+            | SchematicNode::CutawayLens { center, .. }
+            | SchematicNode::SynapseReceptor { center, .. } => *center,
+            SchematicNode::Pipe { points, .. } | SchematicNode::Vessel { points, .. } => {
+                if points.is_empty() {
+                    [0.0, 0.0]
+                } else {
+                    let sx: f32 = points.iter().map(|p| p[0]).sum();
+                    let sy: f32 = points.iter().map(|p| p[1]).sum();
+                    [sx / points.len() as f32, sy / points.len() as f32]
+                }
+            }
+            SchematicNode::TissueLayer { rect, .. }
+            | SchematicNode::CalloutBox { rect, .. }
+            | SchematicNode::Waveform { rect, .. } => [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5],
+            SchematicNode::Neuron { soma, axon_end, .. } => {
+                [(soma[0] + axon_end[0]) * 0.5, (soma[1] + axon_end[1]) * 0.5]
+            }
+            SchematicNode::DnaHelix { from, to, .. }
+            | SchematicNode::Arrow { from, to, .. }
+            | SchematicNode::Bracket { from, to, .. } => {
+                [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5]
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -542,6 +876,8 @@ pub struct ActorSpec {
     pub headgear: Option<Headgear>,
     #[serde(default)]
     pub actions: Vec<ActionEvent>,
+    #[serde(default, flatten)]
+    pub meta: LayerMeta,
 }
 
 impl ActorSpec {
@@ -1146,7 +1482,11 @@ impl Scene {
                 }
                 SchematicNode::Arrow { .. } => {}
             }
+            node.meta()
+                .validate(&format!("schematics[{}] '{}'", i, node.id()), &mut errs);
         }
+
+        self.camera_tracks.validate(&mut errs);
 
         let mut bio_ids = HashSet::new();
         for (i, agent) in self.bio_agents.iter().enumerate() {
@@ -1172,6 +1512,9 @@ impl Scene {
                     &mut errs,
                 );
             }
+            agent
+                .meta
+                .validate(&format!("bio_agents[{}] '{}'", i, agent.id), &mut errs);
             for (j, act) in agent.actions.iter().enumerate() {
                 let (ts, te) = act.time_window();
                 if !ts.is_finite() || !te.is_finite() || ts < 0.0 || te < ts {
@@ -1273,6 +1616,9 @@ impl Scene {
                     i, actor.id, actor.facing
                 ));
             }
+            actor
+                .meta
+                .validate(&format!("actors[{}] '{}'", i, actor.id), &mut errs);
             let mut prev_end: Option<f32> = None;
             for (j, act) in actor.actions.iter().enumerate() {
                 if !act.t_start.is_finite()
@@ -1338,6 +1684,7 @@ impl Scene {
                     zoom: 1.05,
                     shake: 0.0,
                     easing: Easing::EaseInOut,
+                    curve: None,
                     transition: None,
                     follow_actor: None,
                 },
@@ -1348,6 +1695,7 @@ impl Scene {
                     zoom: 1.20,
                     shake: 4.0,
                     easing: Easing::EaseOut,
+                    curve: None,
                     transition: None,
                     follow_actor: None,
                 },
@@ -1358,6 +1706,7 @@ impl Scene {
                     zoom: 1.48,
                     shake: 22.0,
                     easing: Easing::Overshoot,
+                    curve: None,
                     transition: None,
                     follow_actor: None,
                 },
@@ -1368,10 +1717,12 @@ impl Scene {
                     zoom: 1.12,
                     shake: 14.0,
                     easing: Easing::EaseOut,
+                    curve: None,
                     transition: None,
                     follow_actor: None,
                 },
             ],
+            camera_tracks: CameraTracks::default(),
             schematics: vec![
                 SchematicNode::Pipe {
                     id: "main_conduit".to_string(),
@@ -1387,6 +1738,7 @@ impl Scene {
                     flow_speed: 260.0,
                     active_color: AccentColor::Cyan,
                     hatch: true,
+                    meta: LayerMeta::default(),
                 },
                 SchematicNode::Chamber {
                     id: "pressure_core".to_string(),
@@ -1397,6 +1749,7 @@ impl Scene {
                     gears: 2,
                     active_color: AccentColor::Amber,
                     break_event: None,
+                    meta: LayerMeta::default(),
                 },
                 SchematicNode::Arrow {
                     id: "surge_dir".to_string(),
@@ -1404,6 +1757,7 @@ impl Scene {
                     to: [490.0, 225.0],
                     pulse: true,
                     active_color: AccentColor::Amber,
+                    meta: LayerMeta::default(),
                 },
                 SchematicNode::CalloutBox {
                     id: "telemetry_panel".to_string(),
@@ -1418,6 +1772,7 @@ impl Scene {
                     t_start: None,
                     t_end: None,
                     target_id: None,
+                    meta: LayerMeta::default(),
                 },
             ],
             actors: vec![ActorSpec {
@@ -1430,6 +1785,7 @@ impl Scene {
                 accent: AccentColor::Crimson,
                 style: None,
                 headgear: None,
+                meta: LayerMeta::default(),
                 actions: vec![
                     ActionEvent {
                         t_start: 0.0,
@@ -1563,6 +1919,7 @@ mod tests {
                 active_color: AccentColor::Cyan,
                 wobble_hz: 1.4,
                 break_event: Some(be),
+                meta: LayerMeta::default(),
             });
             s
         };
@@ -1743,6 +2100,7 @@ mod tests {
             active_color: "cyan".into(),
             impulse_times: vec![-0.5],
             impulse_duration: 0.0,
+            meta: LayerMeta::default(),
         });
         s.schematics.push(SchematicNode::SynapseReceptor {
             id: "bad_r".into(),
@@ -1753,6 +2111,7 @@ mod tests {
             mode: ReceptorMode::Agonist,
             dock_at: Some(-1.0),
             open_duration: 0.0,
+            meta: LayerMeta::default(),
         });
         s.schematics.push(SchematicNode::DnaHelix {
             id: "bad_d".into(),
@@ -1764,6 +2123,7 @@ mod tests {
             spin_hz: f32::INFINITY,
             unzip_at: Some(-0.2),
             unzip_duration: 0.0,
+            meta: LayerMeta::default(),
         });
         let errs = s.validate().unwrap_err();
         assert!(errs.iter().any(|e| e.contains("axon span")));
@@ -1772,5 +2132,47 @@ mod tests {
         assert!(errs.iter().any(|e| e.contains("synapse_receptor")));
         assert!(errs.iter().any(|e| e.contains("dna_helix")));
         assert!(errs.iter().any(|e| e.contains("spin_hz")));
+    }
+
+    #[test]
+    fn layer_meta_effective_alpha_boundaries_and_fades() {
+        let meta = LayerMeta {
+            t_in: Some(1.0),
+            t_out: Some(3.0),
+            fade_in: 0.5,
+            fade_out: 0.5,
+            z_index: 2,
+            opacity: 0.8,
+            blend_mode: BlendMode2D::Screen,
+            emissive: 0.4,
+            keyframes: TransformTrack::default(),
+        };
+        assert_eq!(meta.effective_alpha(0.5), 0.0);
+        assert_eq!(meta.effective_alpha(1.0), 0.0);
+        let mid_in = meta.effective_alpha(1.25);
+        assert!((mid_in - 0.4).abs() < 1e-4, "expected mid fade-in ~0.4, got {}", mid_in);
+        assert!((meta.effective_alpha(2.0) - 0.8).abs() < 1e-4);
+        let mid_out = meta.effective_alpha(2.75);
+        assert!((mid_out - 0.4).abs() < 1e-4, "expected mid fade-out ~0.4, got {}", mid_out);
+        assert_eq!(meta.effective_alpha(3.0), 0.0);
+        assert_eq!(meta.effective_alpha(4.0), 0.0);
+    }
+
+    #[test]
+    fn blend_mode_2d_serde_round_trip() {
+        for mode in [
+            BlendMode2D::Normal,
+            BlendMode2D::Add,
+            BlendMode2D::Screen,
+            BlendMode2D::Multiply,
+            BlendMode2D::Overlay,
+            BlendMode2D::SoftLight,
+            BlendMode2D::Darken,
+            BlendMode2D::Lighten,
+        ] {
+            let json = serde_json::to_string(&mode).unwrap();
+            let back: BlendMode2D = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, mode);
+        }
     }
 }

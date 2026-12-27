@@ -652,7 +652,10 @@ pub fn evaluate_camera(scene: &Scene, real_time: f32, _frame: u32, in_hitstop: b
             Some(tr) if tr > 0.0 => ((real_time - b.t_start) / tr.min(dur)).clamp(0.0, 1.0),
             _ => u,
         };
-        let e = eval_easing(b.easing, u_move);
+        let e = match b.curve {
+            Some(c) => crate::timeline::eval_curve(c, u_move, b.transition.unwrap_or(dur).min(dur)),
+            None => eval_easing(b.easing, u_move),
+        };
         let z = prev_zoom + (b.zoom - prev_zoom) * e;
         let goal_target = if let Some(ref aid) = b.follow_actor {
             if let Some(actor) = scene.actors.iter().find(|a| a.id == *aid) {
@@ -682,6 +685,28 @@ pub fn evaluate_camera(scene: &Scene, real_time: f32, _frame: u32, in_hitstop: b
         shake_mag.max(18.0)
     } else {
         shake_mag
+    };
+
+    let (target, zoom, total_shake) = if !scene.camera_tracks.is_empty() {
+        let t_ovr = if !scene.camera_tracks.target.is_empty() {
+            Vec2::from_arr(scene.camera_tracks.target.eval(real_time, [target.x, target.y]))
+        } else {
+            target
+        };
+        let z_ovr = if !scene.camera_tracks.zoom.is_empty() {
+            scene.camera_tracks.zoom.eval(real_time, zoom).clamp(0.1, 10.0)
+        } else {
+            zoom
+        };
+        let s_ovr = if !scene.camera_tracks.shake.is_empty() {
+            let ks = scene.camera_tracks.shake.eval(real_time, total_shake).max(0.0);
+            if in_hitstop { ks.max(18.0) } else { ks }
+        } else {
+            total_shake
+        };
+        (t_ovr, z_ovr, s_ovr)
+    } else {
+        (target, zoom, total_shake)
     };
 
     // Subtle handheld breathing drift during calm/wide shots (~1.5 px)
@@ -1136,6 +1161,7 @@ mod tests {
             parallax: true,
             depth_preset: crate::schema::DepthPreset::Auto,
             camera: vec![],
+            camera_tracks: crate::schema::CameraTracks::default(),
             schematics: vec![],
             bio_agents: vec![],
             actors: vec![
@@ -1149,6 +1175,7 @@ mod tests {
                     accent: AccentColor::Crimson,
                     style: None,
                     headgear: None,
+                    meta: crate::schema::LayerMeta::default(),
                     actions: vec![
                         ActionEvent {
                             t_start: 0.0,
@@ -1200,6 +1227,7 @@ mod tests {
                     accent: AccentColor::Cyan,
                     style: None,
                     headgear: None,
+                    meta: crate::schema::LayerMeta::default(),
                     actions: vec![ActionEvent {
                         t_start: 0.0,
                         t_end: 5.0,
@@ -1294,6 +1322,7 @@ mod tests {
             accent: AccentColor::Crimson,
             style: None,
             headgear: None,
+            meta: crate::schema::LayerMeta::default(),
             actions: vec![
                 ActionEvent {
                     t_start: 0.0,
@@ -1348,6 +1377,7 @@ mod tests {
             parallax: true,
             depth_preset: crate::schema::DepthPreset::Auto,
             camera: vec![],
+            camera_tracks: crate::schema::CameraTracks::default(),
             schematics: vec![],
             bio_agents: vec![],
             actors: vec![ActorSpec {
@@ -1360,6 +1390,7 @@ mod tests {
                 accent: AccentColor::Crimson,
                 style: None,
                 headgear: None,
+                meta: crate::schema::LayerMeta::default(),
                 actions: vec![
                     ActionEvent {
                         t_start: 0.0,

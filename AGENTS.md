@@ -73,7 +73,9 @@ Installed binary: **`C:\Users\hp\.cargo\bin\ink_engine.exe`** (`ink_engine 1.1.0
 ## 4. Authoring Beat-Sheet DSL (`.yaml` / `.yml` / `.json`)
 
 ### Top-Level Fields
+- `version`: optional `2` (enables v2 defaults such as `spawn_bio` auto-setting `t_in = beat.start_s`; omit or `1` for 100% v1.1 compat)
 - `title`: string (required)
+- `camera_tracks`: optional `{ target?, zoom?, shake? }` continuous keyframe tracks overriding camera beats
 - `theme`: `kurzgesagt_vector` (default) | `tinted_engraving` | `engraving` | `blueprint`
 - `aspect`: optional `landscape` (aliases `"16:9"`, `"16x9"`, `"widescreen"` → `1920×1080`, `ground_y: 840`) | `shorts` (aliases `"9:16"`, `"9x16"`, `"portrait"`, `"reels"` → `1080×1920`, `ground_y: 1380`) | `square` (aliases `"1:1"`, `"1x1"` → `1080×1080`, `ground_y: 840`)
 - `width`, `height`, `ground_y`: optional overrides (default from `aspect`, defaulting to `landscape`)
@@ -102,7 +104,11 @@ Any position field accepts `[x, y]`, `"anchor_name"`, `"anchor_name + [dx, dy]"`
   - Structured: `{ mode?, target?, zoom?, shake?, easing?, transition? }`
   - `CalloutBox` and `Waveform` stay pinned in screen space during camera zooms; `CalloutBox` animates a crisp `0.18s` ease-out wipe-in and `0.45s` post-break fade with frozen leader when tracking a broken `target_id`.
 
-### Action, Bio & Neuro/DNA Verbs
+### Action, Bio, Neuro/DNA & v2 Layer/Keyframe Verbs
+- **v2 Layer Lifecycle & Keyframes (accepted on every `environment[]`, `cast[]`, `enter`, `spawn_bio`):**
+  - `LayerMeta` fields: `t_in?`, `t_out?`, `fade_in`, `fade_out`, `z_index` (default `0`, higher draws on top), `opacity` (`0..=1`), `blend_mode` (`normal` | `add` | `screen` | `multiply` | `overlay` | `soft_light` | `darken` | `lighten`), `emissive` (`0..=2`), `keyframes: { pos?, scale?, rot_deg?, opacity?, emissive? }`.
+  - Curves (`CurveKind`): `linear`, `ease_in`, `ease_out`, `ease_in_out`, `overshoot`, `hold`, `{ cubic_bezier: { x1, y1, x2, y2 } }`, `{ spring: { stiffness, damping } }`.
+  - Verbs: `show { target, fade? }`, `hide { target, fade? }`, `fade { target, to, from?, curve? }`, `animate { target, prop: pos|scale|rot_deg|opacity|emissive|zoom|shake, to, from?, curve? }` (`target: "camera"` supports `pos`, `zoom`, `shake`).
 - **Anime / Mechanical:** `enter` (`gait?`), `dash_to` (`gait?`), `slash`, `clash`, `block`, `knockback`, `shatter_prop`
   - `gait`: `auto` (default: `walk <180 px/s`, `run 180..=520 px/s`, `flash_step >520 px/s`) | `walk` | `run` | `flash_step`
 - **Bio / Immunology:** `spawn_bio`, `flow_vessel` *(alias `flow_along`)*, `crawl_to`, `bind`, `degranulate`, `engulf`, `divide`, `lyse`

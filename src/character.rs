@@ -1550,6 +1550,7 @@ mod tests {
                 parallax: true,
                 depth_preset: crate::schema::DepthPreset::Auto,
                 camera: vec![],
+                camera_tracks: crate::schema::CameraTracks::default(),
                 schematics: vec![],
                 bio_agents: vec![],
                 actors: vec![ActorSpec {
@@ -1562,6 +1563,7 @@ mod tests {
                     accent: AccentColor::Crimson,
                     style: Some(style),
                     headgear: Some(hg),
+                    meta: crate::schema::LayerMeta::default(),
                     actions: vec![
                         ActionEvent {
                             t_start: 0.0,
@@ -1643,6 +1645,7 @@ mod tests {
                 accent: AccentColor::Cyan,
                 style: Some(ActorStyle::StylizedInk),
                 headgear: Some(Headgear::Hood),
+                meta: crate::schema::LayerMeta::default(),
                 actions: vec![ActionEvent {
                     t_start: 0.0,
                     t_end: 2.0,

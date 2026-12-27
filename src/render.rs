@@ -11,7 +11,7 @@ use crate::physics::{
     eval_easing, eval_kinematic_state_pub, evaluate_actor_pose, evaluate_camera, CameraState,
     FrameTiming, ResolvedGait, TimelineClock, Vec2,
 };
-use crate::schema::{Easing, Scene, SchematicNode, Theme};
+use crate::schema::{BlendMode2D, Easing, LayerMeta, Scene, SchematicNode, Theme};
 use crate::subtitles::{draw_subtitles, SubtitleTrack};
 use crate::text::{FontStyle, TextRenderer};
 use crate::vfx;
@@ -30,6 +30,7 @@ pub struct WorkerScratch {
     pub backdrop: Arc<BackdropCache>,
     pub hatch_mask: Mask,
     pub glow: Option<GlowScratch>,
+    pub layer_scratch: Option<Pixmap>,
     pub text: TextRenderer,
 }
 
@@ -51,9 +52,82 @@ impl WorkerScratch {
             backdrop,
             hatch_mask,
             glow,
+            layer_scratch: None,
             text,
         }
     }
+}
+
+/// Evaluates an entity's optional `TransformTrack` (`pos`, `scale`, `rot_deg`) around `origin`.
+fn entity_local_transform(meta: &LayerMeta, origin: [f32; 2], t: f32) -> Transform {
+    if !meta.keyframes.has_spatial_transform() {
+        return Transform::identity();
+    }
+    let pos = meta.keyframes.pos.eval(t, origin);
+    let scale = meta.keyframes.scale.eval(t, [1.0, 1.0]);
+    let rot_deg = meta.keyframes.rot_deg.eval(t, 0.0);
+    let dx = pos[0] - origin[0];
+    let dy = pos[1] - origin[1];
+    if dx.abs() < 1e-4
+        && dy.abs() < 1e-4
+        && (scale[0] - 1.0).abs() < 1e-4
+        && (scale[1] - 1.0).abs() < 1e-4
+        && rot_deg.abs() < 1e-4
+    {
+        return Transform::identity();
+    }
+    Transform::from_translate(pos[0], pos[1])
+        .pre_rotate(rot_deg)
+        .pre_scale(scale[0], scale[1])
+        .pre_translate(-origin[0], -origin[1])
+}
+
+/// Composites a single draw item directly (fast path) or through a reusable offscreen scratch
+/// `Pixmap` when `blend_mode != Normal` or `alpha < 0.999`.
+fn draw_with_layer_meta<F>(
+    pixmap: &mut Pixmap,
+    scratch: &mut WorkerScratch,
+    alpha: f32,
+    blend_mode: BlendMode2D,
+    draw_fn: F,
+) where
+    F: FnOnce(&mut Pixmap, &mut WorkerScratch, bool),
+{
+    if blend_mode == BlendMode2D::Normal && alpha >= 0.999 {
+        draw_fn(pixmap, scratch, true);
+        return;
+    }
+    let w = pixmap.width();
+    let h = pixmap.height();
+    let mut layer_pix = match scratch.layer_scratch.take() {
+        Some(p) if p.width() == w && p.height() == h => p,
+        _ => Pixmap::new(w, h).expect("valid layer scratch pixmap dims"),
+    };
+    layer_pix.data_mut().fill(0);
+    draw_fn(&mut layer_pix, scratch, alpha > 0.5);
+    let paint = PixmapPaint {
+        opacity: alpha.clamp(0.0, 1.0),
+        blend_mode: blend_mode.to_skia(),
+        quality: tiny_skia::FilterQuality::Nearest,
+    };
+    pixmap.draw_pixmap(0, 0, layer_pix.as_ref(), &paint, Transform::identity(), None);
+    scratch.layer_scratch = Some(layer_pix);
+}
+
+#[derive(Clone, Copy)]
+enum WorldDrawKind {
+    Schematic(usize),
+    GroundShockwaves,
+    BioAgent(usize),
+    Actor(usize),
+}
+
+#[derive(Clone, Copy)]
+struct WorldDrawItem {
+    z_index: i32,
+    stage: u8,
+    order: usize,
+    kind: WorldDrawKind,
 }
 
 /// Reusable per-session render scratch buffers (eliminates per-frame backdrop, mask, glow & pixmap churn).
@@ -201,95 +275,192 @@ pub fn render_frame_into_pixmap(
         );
     }
 
-    // 5. World mechanical schematics (pipes, chambers, arrows)
+    // 5-7. Z-sorted world draw pass (schematics, ground shockwaves, bio_agents, actors)
+    //      Preserves exact v1.1 order when all z_index == 0; applies LayerMeta alpha, blend & keyframes.
+    let mut world_items: Vec<WorldDrawItem> = Vec::with_capacity(
+        scene.schematics.len() + scene.bio_agents.len() + scene.actors.len() + 1,
+    );
     for (idx, node) in scene.schematics.iter().enumerate() {
-        if !is_hud_widget(node) {
-            draw_schematic_node(
-                pixmap,
-                &mut scratch.hatch_mask,
-                scratch.glow.as_mut().map(|g| &mut g.glow_buf),
-                &mut scratch.text,
-                node,
-                idx as u32,
-                timing,
-                scene.ground_y,
-                cfg,
-                boil_step,
-                cam_xform,
-                glow_xform,
-            );
+        if !is_hud_widget(node) && node.meta().effective_alpha(timing.real_time) > 1e-4 {
+            world_items.push(WorldDrawItem {
+                z_index: node.meta().z_index,
+                stage: 0,
+                order: idx,
+                kind: WorldDrawKind::Schematic(idx),
+            });
         }
     }
-
-    // 6. Foreshortened elliptical ground shockwaves along `ground_y`
-    for vf in &actor_vfx {
-        vfx::draw_ground_shockwaves(
-            pixmap,
-            scratch.glow.as_mut().map(|g| &mut g.glow_buf),
-            &vf.shockwaves,
-            cfg,
-            cam_xform,
-            glow_xform,
-        );
-    }
-
-    // 6b. Canonical bio_agents rendered above Vessel/TissueLayer and behind CutawayLens/HUD
+    world_items.push(WorldDrawItem {
+        z_index: 0,
+        stage: 1,
+        order: 0,
+        kind: WorldDrawKind::GroundShockwaves,
+    });
     for (idx, agent) in scene.bio_agents.iter().enumerate() {
-        bio::draw_bio_agent(
-            pixmap,
-            scratch.glow.as_mut().map(|g| &mut g.glow_buf),
-            agent,
-            idx as u32,
-            timing.real_time,
-            scene.ground_y,
-            cfg,
-            cam_xform,
-            glow_xform,
-        );
+        if agent.meta.effective_alpha(timing.real_time) > 1e-4 {
+            world_items.push(WorldDrawItem {
+                z_index: agent.meta.z_index,
+                stage: 2,
+                order: idx,
+                kind: WorldDrawKind::BioAgent(idx),
+            });
+        }
     }
-
-    // 7. Actors (IK inked puppets + pre-baked Verlet scarf + FlashStep afterimages + 3-layer slash smear)
     for (idx, actor) in scene.actors.iter().enumerate() {
-        let actor_timing = clock.actor_at_frame(idx, frame);
-        let scarf = clock.scarf_at_frame(idx, frame);
-        let pose = evaluate_actor_pose(actor, actor_timing, scarf, scene);
-        if pose.active_gait == Some(ResolvedGait::FlashStep) {
-            let min_t = pose.active_dash_start.unwrap_or(0.0);
-            let mut ghosts = Vec::with_capacity(3);
-            for lag in [0.09f32, 0.06, 0.03] {
-                let gt = actor_timing.actor_time - lag;
-                if gt >= min_t {
-                    ghosts.push(eval_kinematic_state_pub(actor, gt, scene.ground_y));
+        if actor.meta.effective_alpha(timing.real_time) > 1e-4 {
+            world_items.push(WorldDrawItem {
+                z_index: actor.meta.z_index,
+                stage: 3,
+                order: idx,
+                kind: WorldDrawKind::Actor(idx),
+            });
+        }
+    }
+    world_items.sort_by_key(|it| (it.z_index, it.stage, it.order));
+
+    let ground_y = scene.ground_y;
+    for item in world_items {
+        match item.kind {
+            WorldDrawKind::Schematic(idx) => {
+                let node = &scene.schematics[idx];
+                let meta = node.meta();
+                let alpha = meta.effective_alpha(timing.real_time);
+                let local_xf = entity_local_transform(meta, node.anchor_origin(), timing.real_time);
+                let ixf = cam_xform.pre_concat(local_xf);
+                let igxf = glow_xform.pre_concat(local_xf);
+                draw_with_layer_meta(pixmap, scratch, alpha, meta.blend_mode, |dst, sc, allow_glow| {
+                    draw_schematic_node(
+                        dst,
+                        &mut sc.hatch_mask,
+                        if allow_glow {
+                            sc.glow.as_mut().map(|g| &mut g.glow_buf)
+                        } else {
+                            None
+                        },
+                        &mut sc.text,
+                        node,
+                        idx as u32,
+                        timing,
+                        ground_y,
+                        &sc.cfg,
+                        boil_step,
+                        ixf,
+                        igxf,
+                    );
+                });
+            }
+            WorldDrawKind::GroundShockwaves => {
+                for vf in &actor_vfx {
+                    vfx::draw_ground_shockwaves(
+                        pixmap,
+                        scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+                        &vf.shockwaves,
+                        &scratch.cfg,
+                        cam_xform,
+                        glow_xform,
+                    );
                 }
             }
-            character::draw_flash_step_afterimages(
-                pixmap,
-                scratch.glow.as_mut().map(|g| &mut g.glow_buf),
-                actor,
-                &pose,
-                &ghosts,
-                cfg,
-                cam_xform,
-                glow_xform,
-            );
+            WorldDrawKind::BioAgent(idx) => {
+                let agent = &scene.bio_agents[idx];
+                let alpha = agent.meta.effective_alpha(timing.real_time);
+                let local_xf = entity_local_transform(&agent.meta, agent.pos, timing.real_time);
+                let ixf = cam_xform.pre_concat(local_xf);
+                let igxf = glow_xform.pre_concat(local_xf);
+                draw_with_layer_meta(
+                    pixmap,
+                    scratch,
+                    alpha,
+                    agent.meta.blend_mode,
+                    |dst, sc, allow_glow| {
+                        bio::draw_bio_agent(
+                            dst,
+                            if allow_glow {
+                                sc.glow.as_mut().map(|g| &mut g.glow_buf)
+                            } else {
+                                None
+                            },
+                            agent,
+                            idx as u32,
+                            timing.real_time,
+                            ground_y,
+                            &sc.cfg,
+                            ixf,
+                            igxf,
+                        );
+                    },
+                );
+            }
+            WorldDrawKind::Actor(idx) => {
+                let actor = &scene.actors[idx];
+                let actor_timing = clock.actor_at_frame(idx, frame);
+                let scarf = clock.scarf_at_frame(idx, frame);
+                let pose = evaluate_actor_pose(actor, actor_timing, scarf, scene);
+                let alpha = actor.meta.effective_alpha(timing.real_time);
+                let local_xf =
+                    entity_local_transform(&actor.meta, actor.base_pos, timing.real_time);
+                let ixf = cam_xform.pre_concat(local_xf);
+                let igxf = glow_xform.pre_concat(local_xf);
+                draw_with_layer_meta(
+                    pixmap,
+                    scratch,
+                    alpha,
+                    actor.meta.blend_mode,
+                    |dst, sc, allow_glow| {
+                        if pose.active_gait == Some(ResolvedGait::FlashStep) {
+                            let min_t = pose.active_dash_start.unwrap_or(0.0);
+                            let mut ghosts = Vec::with_capacity(3);
+                            for lag in [0.09f32, 0.06, 0.03] {
+                                let gt = actor_timing.actor_time - lag;
+                                if gt >= min_t {
+                                    ghosts.push(eval_kinematic_state_pub(actor, gt, ground_y));
+                                }
+                            }
+                            character::draw_flash_step_afterimages(
+                                dst,
+                                if allow_glow {
+                                    sc.glow.as_mut().map(|g| &mut g.glow_buf)
+                                } else {
+                                    None
+                                },
+                                actor,
+                                &pose,
+                                &ghosts,
+                                &sc.cfg,
+                                ixf,
+                                igxf,
+                            );
+                        }
+                        character::draw_actor(
+                            dst,
+                            &mut sc.hatch_mask,
+                            if allow_glow {
+                                sc.glow.as_mut().map(|g| &mut g.glow_buf)
+                            } else {
+                                None
+                            },
+                            actor,
+                            &pose,
+                            idx as u32,
+                            &sc.cfg,
+                            boil_step,
+                            timing.real_time,
+                            ixf,
+                            igxf,
+                        );
+                    },
+                );
+            }
         }
-        character::draw_actor(
-            pixmap,
-            &mut scratch.hatch_mask,
-            scratch.glow.as_mut().map(|g| &mut g.glow_buf),
-            actor,
-            &pose,
-            idx as u32,
-            cfg,
-            boil_step,
-            timing.real_time,
-            cam_xform,
-            glow_xform,
-        );
     }
+
+    let cfg = &scratch.cfg;
 
     // 8. Layered deterministic actor VFX foreground (smoke puffs, debris, sparks, impact stars)
     for (idx, vf) in actor_vfx.iter().enumerate() {
+        if scene.actors[idx].meta.effective_alpha(timing.real_time) <= 1e-4 {
+            continue;
+        }
         let accent = cfg.accent(scene.actors[idx].accent);
         vfx::draw_smoke_puffs(pixmap, &vf.smoke_puffs, cfg, boil_step, cam_xform);
         vfx::draw_debris_chips(pixmap, &vf.debris, cfg, cam_xform);
@@ -348,98 +519,127 @@ pub fn render_frame_into_pixmap(
         res_scale,
     );
 
-    // 10. HUD / diagram widgets rendered ON TOP of speed lines so UI labels stay razor-sharp
-    //     Render CutawayLens first so CalloutBox/Waveform/Bracket sit crisply above its bezel.
+    // 10. HUD / diagram widgets rendered ON TOP of speed lines so UI labels stay razor-sharp.
+    //     Respects LayerMeta effective_alpha, z_index, blend_mode, and TransformTrack.
+    let mut hud_indices: Vec<(i32, u8, usize)> = Vec::new();
     for (idx, node) in scene.schematics.iter().enumerate() {
-        if matches!(node, SchematicNode::CutawayLens { .. }) {
-            draw_schematic_node(
-                pixmap,
-                &mut scratch.hatch_mask,
-                scratch.glow.as_mut().map(|g| &mut g.glow_buf),
-                &mut scratch.text,
-                node,
-                idx as u32,
-                timing,
-                scene.ground_y,
-                cfg,
-                boil_step,
-                cam_xform,
-                glow_xform,
-            );
+        if is_hud_widget(node) && node.meta().effective_alpha(timing.real_time) > 1e-4 {
+            let group = if matches!(node, SchematicNode::CutawayLens { .. }) {
+                0u8
+            } else {
+                1u8
+            };
+            hud_indices.push((node.meta().z_index, group, idx));
         }
     }
+    hud_indices.sort_by_key(|&(z, g, idx)| (g, z, idx));
+
     let hud_xform = Transform::from_scale(res_scale, res_scale);
     let hud_glow_xform = Transform::from_scale(0.5 * res_scale, 0.5 * res_scale);
-    for (idx, node) in scene.schematics.iter().enumerate() {
-        if is_hud_widget(node) && !matches!(node, SchematicNode::CutawayLens { .. }) {
-            if let SchematicNode::CalloutBox {
-                id,
-                rect,
-                title,
-                lines,
-                leader_to,
-                active_color,
-                t_start,
-                t_end,
-                target_id,
-            } = node
-            {
-                let (world_leader, break_at) = resolve_callout_target(
-                    scene,
-                    target_id.as_deref(),
-                    timing.real_time,
-                    *leader_to,
-                );
-                let (wipe_e, alpha) =
-                    evaluate_callout_anim(timing.real_time, *t_start, *t_end, break_at);
-                if alpha <= 0.01 {
-                    continue;
-                }
-                let mapped_leader = world_leader.map(|lt| {
-                    let s_pt = world_to_screen(Vec2::from_arr(lt), cam_xform);
-                    let inv_s = 1.0 / res_scale.max(1e-4);
-                    [s_pt.x * inv_s, s_pt.y * inv_s]
-                });
-                draw_callout_box_animated(
-                    pixmap,
-                    scratch.glow.as_mut().map(|g| &mut g.glow_buf),
-                    &mut scratch.text,
-                    id,
-                    *rect,
-                    title.as_deref(),
-                    lines,
-                    mapped_leader,
-                    *active_color,
-                    wipe_e,
-                    alpha,
-                    cfg,
-                    hud_xform,
-                    hud_glow_xform,
-                );
+    for (_z, _g, idx) in hud_indices {
+        let node = &scene.schematics[idx];
+        let meta = node.meta();
+        let meta_alpha = meta.effective_alpha(timing.real_time);
+        let local_xf = entity_local_transform(meta, node.anchor_origin(), timing.real_time);
+        if let SchematicNode::CalloutBox {
+            id,
+            rect,
+            title,
+            lines,
+            leader_to,
+            active_color,
+            t_start,
+            t_end,
+            target_id,
+            ..
+        } = node
+        {
+            let (world_leader, break_at) = resolve_callout_target(
+                scene,
+                target_id.as_deref(),
+                timing.real_time,
+                *leader_to,
+            );
+            let (wipe_e, anim_alpha) =
+                evaluate_callout_anim(timing.real_time, *t_start, *t_end, break_at);
+            let combined_alpha = anim_alpha * meta_alpha;
+            if combined_alpha <= 0.01 {
                 continue;
             }
-            let is_screen_pinned = matches!(node, SchematicNode::Waveform { .. });
-            let (nx, ngx) = if is_screen_pinned {
-                (hud_xform, hud_glow_xform)
-            } else {
-                (cam_xform, glow_xform)
-            };
-            draw_schematic_node(
+            let mapped_leader = world_leader.map(|lt| {
+                let s_pt = world_to_screen(Vec2::from_arr(lt), cam_xform);
+                let inv_s = 1.0 / res_scale.max(1e-4);
+                [s_pt.x * inv_s, s_pt.y * inv_s]
+            });
+            let ixf = hud_xform.pre_concat(local_xf);
+            let igxf = hud_glow_xform.pre_concat(local_xf);
+            draw_with_layer_meta(
                 pixmap,
-                &mut scratch.hatch_mask,
-                scratch.glow.as_mut().map(|g| &mut g.glow_buf),
-                &mut scratch.text,
-                node,
-                idx as u32,
-                timing,
-                scene.ground_y,
-                cfg,
-                boil_step,
-                nx,
-                ngx,
+                scratch,
+                meta_alpha,
+                meta.blend_mode,
+                |dst, sc, allow_glow| {
+                    draw_callout_box_animated(
+                        dst,
+                        if allow_glow {
+                            sc.glow.as_mut().map(|g| &mut g.glow_buf)
+                        } else {
+                            None
+                        },
+                        &mut sc.text,
+                        id,
+                        *rect,
+                        title.as_deref(),
+                        lines,
+                        mapped_leader,
+                        *active_color,
+                        wipe_e,
+                        anim_alpha,
+                        &sc.cfg,
+                        ixf,
+                        igxf,
+                    );
+                },
             );
+            continue;
         }
+        let is_screen_pinned = matches!(node, SchematicNode::Waveform { .. });
+        let (base_nx, base_ngx) = if is_screen_pinned {
+            (hud_xform, hud_glow_xform)
+        } else {
+            (cam_xform, glow_xform)
+        };
+        let ixf = base_nx.pre_concat(local_xf);
+        let igxf = base_ngx.pre_concat(local_xf);
+        draw_with_layer_meta(
+            pixmap,
+            scratch,
+            meta_alpha,
+            meta.blend_mode,
+            |dst, sc, allow_glow| {
+                draw_schematic_node(
+                    dst,
+                    &mut sc.hatch_mask,
+                    if allow_glow {
+                        sc.glow.as_mut().map(|g| &mut g.glow_buf)
+                    } else {
+                        None
+                    },
+                    &mut sc.text,
+                    node,
+                    idx as u32,
+                    timing,
+                    ground_y,
+                    &sc.cfg,
+                    boil_step,
+                    ixf,
+                    igxf,
+                );
+            },
+        );
     }
+
+    let cfg = &scratch.cfg;
 
     // 11. Separable-blur glow composite with soft-clamp (Blueprint & Kurzgesagt)
     if let (Some(ref mut g), Some(gain)) = (scratch.glow.as_mut(), cfg.glow_gain) {
@@ -3201,5 +3401,66 @@ beats:
         })
         .unwrap();
         assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
+    }
+
+    #[test]
+    fn z_index_sorting_and_blend_modes_render_deterministically() {
+        let yaml = r#"
+title: "Layer Lifecycle & Blend Determinism"
+version: 2
+theme: kurzgesagt_vector
+width: 640
+height: 360
+fps: 30
+environment:
+  - { kind: membrane_orb, id: back_orb, at: [320, 180], radius: 60, color: cyan, z_index: -1, t_in: 0.0, t_out: 3.0 }
+  - { kind: membrane_orb, id: front_orb, at: [320, 180], radius: 42, color: crimson, z_index: 5, t_in: 0.5, t_out: 1.5, fade_in: 0.25, fade_out: 0.25 }
+  - { kind: membrane_orb, id: glow_orb, at: [320, 180], radius: 50, color: amber, z_index: 6, blend_mode: add, opacity: 0.85, t_in: 1.0, t_out: 2.0 }
+beats:
+  - { label: "LAYERS", duration: 3.0, verbs: [] }
+"#;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+
+        let f_only_back = render_single_frame_with_subtitles(&scene, 0.2, None, None);
+        let f_front_on = render_single_frame_with_subtitles(&scene, 0.9, None, None);
+        let f_add_glow = render_single_frame_with_subtitles(&scene, 1.3, None, None);
+        let f_after_out = render_single_frame_with_subtitles(&scene, 2.5, None, None);
+
+        assert_ne!(f_only_back.data(), f_front_on.data(), "front_orb should draw over back_orb");
+        assert_ne!(f_front_on.data(), f_add_glow.data(), "glow_orb add blend should brighten overlap");
+        // Verify Add blend increases luminance at center pixel compared to front_orb + back_orb without glow_orb.
+        let center_lum = |pix: &Pixmap| {
+            let idx = (180 * 640 + 320) * 4;
+            let d = pix.data();
+            d[idx] as u32 + d[idx + 1] as u32 + d[idx + 2] as u32
+        };
+        assert!(
+            center_lum(&f_add_glow) > center_lum(&f_front_on),
+            "expected additive blend to brighten center over front_orb: add={} vs front={}",
+            center_lum(&f_add_glow),
+            center_lum(&f_front_on)
+        );
+        // After t_out (t=2.5s), both front_orb and glow_orb disappear.
+        assert_ne!(f_after_out.data(), f_add_glow.data(), "expired layers must vanish after t_out");
+        assert!(
+            center_lum(&f_after_out) > center_lum(&f_front_on),
+            "expected bright cyan back_orb exposed after front_orb exits: after={} vs front={}",
+            center_lum(&f_after_out),
+            center_lum(&f_front_on)
+        );
+
+        // Verify 1T vs 4T rayon determinism with offscreen layer_scratch compositing.
+        let target_frame = 39u32; // t = 1.3s
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 35, 43, 4, None, |f, pix| {
+            if f == target_frame {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(f_add_glow.data(), rayon_hit.unwrap().as_slice());
     }
 }

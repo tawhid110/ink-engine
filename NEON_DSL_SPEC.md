@@ -7,6 +7,7 @@ Compact system-prompt reference for authoring validated `.yaml` / `.yml` / `.jso
 ## 1. Top-Level Schema
 
 ```yaml
+version: 2                 # optional (2 = auto spawn_bio t_in at beat start; omit for v1.1 compat)
 title: string              # required
 theme: kurzgesagt_vector   # default | tinted_engraving | engraving | blueprint
 aspect: landscape          # optional: landscape (16:9) | shorts (9:16) | square (1:1)
@@ -16,6 +17,7 @@ fps: 30                    # default (1..=120)
 ground_y: 840              # optional override (default: 840 on 16:9/1:1, 1380 on 9:16)
 parallax: true             # default true; false renders flat backdrop
 depth_preset: auto         # auto | industrial | microscopic | blueprint_cad | none
+camera_tracks: {}          # optional continuous Track overrides: { target?, zoom?, shake? }
 environment: []            # optional list of EnvProp (tagged by `kind`)
 cast: []                   # optional upfront entities (`type: actor` | `type: bio`)
 beats: []                  # required (>= 1 beat): { label?, at?, duration, camera?, caption?, callout?, verbs[] }
@@ -104,6 +106,22 @@ Enum accents: `primary`, `cyan`, `amber`, `crimson`.
 ---
 
 ## 6. Verbs (`beats[].verbs[]`, tagged by `verb`)
+
+### Layer Lifecycle, Blend Modes & Keyframes (`LayerMeta` — v2 Step 1.1 + 1.2)
+Every `environment[]` prop, `cast[]` member, `enter`, and `spawn_bio` accepts optional flattened fields:
+- `t_in?`, `t_out?` (visible on `[t_in, t_out)`), `fade_in` (`0.0`), `fade_out` (`0.0`)
+- `z_index` (`0`; higher draws on top; preserves v1.1 order on ties)
+- `opacity` (`1.0`), `blend_mode` (`normal` | `add` | `screen` | `multiply` | `overlay` | `soft_light` | `darken` | `lighten`), `emissive` (`0.0..=2.0`)
+- `keyframes`: `{ pos?, scale?, rot_deg?, opacity?, emissive? }` where each track accepts `[{ t, value, curve? }]` or `{ keys: [...] }`
+- `curve`: `linear` | `ease_in` | `ease_out` | `ease_in_out` | `overshoot` | `hold` | `{ cubic_bezier: { x1, y1, x2, y2 } }` | `{ spring: { stiffness, damping } }`
+
+### v2 Layer & Keyframe Verbs
+| `verb` | Fields & Defaults |
+| :--- | :--- |
+| `show` | `target`, `fade` (`0.0`) — sets `t_in`/`fade_in` (or fades opacity up) |
+| `hide` | `target`, `fade` (`0.0`) — sets `t_out = t_start + fade` and `fade_out = fade` |
+| `fade` | `target`, `to`, `from?`, `curve?` (`ease_in_out`) |
+| `animate` | `target` (entity id or `"camera"`), `prop` (`pos` \| `scale` \| `rot_deg` \| `opacity` \| `emissive` \| `zoom` \| `shake`), `to`, `from?`, `curve?` |
 
 ### Anime / Mechanical Verbs
 | `verb` | Fields & Defaults |
