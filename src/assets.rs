@@ -233,30 +233,122 @@ pub fn apply_tint_premul(src: &Pixmap, tint: Color, amount: f32, dst: &mut Pixma
     }
 }
 
-/// Builds a premultiplied solid-color silhouette matching `src`'s alpha channel for drop shadows.
-pub fn build_shadow_silhouette(src: &Pixmap, shadow_col: Color, dst: &mut Pixmap) {
+/// Builds a padded, pre-blurred premultiplied drop-shadow `Pixmap` once for caching
+/// (replaces 17 per-frame `draw_pixmap` blur taps). Returns `(shadow_pixmap, pad_px)`.
+pub fn build_blurred_shadow_pixmap(src: &Pixmap, shadow_col: Color, blur_px: f32) -> (Pixmap, u32) {
+    let sw = src.width() as usize;
+    let sh = src.height() as usize;
+    let pad = (blur_px.ceil().max(0.0) as u32).min(48);
+    let p = pad as usize;
+    let dw = sw + 2 * p;
+    let dh = sh + 2 * p;
+    let mut out = Pixmap::new(dw as u32, dh as u32).expect("valid blurred shadow pixmap dims");
+
     let sr = shadow_col.red().clamp(0.0, 1.0);
     let sg = shadow_col.green().clamp(0.0, 1.0);
     let sb = shadow_col.blue().clamp(0.0, 1.0);
     let sa_mul = shadow_col.alpha().clamp(0.0, 1.0);
 
-    let s_bytes = src.data();
-    let d_bytes = dst.data_mut();
-    for (sp, dp) in s_bytes.chunks_exact(4).zip(d_bytes.chunks_exact_mut(4)) {
-        let sa = sp[3];
-        if sa == 0 {
-            dp[0] = 0;
-            dp[1] = 0;
-            dp[2] = 0;
-            dp[3] = 0;
-            continue;
+    {
+        let s_bytes = src.data();
+        let d_bytes = out.data_mut();
+        for y in 0..sh {
+            let s_row = y * sw * 4;
+            let d_row = ((y + p) * dw + p) * 4;
+            for x in 0..sw {
+                let si = s_row + x * 4;
+                let sa = s_bytes[si + 3];
+                if sa == 0 {
+                    continue;
+                }
+                let eff_a = (sa as f32 * sa_mul).round().clamp(0.0, 255.0);
+                let di = d_row + x * 4;
+                d_bytes[di] = (sr * eff_a).round().clamp(0.0, eff_a) as u8;
+                d_bytes[di + 1] = (sg * eff_a).round().clamp(0.0, eff_a) as u8;
+                d_bytes[di + 2] = (sb * eff_a).round().clamp(0.0, eff_a) as u8;
+                d_bytes[di + 3] = eff_a as u8;
+            }
         }
-        let eff_a = (sa as f32 * sa_mul).round().clamp(0.0, 255.0);
-        dp[0] = (sr * eff_a).round().clamp(0.0, eff_a) as u8;
-        dp[1] = (sg * eff_a).round().clamp(0.0, eff_a) as u8;
-        dp[2] = (sb * eff_a).round().clamp(0.0, eff_a) as u8;
-        dp[3] = eff_a as u8;
     }
+
+    if blur_px > 0.5 && dw > 1 && dh > 1 {
+        let radius = (blur_px * 0.65).round().clamp(1.0, 32.0) as usize;
+        let inv_k = 1.0 / ((radius * 2 + 1) as f32);
+        let r_i = radius as isize;
+        let w_max = (dw - 1) as isize;
+        let h_max = (dh - 1) as isize;
+        let mut buf: Vec<[f32; 4]> = out
+            .data()
+            .chunks_exact(4)
+            .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32])
+            .collect();
+        let mut tmp = vec![[0.0f32; 4]; dw * dh];
+
+        for _ in 0..2 {
+            // Horizontal pass (buf -> tmp)
+            for y in 0..dh {
+                let row = y * dw;
+                let mut s0 = 0.0f32;
+                let mut s1 = 0.0f32;
+                let mut s2 = 0.0f32;
+                let mut s3 = 0.0f32;
+                for k in -r_i..=r_i {
+                    let px = buf[row + k.clamp(0, w_max) as usize];
+                    s0 += px[0];
+                    s1 += px[1];
+                    s2 += px[2];
+                    s3 += px[3];
+                }
+                for x in 0..dw {
+                    tmp[row + x] = [s0 * inv_k, s1 * inv_k, s2 * inv_k, s3 * inv_k];
+                    let add_x = (x as isize + r_i + 1).clamp(0, w_max) as usize;
+                    let sub_x = (x as isize - r_i).clamp(0, w_max) as usize;
+                    let pa = buf[row + add_x];
+                    let ps = buf[row + sub_x];
+                    s0 += pa[0] - ps[0];
+                    s1 += pa[1] - ps[1];
+                    s2 += pa[2] - ps[2];
+                    s3 += pa[3] - ps[3];
+                }
+            }
+            // Vertical pass (tmp -> buf)
+            for x in 0..dw {
+                let mut s0 = 0.0f32;
+                let mut s1 = 0.0f32;
+                let mut s2 = 0.0f32;
+                let mut s3 = 0.0f32;
+                for k in -r_i..=r_i {
+                    let px = tmp[k.clamp(0, h_max) as usize * dw + x];
+                    s0 += px[0];
+                    s1 += px[1];
+                    s2 += px[2];
+                    s3 += px[3];
+                }
+                for y in 0..dh {
+                    buf[y * dw + x] = [s0 * inv_k, s1 * inv_k, s2 * inv_k, s3 * inv_k];
+                    let add_y = (y as isize + r_i + 1).clamp(0, h_max) as usize;
+                    let sub_y = (y as isize - r_i).clamp(0, h_max) as usize;
+                    let pa = tmp[add_y * dw + x];
+                    let ps = tmp[sub_y * dw + x];
+                    s0 += pa[0] - ps[0];
+                    s1 += pa[1] - ps[1];
+                    s2 += pa[2] - ps[2];
+                    s3 += pa[3] - ps[3];
+                }
+            }
+        }
+
+        let d_bytes = out.data_mut();
+        for (dp, px) in d_bytes.chunks_exact_mut(4).zip(buf.iter()) {
+            let a = px[3].round().clamp(0.0, 255.0);
+            dp[0] = px[0].round().clamp(0.0, a) as u8;
+            dp[1] = px[1].round().clamp(0.0, a) as u8;
+            dp[2] = px[2].round().clamp(0.0, a) as u8;
+            dp[3] = a as u8;
+        }
+    }
+
+    (out, pad)
 }
 
 #[cfg(test)]

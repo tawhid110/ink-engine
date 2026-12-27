@@ -516,6 +516,27 @@ fn wrap_single_line(
     if !cur.is_empty() {
         out.push(cur);
     }
+    if out.len() == 2 {
+        let all_words: Vec<&str> = line.split_whitespace().collect();
+        let mut best_k: Option<usize> = None;
+        let mut best_diff = f32::MAX;
+        for k in 1..all_words.len() {
+            let left = all_words[..k].join(" ");
+            let right = all_words[k..].join(" ");
+            let lw = tr.measure_text(FontStyle::Bold, &left, font_px).0;
+            let rw = tr.measure_text(FontStyle::Bold, &right, font_px).0;
+            if lw <= max_w && rw <= max_w {
+                let diff = (lw - rw).abs();
+                if diff < best_diff {
+                    best_diff = diff;
+                    best_k = Some(k);
+                }
+            }
+        }
+        if let Some(k) = best_k {
+            return vec![all_words[..k].join(" "), all_words[k..].join(" ")];
+        }
+    }
     out
 }
 
@@ -687,17 +708,21 @@ fn wrap_karaoke_tokens(
             font_px * 0.94
         };
         let space_w = karaoke_space_w(tr, line_px);
+        let widths: Vec<f32> = tokens
+            .iter()
+            .map(|tok| tr.measure_text(FontStyle::Bold, &tok.word, line_px).0)
+            .collect();
+        let mut line_rows: Vec<Vec<WordTiming>> = Vec::new();
         let mut cur: Vec<WordTiming> = Vec::new();
         let mut cur_w = 0.0f32;
-        for tok in tokens {
-            let tw = tr.measure_text(FontStyle::Bold, &tok.word, line_px).0;
+        for (tok, &tw) in tokens.iter().zip(widths.iter()) {
             let cand_w = if cur.is_empty() {
                 tw
             } else {
                 cur_w + space_w + tw
             };
             if !cur.is_empty() && cand_w > max_w {
-                rows.push(cur);
+                line_rows.push(cur);
                 cur = vec![tok.clone()];
                 cur_w = tw;
             } else {
@@ -706,8 +731,34 @@ fn wrap_karaoke_tokens(
             }
         }
         if !cur.is_empty() {
-            rows.push(cur);
+            line_rows.push(cur);
         }
+        if line_rows.len() == 2 && tokens.len() >= 2 {
+            let mut prefix = vec![0.0f32; tokens.len() + 1];
+            for (i, &w) in widths.iter().enumerate() {
+                prefix[i + 1] = prefix[i] + w;
+            }
+            let total_w = prefix[tokens.len()];
+            let mut best_k: Option<usize> = None;
+            let mut best_diff = f32::MAX;
+            for k in 1..tokens.len() {
+                let lw = prefix[k] + space_w * (k - 1) as f32;
+                let rw = (total_w - prefix[k]) + space_w * (tokens.len() - k - 1) as f32;
+                if lw <= max_w && rw <= max_w {
+                    let diff = (lw - rw).abs();
+                    if diff < best_diff {
+                        best_diff = diff;
+                        best_k = Some(k);
+                    }
+                }
+            }
+            if let Some(k) = best_k {
+                rows.push(tokens[..k].to_vec());
+                rows.push(tokens[k..].to_vec());
+                continue;
+            }
+        }
+        rows.extend(line_rows);
     }
     if rows.len() > 4 {
         let mut tail = Vec::new();
@@ -1476,6 +1527,24 @@ mod tests {
             f0.data(),
             f1.data(),
             "expected karaoke highlight to move between words"
+        );
+    }
+
+    #[test]
+    fn balanced_two_line_wrap_avoids_single_word_orphan() {
+        let mut tr = TextRenderer::new();
+        let line = "যেকোনো PNG আর্ট ও কণা — জীববিজ্ঞান ছাড়াই!";
+        let font_px = 46.0;
+        let full_w = tr.measure_text(FontStyle::Bold, line, font_px).0;
+        let max_w = full_w * 0.88;
+        let wrapped = wrap_single_line(&mut tr, line, font_px, max_w);
+        assert_eq!(wrapped.len(), 2, "expected 2 lines, got {:?}", wrapped);
+        let l1_words = wrapped[0].split_whitespace().count();
+        let l2_words = wrapped[1].split_whitespace().count();
+        assert!(
+            l1_words >= 2 && l2_words >= 2,
+            "expected balanced wrap without 1-word orphan, got {:?}",
+            wrapped
         );
     }
 }

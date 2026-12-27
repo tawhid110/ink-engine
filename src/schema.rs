@@ -1193,6 +1193,8 @@ pub enum SchematicNode {
         scale: f32,
         #[serde(default = "default_one")]
         time_scale: f32,
+        #[serde(default)]
+        prewarm_s: f32,
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
@@ -2056,6 +2058,7 @@ impl Scene {
                     fov_deg,
                     scale,
                     time_scale,
+                    prewarm_s,
                     ..
                 } => {
                     let lbl = format!("schematics[{}] attractor_swarm '{}'", i, id);
@@ -2079,6 +2082,9 @@ impl Scene {
                     }
                     if !time_scale.is_finite() || *time_scale <= 0.0 {
                         errs.push(format!("{}: time_scale must be finite and > 0.0 (got {})", lbl, time_scale));
+                    }
+                    if !prewarm_s.is_finite() || !(0.0..=300.0).contains(prewarm_s) {
+                        errs.push(format!("{}: prewarm_s must be finite and in 0.0..=300.0 (got {})", lbl, prewarm_s));
                     }
                     if !yaw_deg.is_finite() || !yaw_deg_per_s.is_finite() || !pitch_deg.is_finite() || !fov_deg.is_finite() {
                         errs.push(format!("{}: yaw/pitch/fov must be finite", lbl));

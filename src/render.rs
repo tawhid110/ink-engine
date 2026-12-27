@@ -38,6 +38,7 @@ pub struct WorkerScratch {
     pub postfx: Option<PostFxScratch>,
     pub layer_scratch: Option<Pixmap>,
     pub sprite_scratch: Option<Pixmap>,
+    pub shadow_cache: std::collections::HashMap<(String, String, u32), (Pixmap, u32)>,
     pub text: TextRenderer,
 }
 
@@ -66,6 +67,7 @@ impl WorkerScratch {
             postfx: None,
             layer_scratch: None,
             sprite_scratch: None,
+            shadow_cache: std::collections::HashMap::new(),
             text,
         }
     }
@@ -387,6 +389,7 @@ pub fn render_frame_into_pixmap(
                 let ixf = cam_xform.pre_concat(local_xf);
                 let igxf = glow_xform.pre_concat(local_xf);
                 let suppress_legacy_glow = bloom_active && emissive > 1e-3;
+                let used_layer_scratch = meta.blend_mode != BlendMode2D::Normal || alpha < 0.999;
                 draw_with_layer_meta(pixmap, scratch, alpha, meta.blend_mode, |dst, sc, allow_glow| {
                     draw_schematic_node(
                         dst,
@@ -400,6 +403,7 @@ pub fn render_frame_into_pixmap(
                         &shared_assets,
                         &shared_bakes,
                         &mut sc.sprite_scratch,
+                        &mut sc.shadow_cache,
                         node,
                         idx as u32,
                         timing,
@@ -413,26 +417,33 @@ pub fn render_frame_into_pixmap(
                 });
                 if bloom_active && emissive > 1e-3 {
                     if let Some(mut pf) = scratch.postfx.take() {
-                        let e_pm = pf.begin_emissive_item();
-                        draw_schematic_node(
-                            e_pm,
-                            &mut scratch.hatch_mask,
-                            None,
-                            &mut scratch.text,
-                            &shared_assets,
-                            &shared_bakes,
-                            &mut scratch.sprite_scratch,
-                            node,
-                            idx as u32,
-                            timing,
-                            ground_y,
-                            scene_duration,
-                            &scratch.cfg,
-                            boil_step,
-                            igxf,
-                            igxf,
-                        );
-                        pf.accumulate_emissive_item(emissive * alpha);
+                        if used_layer_scratch {
+                            if let Some(ref layer_pix) = scratch.layer_scratch {
+                                pf.accumulate_emissive_from_fullres(layer_pix, emissive * alpha);
+                            }
+                        } else {
+                            let e_pm = pf.begin_emissive_item();
+                            draw_schematic_node(
+                                e_pm,
+                                &mut scratch.hatch_mask,
+                                None,
+                                &mut scratch.text,
+                                &shared_assets,
+                                &shared_bakes,
+                                &mut scratch.sprite_scratch,
+                                &mut scratch.shadow_cache,
+                                node,
+                                idx as u32,
+                                timing,
+                                ground_y,
+                                scene_duration,
+                                &scratch.cfg,
+                                boil_step,
+                                igxf,
+                                igxf,
+                            );
+                            pf.accumulate_emissive_item(emissive * alpha);
+                        }
                         scratch.postfx = Some(pf);
                     }
                 }
@@ -480,20 +491,28 @@ pub fn render_frame_into_pixmap(
                     },
                 );
                 if bloom_active && emissive > 1e-3 {
+                    let used_layer_scratch =
+                        agent.meta.blend_mode != BlendMode2D::Normal || alpha < 0.999;
                     if let Some(mut pf) = scratch.postfx.take() {
-                        let e_pm = pf.begin_emissive_item();
-                        bio::draw_bio_agent(
-                            e_pm,
-                            None,
-                            agent,
-                            idx as u32,
-                            timing.real_time,
-                            ground_y,
-                            &scratch.cfg,
-                            igxf,
-                            igxf,
-                        );
-                        pf.accumulate_emissive_item(emissive * alpha);
+                        if used_layer_scratch {
+                            if let Some(ref layer_pix) = scratch.layer_scratch {
+                                pf.accumulate_emissive_from_fullres(layer_pix, emissive * alpha);
+                            }
+                        } else {
+                            let e_pm = pf.begin_emissive_item();
+                            bio::draw_bio_agent(
+                                e_pm,
+                                None,
+                                agent,
+                                idx as u32,
+                                timing.real_time,
+                                ground_y,
+                                &scratch.cfg,
+                                igxf,
+                                igxf,
+                            );
+                            pf.accumulate_emissive_item(emissive * alpha);
+                        }
                         scratch.postfx = Some(pf);
                     }
                 }
@@ -559,22 +578,30 @@ pub fn render_frame_into_pixmap(
                     },
                 );
                 if bloom_active && emissive > 1e-3 {
+                    let used_layer_scratch =
+                        actor.meta.blend_mode != BlendMode2D::Normal || alpha < 0.999;
                     if let Some(mut pf) = scratch.postfx.take() {
-                        let e_pm = pf.begin_emissive_item();
-                        character::draw_actor(
-                            e_pm,
-                            &mut scratch.hatch_mask,
-                            None,
-                            actor,
-                            &pose,
-                            idx as u32,
-                            &scratch.cfg,
-                            boil_step,
-                            timing.real_time,
-                            igxf,
-                            igxf,
-                        );
-                        pf.accumulate_emissive_item(emissive * alpha);
+                        if used_layer_scratch {
+                            if let Some(ref layer_pix) = scratch.layer_scratch {
+                                pf.accumulate_emissive_from_fullres(layer_pix, emissive * alpha);
+                            }
+                        } else {
+                            let e_pm = pf.begin_emissive_item();
+                            character::draw_actor(
+                                e_pm,
+                                &mut scratch.hatch_mask,
+                                None,
+                                actor,
+                                &pose,
+                                idx as u32,
+                                &scratch.cfg,
+                                boil_step,
+                                timing.real_time,
+                                igxf,
+                                igxf,
+                            );
+                            pf.accumulate_emissive_item(emissive * alpha);
+                        }
                         scratch.postfx = Some(pf);
                     }
                 }
@@ -757,6 +784,7 @@ pub fn render_frame_into_pixmap(
                     &shared_assets,
                     &shared_bakes,
                     &mut sc.sprite_scratch,
+                    &mut sc.shadow_cache,
                     node,
                     idx as u32,
                     timing,
@@ -1856,6 +1884,7 @@ fn draw_schematic_node(
     assets: &AssetCache,
     particle_bakes: &ParticleBakeCache,
     sprite_scratch: &mut Option<Pixmap>,
+    shadow_cache: &mut std::collections::HashMap<(String, String, u32), (Pixmap, u32)>,
     node: &SchematicNode,
     idx: u32,
     timing: FrameTiming,
@@ -2996,46 +3025,30 @@ fn draw_schematic_node(
             let draw_xf = xform.pre_concat(sprite_xf);
             let fq = filter_quality.to_skia();
 
-            // Optional drop shadow silhouette pass
+            // Optional cached pre-blurred drop shadow pass (1 blit instead of 17 taps/frame)
             if let Some(sh_spec) = shadow {
                 if let Ok(sh_col) = crate::subtitles::parse_subtitle_color(&sh_spec.color) {
                     if sh_col.alpha() > 0.01 {
-                        let buf = match &mut *sprite_scratch {
-                            Some(p) if p.width() == sw && p.height() == sh => p,
-                            slot => {
-                                *slot = Pixmap::new(sw, sh);
-                                slot.as_mut().unwrap()
-                            }
-                        };
-                        assets::build_shadow_silhouette(src_pix, sh_col, buf);
-                        let sh_base = xform
+                        let key = (src.clone(), sh_spec.color.clone(), sh_spec.blur.to_bits());
+                        let (sh_pix, pad) = shadow_cache
+                            .entry(key)
+                            .or_insert_with(|| {
+                                assets::build_blurred_shadow_pixmap(src_pix, sh_col, sh_spec.blur)
+                            });
+                        let pad_f = *pad as f32;
+                        let sh_xf = xform
                             .pre_concat(Transform::from_translate(
                                 sh_spec.offset[0],
                                 sh_spec.offset[1],
                             ))
-                            .pre_concat(sprite_xf);
-                        if sh_spec.blur > 0.5 {
-                            let tap_paint = PixmapPaint {
-                                opacity: 0.14,
-                                blend_mode: tiny_skia::BlendMode::SourceOver,
-                                quality: fq,
-                            };
-                            for r in [sh_spec.blur * 0.5, sh_spec.blur] {
-                                for k in 0..8 {
-                                    let ang = k as f32 * (std::f32::consts::TAU / 8.0);
-                                    let tx = ang.cos() * r;
-                                    let ty = ang.sin() * r;
-                                    let txf = Transform::from_translate(tx, ty).pre_concat(sh_base);
-                                    pixmap.draw_pixmap(0, 0, buf.as_ref(), &tap_paint, txf, None);
-                                }
-                            }
-                        }
-                        let center_paint = PixmapPaint {
-                            opacity: if sh_spec.blur > 0.5 { 0.45 } else { 1.0 },
+                            .pre_concat(sprite_xf)
+                            .pre_concat(Transform::from_translate(-pad_f, -pad_f));
+                        let sh_paint = PixmapPaint {
+                            opacity: 1.0,
                             blend_mode: tiny_skia::BlendMode::SourceOver,
                             quality: fq,
                         };
-                        pixmap.draw_pixmap(0, 0, buf.as_ref(), &center_paint, sh_base, None);
+                        pixmap.draw_pixmap(0, 0, sh_pix.as_ref(), &sh_paint, sh_xf, None);
                     }
                 }
             }

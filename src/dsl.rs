@@ -467,6 +467,8 @@ pub enum EnvProp {
         scale: f32,
         #[serde(default = "default_one")]
         time_scale: f32,
+        #[serde(default)]
+        prewarm_s: f32,
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
@@ -1568,6 +1570,7 @@ pub fn compile_beatsheet_with_base_dir(
                 fov_deg,
                 scale,
                 time_scale,
+                prewarm_s,
                 meta,
             } => {
                 let c = spatial.resolve(at)?;
@@ -1588,6 +1591,7 @@ pub fn compile_beatsheet_with_base_dir(
                     fov_deg: *fov_deg,
                     scale: *scale,
                     time_scale: *time_scale,
+                    prewarm_s: *prewarm_s,
                     meta: meta.clone(),
                 });
             }

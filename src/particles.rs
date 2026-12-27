@@ -85,10 +85,10 @@ pub fn eval_color_ramp(u: f32, ramp: ColorRampKind, custom_stops: &[[f32; 4]]) -
         }
         ColorRampKind::Thermal => {
             const STOPS: [[f32; 4]; 4] = [
-                [0.14, 0.05, 0.42, 1.0],
-                [0.94, 0.14, 0.20, 1.0],
-                [1.00, 0.56, 0.08, 1.0],
-                [1.00, 0.97, 0.78, 1.0],
+                [0.65, 0.08, 0.04, 1.0],
+                [0.98, 0.34, 0.05, 1.0],
+                [1.00, 0.72, 0.14, 1.0],
+                [1.00, 0.97, 0.80, 1.0],
             ];
             sample_rgba_stops(u, &STOPS)
         }
@@ -634,18 +634,23 @@ fn rk4_step_4(s: [f64; 4], dt: f64) -> [f64; 4] {
 }
 
 /// Deterministically integrates `count` trajectories over `duration` seconds using f64 RK4.
+/// Adaptive bake FPS scales with `time_scale` so fast orbits stay silky smooth with zero faceting.
 pub fn bake_attractor(
     kind: AttractorKind,
     count: usize,
     epsilon: f64,
     time_scale: f64,
     duration: f64,
+    prewarm_s: f64,
 ) -> AttractorBake {
     let count = count.max(1);
     let dur = duration.max(0.1);
-    let steps = (dur * ATTRACTOR_BAKE_FPS).ceil() as usize + 1;
-    let frame_dt = 1.0 / ATTRACTOR_BAKE_FPS;
-    let scaled_dt = frame_dt * time_scale.max(0.01);
+    let ts = time_scale.max(0.01);
+    let bake_fps = (ATTRACTOR_BAKE_FPS * ts.max(1.0)).clamp(ATTRACTOR_BAKE_FPS, 240.0);
+    let steps = (dur * bake_fps).ceil() as usize + 1;
+    let prewarm_steps = (prewarm_s.max(0.0) * bake_fps).round() as usize;
+    let frame_dt = 1.0 / bake_fps;
+    let scaled_dt = frame_dt * ts;
     let sub_steps = ((scaled_dt / 0.008).ceil() as usize).clamp(4, 64);
     let sub_dt = scaled_dt / sub_steps as f64;
     let mut positions = vec![[0.0f32; 3]; count * steps];
@@ -662,6 +667,11 @@ pub fn bake_attractor(
         match kind {
             AttractorKind::Lorenz => {
                 let mut s = [1.0 + delta, 1.0, 1.0];
+                for _ in 0..prewarm_steps {
+                    for _ in 0..sub_steps {
+                        s = rk4_step_3(s, sub_dt, deriv_lorenz);
+                    }
+                }
                 positions[base_off] = [s[0] as f32, s[1] as f32, (s[2] - 27.0) as f32];
                 for st in 1..steps {
                     for _ in 0..sub_steps {
@@ -672,6 +682,11 @@ pub fn bake_attractor(
             }
             AttractorKind::Aizawa => {
                 let mut s = [0.1 + delta, 0.0, 0.0];
+                for _ in 0..prewarm_steps {
+                    for _ in 0..sub_steps {
+                        s = rk4_step_3(s, sub_dt, deriv_aizawa);
+                    }
+                }
                 positions[base_off] = [(s[0] * 14.0) as f32, (s[1] * 14.0) as f32, (s[2] * 14.0) as f32];
                 for st in 1..steps {
                     for _ in 0..sub_steps {
@@ -686,6 +701,11 @@ pub fn bake_attractor(
             }
             AttractorKind::Thomas => {
                 let mut s = [1.1 + delta, 1.1, -0.01];
+                for _ in 0..prewarm_steps {
+                    for _ in 0..sub_steps {
+                        s = rk4_step_3(s, sub_dt, deriv_thomas);
+                    }
+                }
                 positions[base_off] = [(s[0] * 6.0) as f32, (s[1] * 6.0) as f32, (s[2] * 6.0) as f32];
                 for st in 1..steps {
                     for _ in 0..sub_steps {
@@ -700,6 +720,11 @@ pub fn bake_attractor(
             }
             AttractorKind::Rossler => {
                 let mut s = [0.1 + delta, 0.0, 0.0];
+                for _ in 0..prewarm_steps {
+                    for _ in 0..sub_steps {
+                        s = rk4_step_3(s, sub_dt, deriv_rossler);
+                    }
+                }
                 positions[base_off] = [
                     (s[0] * 1.8) as f32,
                     (s[1] * 1.8) as f32,
@@ -718,6 +743,11 @@ pub fn bake_attractor(
             }
             AttractorKind::DoublePendulum => {
                 let mut s = [2.2, 0.0, 2.2 + delta, 0.0];
+                for _ in 0..prewarm_steps {
+                    for _ in 0..sub_steps {
+                        s = rk4_step_4(s, sub_dt);
+                    }
+                }
                 let to_pos = |st4: [f64; 4]| -> [f32; 3] {
                     let x2 = st4[0].sin() + st4[2].sin();
                     let y2 = -st4[0].cos() - st4[2].cos();
@@ -737,7 +767,7 @@ pub fn bake_attractor(
     AttractorBake {
         count,
         steps,
-        bake_fps: ATTRACTOR_BAKE_FPS,
+        bake_fps,
         positions,
     }
 }
@@ -836,6 +866,7 @@ impl ParticleBakeCache {
                     count,
                     epsilon,
                     time_scale,
+                    prewarm_s,
                     ..
                 } => {
                     let bake = bake_attractor(
@@ -844,6 +875,7 @@ impl ParticleBakeCache {
                         *epsilon as f64,
                         *time_scale as f64,
                         scene.duration as f64,
+                        *prewarm_s as f64,
                     );
                     cache.attractors.insert(id.clone(), bake);
                 }
@@ -1292,7 +1324,7 @@ pub fn draw_attractor_swarm(
 
     // Subtle visual alpha scaling when hundreds of dots stack on top of each other in Add mode
     let stack_gain = if additive {
-        (16.0 / (bake.count as f32).sqrt()).clamp(0.28, 0.95)
+        (12.0 / (bake.count as f32).sqrt()).clamp(0.22, 0.92)
     } else {
         1.0
     };
@@ -1387,8 +1419,8 @@ mod tests {
 
     #[test]
     fn rk4_lorenz_is_bitwise_deterministic_and_bounded_over_60s() {
-        let a = bake_attractor(AttractorKind::Lorenz, 500, 0.0005, 1.0, 60.0);
-        let b = bake_attractor(AttractorKind::Lorenz, 500, 0.0005, 1.0, 60.0);
+        let a = bake_attractor(AttractorKind::Lorenz, 500, 0.0005, 1.0, 60.0, 0.0);
+        let b = bake_attractor(AttractorKind::Lorenz, 500, 0.0005, 1.0, 60.0, 0.0);
         assert_eq!(a.steps, b.steps);
         assert_eq!(a.positions.len(), b.positions.len());
         // Bitwise identity at t=40s (step 2400) and across entire trajectory
@@ -1408,7 +1440,7 @@ mod tests {
 
     #[test]
     fn lorenz_initial_condition_divergence_grows_exponentially() {
-        let bake = bake_attractor(AttractorKind::Lorenz, 500, 0.0005, 1.0, 26.0);
+        let bake = bake_attractor(AttractorKind::Lorenz, 500, 0.0005, 1.0, 26.0, 0.0);
         let dist_at = |t_sec: f64| -> f32 {
             let s = (t_sec * bake.bake_fps) as usize;
             let p0 = bake.positions[s];
@@ -1440,7 +1472,7 @@ mod tests {
             AttractorKind::Rossler,
             AttractorKind::DoublePendulum,
         ] {
-            let bake = bake_attractor(kind, 12, 0.001, 1.0, 6.0);
+            let bake = bake_attractor(kind, 12, 0.001, 1.0, 6.0, 0.0);
             assert_eq!(bake.positions.len(), 12 * bake.steps);
             for p in &bake.positions {
                 assert!(
@@ -1451,6 +1483,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn adaptive_bake_fps_and_prewarm_behave_deterministically() {
+        let b_norm = bake_attractor(AttractorKind::Aizawa, 16, 0.002, 1.0, 4.0, 0.0);
+        let b_fast = bake_attractor(AttractorKind::Aizawa, 16, 0.002, 2.35, 4.0, 0.0);
+        let b_warm = bake_attractor(AttractorKind::Aizawa, 16, 0.002, 1.0, 4.0, 12.0);
+        assert!(b_fast.bake_fps > 130.0, "expected adaptive bake_fps > 130, got {}", b_fast.bake_fps);
+        assert_ne!(
+            b_norm.positions[0], b_warm.positions[0],
+            "prewarm_s must advance starting manifold position"
+        );
+        let p0 = b_warm.positions[0];
+        let p1 = b_warm.positions[15 * b_warm.steps];
+        let spread = ((p1[0] - p0[0]).powi(2) + (p1[1] - p0[1]).powi(2) + (p1[2] - p0[2]).powi(2)).sqrt();
+        assert!(spread.is_finite() && spread > 0.01, "expected spread after prewarm, got {}", spread);
     }
 
     #[test]

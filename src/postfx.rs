@@ -104,6 +104,48 @@ impl PostFxScratch {
         }
     }
 
+    /// Directly 2x2 box-downsamples a full-res premultiplied `Pixmap` (e.g. `layer_scratch`)
+    /// into the half-res `emissive_f32` buffer, avoiding a duplicate rasterization pass.
+    pub fn accumulate_emissive_from_fullres(&mut self, full_pix: &Pixmap, weight: f32) {
+        if weight <= 1e-4 {
+            return;
+        }
+        let fw = full_pix.width() as usize;
+        let fh = full_pix.height() as usize;
+        if fw == 0 || fh == 0 {
+            return;
+        }
+        let data = full_pix.data();
+        let scale = weight * (0.25 / 255.0);
+        let mut any = false;
+        for y in 0..self.h1 {
+            let y0 = (y * 2).min(fh - 1);
+            let y1 = (y0 + 1).min(fh - 1);
+            let row0 = y0 * fw;
+            let row1 = y1 * fw;
+            let dst_row = y * self.w1;
+            for x in 0..self.w1 {
+                let x0 = (x * 2).min(fw - 1);
+                let x1 = (x0 + 1).min(fw - 1);
+                let i00 = (row0 + x0) * 4;
+                let i10 = (row0 + x1) * 4;
+                let i01 = (row1 + x0) * 4;
+                let i11 = (row1 + x1) * 4;
+                if (data[i00 + 3] | data[i10 + 3] | data[i01 + 3] | data[i11 + 3]) == 0 {
+                    continue;
+                }
+                let dst = &mut self.emissive_f32[dst_row + x];
+                dst[0] += (data[i00] as f32 + data[i10] as f32 + data[i01] as f32 + data[i11] as f32) * scale;
+                dst[1] += (data[i00 + 1] as f32 + data[i10 + 1] as f32 + data[i01 + 1] as f32 + data[i11 + 1] as f32) * scale;
+                dst[2] += (data[i00 + 2] as f32 + data[i10 + 2] as f32 + data[i01 + 2] as f32 + data[i11 + 2] as f32) * scale;
+                any = true;
+            }
+        }
+        if any {
+            self.emissive_dirty = true;
+        }
+    }
+
     fn extract_and_combine_half_res(
         &mut self,
         pixmap: &Pixmap,
@@ -225,31 +267,16 @@ impl PostFxScratch {
 
                 let (or, og, ob) = match mode {
                     BloomCompositeMode::Add => {
-                        let rr = sr + br;
-                        let rg = sg + bg;
-                        let rb = sb + bb;
-                        let max_c = rr.max(rg).max(rb);
-                        if max_c > 1.0 {
-                            let inv = 1.0 / (1.0 + (max_c - 1.0) * 0.45);
-                            let excess = (max_c - 1.0).min(1.0) * 0.35;
-                            (
-                                (rr * inv + excess).clamp(0.0, 1.0),
-                                (rg * inv + excess).clamp(0.0, 1.0),
-                                (rb * inv + excess).clamp(0.0, 1.0),
-                            )
-                        } else {
-                            (rr, rg, rb)
-                        }
+                        soft_hdr_rolloff(sr + br, sg + bg, sb + bb)
                     }
                     BloomCompositeMode::Screen => {
-                        let sr_b = br / (1.0 + 0.35 * br);
-                        let sg_b = bg / (1.0 + 0.35 * bg);
-                        let sb_b = bb / (1.0 + 0.35 * bb);
-                        (
-                            (1.0 - (1.0 - sr) * (1.0 - sr_b.min(1.0)) + (br - 1.0).max(0.0) * 0.25).clamp(0.0, 1.0),
-                            (1.0 - (1.0 - sg) * (1.0 - sg_b.min(1.0)) + (bg - 1.0).max(0.0) * 0.25).clamp(0.0, 1.0),
-                            (1.0 - (1.0 - sb) * (1.0 - sb_b.min(1.0)) + (bb - 1.0).max(0.0) * 0.25).clamp(0.0, 1.0),
-                        )
+                        let sr_b = br / (1.0 + 0.45 * br);
+                        let sg_b = bg / (1.0 + 0.45 * bg);
+                        let sb_b = bb / (1.0 + 0.45 * bb);
+                        let rr = 1.0 - (1.0 - sr) * (1.0 - sr_b.min(1.0)) + (br - 1.0).max(0.0) * 0.12;
+                        let rg = 1.0 - (1.0 - sg) * (1.0 - sg_b.min(1.0)) + (bg - 1.0).max(0.0) * 0.12;
+                        let rb = 1.0 - (1.0 - sb) * (1.0 - sb_b.min(1.0)) + (bb - 1.0).max(0.0) * 0.12;
+                        soft_hdr_rolloff(rr, rg, rb)
                     }
                 };
 
@@ -259,6 +286,27 @@ impl PostFxScratch {
             }
         }
     }
+}
+
+#[inline]
+fn soft_hdr_rolloff(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max_c = r.max(g).max(b);
+    if max_c <= 0.82 {
+        return (r.max(0.0), g.max(0.0), b.max(0.0));
+    }
+    let excess = max_c - 0.82;
+    let mapped_max = 0.82 + 0.18 * (excess / (excess + 0.32));
+    let scale = mapped_max / max_c;
+    let mut nr = (r * scale).clamp(0.0, 1.0);
+    let mut ng = (g * scale).clamp(0.0, 1.0);
+    let mut nb = (b * scale).clamp(0.0, 1.0);
+    if max_c > 1.35 {
+        let desat = ((max_c - 1.35) * 0.18).clamp(0.0, 0.35);
+        nr += (mapped_max - nr) * desat;
+        ng += (mapped_max - ng) * desat;
+        nb += (mapped_max - nb) * desat;
+    }
+    (nr.clamp(0.0, 1.0), ng.clamp(0.0, 1.0), nb.clamp(0.0, 1.0))
 }
 
 fn downsample_2x(
