@@ -1,0 +1,310 @@
+{
+  "title": "Part 7 — Bilingual Anime Clash (DSL)",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 4.5,
+  "theme": "tinted_engraving",
+  "ground_y": 840.0,
+  "camera": [
+    {
+      "t_start": 0.0,
+      "t_end": 1.05,
+      "target": [
+        960.0,
+        540.0
+      ],
+      "zoom": 0.9,
+      "shake": 0.0,
+      "easing": "ease_in_out"
+    },
+    {
+      "t_start": 1.05,
+      "t_end": 2.4,
+      "target": [
+        960.0,
+        540.0
+      ],
+      "zoom": 1.12,
+      "shake": 16.0,
+      "easing": "ease_out"
+    },
+    {
+      "t_start": 2.4,
+      "t_end": 3.5,
+      "target": [
+        865.0,
+        840.0
+      ],
+      "zoom": 1.14,
+      "shake": 0.0,
+      "easing": "ease_in_out"
+    },
+    {
+      "t_start": 3.5,
+      "t_end": 4.5,
+      "target": [
+        960.0,
+        540.0
+      ],
+      "zoom": 0.9,
+      "shake": 0.0,
+      "easing": "ease_in_out"
+    }
+  ],
+  "schematics": [
+    {
+      "kind": "pipe",
+      "id": "left_pipe",
+      "points": [
+        [
+          60.0,
+          340.0
+        ],
+        [
+          440.0,
+          340.0
+        ],
+        [
+          440.0,
+          840.0
+        ]
+      ],
+      "radius": 22.0,
+      "flow_speed": 140.0,
+      "active_color": "amber",
+      "hatch": true
+    },
+    {
+      "kind": "chamber",
+      "id": "core_reactor",
+      "center": [
+        1480.0,
+        480.0
+      ],
+      "width": 240.0,
+      "height": 180.0,
+      "pulse_hz": 2.2,
+      "gears": 2,
+      "active_color": "cyan",
+      "break_event": null
+    },
+    {
+      "kind": "glass_bottle",
+      "id": "energy_vial",
+      "center": [
+        960.0,
+        744.0
+      ],
+      "width": 78.0,
+      "height": 140.0,
+      "active_color": "cyan",
+      "fill_level": 0.72,
+      "break_event": {
+        "mode": "shatter",
+        "crack_at": 0.6999999,
+        "break_at": 1.563,
+        "impact_point": [
+          0.0,
+          -0.1
+        ],
+        "shard_count": 14,
+        "force": 1.35,
+        "seed": 42
+      }
+    },
+    {
+      "kind": "waveform",
+      "id": "shock_wave",
+      "rect": [
+        1450.0,
+        80.0,
+        370.0,
+        108.0
+      ],
+      "freq_hz": 3.8,
+      "label": "IMPACT SENSOR",
+      "active_color": "crimson",
+      "spike_at": 1.99284
+    },
+    {
+      "kind": "bracket",
+      "id": "span_measure",
+      "from": [
+        660.0,
+        840.0
+      ],
+      "to": [
+        1260.0,
+        840.0
+      ],
+      "offset": 48.0,
+      "label": "CLASH ZONE 6.0m",
+      "active_color": "amber"
+    },
+    {
+      "kind": "callout_box",
+      "id": "dsl_callout_1",
+      "rect": [
+        90.0,
+        80.0,
+        330.0,
+        124.0
+      ],
+      "title": "DUEL TELEMETRY",
+      "lines": [
+        "Velocity: 42 m/s",
+        "সংঘর্ষের মুহূর্ত"
+      ],
+      "leader_to": [
+        960.0,
+        744.0
+      ],
+      "active_color": "amber"
+    }
+  ],
+  "actors": [
+    {
+      "id": "kaito",
+      "base_pos": [
+        300.0,
+        840.0
+      ],
+      "height": 255.0,
+      "facing": 1.0,
+      "scarf_len": 175.0,
+      "has_blade": true,
+      "accent": "crimson",
+      "style": "stylized_ink",
+      "headgear": "hood",
+      "actions": [
+        {
+          "t_start": 0.0,
+          "t_end": 1.05,
+          "facing": 1.0,
+          "action": "dash",
+          "to": [
+            680.0,
+            840.0
+          ],
+          "lean": 0.42
+        },
+        {
+          "t_start": 1.05,
+          "t_end": 1.698,
+          "facing": 1.0,
+          "action": "dash",
+          "to": [
+            865.0,
+            840.0
+          ],
+          "lean": 0.52
+        },
+        {
+          "t_start": 1.698,
+          "t_end": 2.4,
+          "facing": 1.0,
+          "action": "slash",
+          "angle_deg": -16.0,
+          "radius": 235.0,
+          "hitstop_frames": 4,
+          "impact_flash_frames": 2
+        },
+        {
+          "t_start": 2.4,
+          "t_end": 3.5,
+          "facing": 1.0,
+          "action": "crouch",
+          "depth": 0.3
+        },
+        {
+          "t_start": 3.5,
+          "t_end": 4.5,
+          "facing": 1.0,
+          "action": "dash",
+          "to": [
+            1020.0,
+            840.0
+          ],
+          "lean": 0.45
+        }
+      ]
+    },
+    {
+      "id": "ren",
+      "base_pos": [
+        1620.0,
+        840.0
+      ],
+      "height": 255.0,
+      "facing": -1.0,
+      "scarf_len": 165.0,
+      "has_blade": true,
+      "accent": "cyan",
+      "style": "stylized_ink",
+      "headgear": "helm",
+      "actions": [
+        {
+          "t_start": 0.0,
+          "t_end": 1.05,
+          "facing": -1.0,
+          "action": "dash",
+          "to": [
+            1240.0,
+            840.0
+          ],
+          "lean": 0.42
+        },
+        {
+          "t_start": 1.05,
+          "t_end": 1.698,
+          "facing": -1.0,
+          "action": "dash",
+          "to": [
+            1055.0,
+            840.0
+          ],
+          "lean": 0.52
+        },
+        {
+          "t_start": 1.698,
+          "t_end": 2.4,
+          "facing": -1.0,
+          "action": "slash",
+          "angle_deg": 196.0,
+          "radius": 235.0,
+          "hitstop_frames": 4,
+          "impact_flash_frames": 2
+        },
+        {
+          "t_start": 2.4,
+          "t_end": 3.192,
+          "facing": null,
+          "action": "jump_arc",
+          "to": [
+            1460.0,
+            840.0
+          ],
+          "apex_height": 120.0,
+          "squash": 0.3
+        },
+        {
+          "t_start": 3.192,
+          "t_end": 3.5,
+          "facing": null,
+          "action": "land_slam",
+          "squash": 0.34,
+          "dust_count": 18
+        },
+        {
+          "t_start": 3.5,
+          "t_end": 4.5,
+          "facing": -1.0,
+          "action": "crouch",
+          "depth": 0.26
+        }
+      ]
+    }
+  ],
+  "bio_agents": []
+}

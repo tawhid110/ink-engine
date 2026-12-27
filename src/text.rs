@@ -1,0 +1,568 @@
+use fontdue::{Font, FontSettings, Metrics};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use tiny_skia::{Color, Pixmap};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FontStyle {
+    Bold,
+    Regular,
+    Mono,
+}
+
+impl FontStyle {
+    fn slot(self) -> u8 {
+        match self {
+            FontStyle::Bold => 0,
+            FontStyle::Regular => 1,
+            FontStyle::Mono => 2,
+        }
+    }
+}
+
+const BANGLA_SLOT: u8 = 3;
+
+struct LatinFontSet {
+    fonts: [Option<Font>; 3],
+}
+
+struct BanglaFont {
+    bytes: Vec<u8>,
+    font: Font,
+    units_per_em: f32,
+}
+
+static LATIN_FONTS: OnceLock<LatinFontSet> = OnceLock::new();
+static BANGLA_FONT_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+static BANGLA_FONT: OnceLock<Option<BanglaFont>> = OnceLock::new();
+
+/// Sets an optional custom TTF/TTC font path for Bangla Unicode shaping.
+/// Must be called before the first Bangla text measurement/draw.
+pub fn set_bangla_font_override(path: PathBuf) {
+    let _ = BANGLA_FONT_OVERRIDE.set(path);
+}
+
+fn load_first_font(candidates: &[&str]) -> Option<Font> {
+    for path in candidates {
+        if let Ok(bytes) = fs::read(path) {
+            if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
+                return Some(font);
+            }
+        }
+    }
+    None
+}
+
+fn latin_fonts() -> &'static LatinFontSet {
+    LATIN_FONTS.get_or_init(|| {
+        let bold = load_first_font(&[
+            r"C:\Windows\Fonts\segoeuib.ttf",
+            r"C:\Windows\Fonts\arialbd.ttf",
+            r"C:\Windows\Fonts\consolab.ttf",
+            r"C:\Windows\Fonts\bahnschrift.ttf",
+        ]);
+        let regular = load_first_font(&[
+            r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+            r"C:\Windows\Fonts\consola.ttf",
+        ]);
+        let mono = load_first_font(&[
+            r"C:\Windows\Fonts\consolab.ttf",
+            r"C:\Windows\Fonts\consola.ttf",
+            r"C:\Windows\Fonts\segoeuib.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+        ]);
+
+        let mut fonts = [bold, regular, mono];
+        if let Some(fallback_idx) = fonts.iter().position(|f| f.is_some()) {
+            let fallback_font = fonts[fallback_idx].clone();
+            for slot in &mut fonts {
+                if slot.is_none() {
+                    *slot = fallback_font.clone();
+                }
+            }
+        }
+        LatinFontSet { fonts }
+    })
+}
+
+fn load_bangla_font_from_path(path: &Path) -> Option<BanglaFont> {
+    let bytes = fs::read(path).ok()?;
+    let face = rustybuzz::Face::from_slice(&bytes, 0)?;
+    let units_per_em = face.units_per_em().max(1) as f32;
+    let settings = FontSettings {
+        collection_index: 0,
+        ..FontSettings::default()
+    };
+    let font = Font::from_bytes(bytes.clone(), settings).ok()?;
+    Some(BanglaFont {
+        bytes,
+        font,
+        units_per_em,
+    })
+}
+
+fn bangla_font() -> Option<&'static BanglaFont> {
+    BANGLA_FONT
+        .get_or_init(|| {
+            if let Some(custom) = BANGLA_FONT_OVERRIDE.get() {
+                if let Some(bf) = load_bangla_font_from_path(custom) {
+                    return Some(bf);
+                }
+                eprintln!(
+                    "Warning: custom Bangla font '{}' failed to load; falling back to system fonts",
+                    custom.display()
+                );
+            }
+            let candidates = [
+                r"C:\Windows\Fonts\kalpurush.ttf",
+                r"C:\Windows\Fonts\Shonarb.ttf",
+                r"C:\Windows\Fonts\Shonar.ttf",
+                r"C:\Windows\Fonts\vrindab.ttf",
+                r"C:\Windows\Fonts\vrinda.ttf",
+                r"C:\Windows\Fonts\NirmalaB.ttf",
+                r"C:\Windows\Fonts\Nirmala.ttf",
+                r"C:\Windows\Fonts\Nirmala.ttc",
+            ];
+            for path in candidates {
+                if let Some(bf) = load_bangla_font_from_path(Path::new(path)) {
+                    return Some(bf);
+                }
+            }
+            None
+        })
+        .as_ref()
+}
+
+/// Returns `(latin_loaded, bangla_loaded)` for diagnostics / lazy-load verification.
+#[allow(dead_code)]
+pub fn fonts_loaded_status() -> (bool, bool) {
+    (LATIN_FONTS.get().is_some(), BANGLA_FONT.get().is_some())
+}
+
+/// Returns `true` if `text` contains any Bengali/Bangla Unicode character (`U+0980..=U+09FF`).
+pub fn contains_bangla(text: &str) -> bool {
+    text.chars().any(|ch| ('\u{0980}'..='\u{09FF}').contains(&ch))
+}
+
+#[inline]
+fn is_bangla_char(ch: char) -> bool {
+    ('\u{0980}'..='\u{09FF}').contains(&ch)
+        || matches!(ch, '\u{200C}' | '\u{200D}' | '\u{0964}' | '\u{0965}')
+}
+
+/// Splits mixed text into contiguous `(is_bangla, slice)` runs while keeping spaces
+/// between Bangla words inside the Bangla run so shaping preserves natural spacing.
+fn split_script_runs(text: &str) -> Vec<(bool, &str)> {
+    if !contains_bangla(text) {
+        return if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![(false, text)]
+        };
+    }
+
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut runs = Vec::new();
+    let mut i = 0;
+
+    let classify = |idx: usize, current_bangla: Option<bool>| -> bool {
+        let ch = chars[idx].1;
+        if is_bangla_char(ch) {
+            return true;
+        }
+        if ch.is_whitespace() && current_bangla == Some(true) {
+            // Keep whitespace in the Bangla run only if another Bangla char follows.
+            for &(_, next_ch) in &chars[idx + 1..] {
+                if next_ch.is_whitespace() {
+                    continue;
+                }
+                return is_bangla_char(next_ch);
+            }
+        }
+        false
+    };
+
+    let mut run_start = 0usize;
+    let mut run_bangla = classify(0, None);
+    i += 1;
+    while i < chars.len() {
+        let is_bn = classify(i, Some(run_bangla));
+        if is_bn != run_bangla {
+            let byte_end = chars[i].0;
+            runs.push((run_bangla, &text[run_start..byte_end]));
+            run_start = byte_end;
+            run_bangla = is_bn;
+        }
+        i += 1;
+    }
+    runs.push((run_bangla, &text[run_start..]));
+    runs
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct GlyphKey {
+    font_slot: u8,
+    glyph_id: u16,
+    px_int: u16,
+}
+
+struct CachedGlyph {
+    metrics: Metrics,
+    bitmap: Vec<u8>,
+}
+
+struct PositionedGlyph {
+    font_slot: u8,
+    glyph_id: u16,
+    x_offset: f32,
+    y_offset: f32,
+    x_advance: f32,
+}
+
+/// Pure-Rust lazy, cached font rasterizer powered by `fontdue` + `rustybuzz`.
+/// - Zero disk I/O and zero font allocations in `TextRenderer::new()`.
+/// - Immutable fonts are shared across `rayon` worker threads via `OnceLock`.
+/// - Each thread keeps only a compact glyph-ID bitmap cache keyed by `(font_slot, glyph_id, px_int)`.
+/// - Automatically shapes Bangla (`U+0980..=U+09FF`) conjuncts & vowel signs via `rustybuzz`.
+pub struct TextRenderer {
+    cache: HashMap<GlyphKey, CachedGlyph>,
+}
+
+impl TextRenderer {
+    pub fn new() -> Self {
+        Self {
+            cache: HashMap::new(),
+        }
+    }
+
+    fn quantize_px(px: f32) -> u16 {
+        px.round().clamp(8.0, 180.0) as u16
+    }
+
+    fn get_or_rasterize_indexed(
+        &mut self,
+        font_slot: u8,
+        glyph_id: u16,
+        px_int: u16,
+    ) -> Option<&CachedGlyph> {
+        let key = GlyphKey {
+            font_slot,
+            glyph_id,
+            px_int,
+        };
+        if !self.cache.contains_key(&key) {
+            let font = if font_slot == BANGLA_SLOT {
+                &bangla_font()?.font
+            } else {
+                latin_fonts().fonts[font_slot as usize].as_ref()?
+            };
+            let (metrics, bitmap) = font.rasterize_indexed(glyph_id, px_int as f32);
+            self.cache.insert(key, CachedGlyph { metrics, bitmap });
+        }
+        self.cache.get(&key)
+    }
+
+    fn shape_text_runs(
+        &mut self,
+        style: FontStyle,
+        text: &str,
+        px_int: u16,
+    ) -> Vec<PositionedGlyph> {
+        let mut out = Vec::with_capacity(text.len());
+        let runs = split_script_runs(text);
+        let latin_slot = style.slot();
+
+        for (is_bn, slice) in runs {
+            if is_bn {
+                if let Some(bf) = bangla_font() {
+                    if let Some(face) = rustybuzz::Face::from_slice(&bf.bytes, 0) {
+                        let mut buf = rustybuzz::UnicodeBuffer::new();
+                        buf.push_str(slice);
+                        buf.set_script(rustybuzz::script::BENGALI);
+                        buf.set_direction(rustybuzz::Direction::LeftToRight);
+                        let shaped = rustybuzz::shape(&face, &[], buf);
+                        let scale = px_int as f32 / bf.units_per_em;
+                        for (info, pos) in shaped
+                            .glyph_infos()
+                            .iter()
+                            .zip(shaped.glyph_positions().iter())
+                        {
+                            out.push(PositionedGlyph {
+                                font_slot: BANGLA_SLOT,
+                                glyph_id: info.glyph_id as u16,
+                                x_offset: pos.x_offset as f32 * scale,
+                                y_offset: pos.y_offset as f32 * scale,
+                                x_advance: pos.x_advance as f32 * scale,
+                            });
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // Latin run (or fallback if Bangla font unavailable).
+            if let Some(font) = latin_fonts().fonts[latin_slot as usize].as_ref() {
+                let px_f = px_int as f32;
+                let mut prev_ch: Option<char> = None;
+                for ch in slice.chars() {
+                    let gid = font.lookup_glyph_index(ch);
+                    let kern = prev_ch
+                        .and_then(|p| font.horizontal_kern(p, ch, px_f))
+                        .unwrap_or(0.0);
+                    let metrics = font.metrics_indexed(gid, px_f);
+                    if kern != 0.0 {
+                        if let Some(last) = out.last_mut() {
+                            last.x_advance += kern;
+                        }
+                    }
+                    out.push(PositionedGlyph {
+                        font_slot: latin_slot,
+                        glyph_id: gid,
+                        x_offset: 0.0,
+                        y_offset: 0.0,
+                        x_advance: metrics.advance_width,
+                    });
+                    prev_ch = Some(ch);
+                }
+            }
+        }
+
+        out
+    }
+
+    /// Returns `(advance_width, px)` supporting mixed Latin & shaped Bangla runs.
+    pub fn measure_text(&mut self, style: FontStyle, text: &str, px: f32) -> (f32, f32) {
+        let px_int = Self::quantize_px(px);
+        if text.is_empty() {
+            return (0.0, px_int as f32);
+        }
+        let glyphs = self.shape_text_runs(style, text, px_int);
+        let width: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+        (width, px_int as f32)
+    }
+
+    /// Draws `text` starting at `(x, baseline_y)` directly into an opaque premultiplied RGBA `Pixmap`.
+    /// When `max_x` is provided, stops drawing cleanly before overflowing the panel edge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text(
+        &mut self,
+        pixmap: &mut Pixmap,
+        style: FontStyle,
+        text: &str,
+        x: f32,
+        baseline_y: f32,
+        px: f32,
+        color: Color,
+        max_x: Option<f32>,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let px_int = Self::quantize_px(px);
+
+        let src_r = (color.red().clamp(0.0, 1.0) * 255.0).round() as u32;
+        let src_g = (color.green().clamp(0.0, 1.0) * 255.0).round() as u32;
+        let src_b = (color.blue().clamp(0.0, 1.0) * 255.0).round() as u32;
+        let src_a = (color.alpha().clamp(0.0, 1.0) * 255.0).round() as u32;
+        if src_a == 0 {
+            return;
+        }
+
+        let glyphs = self.shape_text_runs(style, text, px_int);
+        let pw = pixmap.width() as i32;
+        let ph = pixmap.height() as i32;
+        let data = pixmap.data_mut();
+        let mut pen_x = x;
+
+        for pg in glyphs {
+            if let Some(limit) = max_x {
+                if pen_x >= limit {
+                    break;
+                }
+            }
+            if let Some(limit) = max_x {
+                if pg.x_advance > 0.0 && pen_x + pg.x_advance * 0.85 > limit {
+                    break;
+                }
+            }
+
+            if let Some(glyph) = self.get_or_rasterize_indexed(pg.font_slot, pg.glyph_id, px_int) {
+                let gw = glyph.metrics.width as i32;
+                let gh = glyph.metrics.height as i32;
+                if gw > 0 && gh > 0 {
+                    // fontdue & rustybuzz use Y-up relative to baseline; convert to Y-down pixels.
+                    let gx0 = (pen_x + pg.x_offset + glyph.metrics.xmin as f32).round() as i32;
+                    let gy0 = (baseline_y
+                        - pg.y_offset
+                        - glyph.metrics.ymin as f32
+                        - glyph.metrics.height as f32)
+                        .round() as i32;
+
+                    for row in 0..gh {
+                        let dy = gy0 + row;
+                        if dy < 0 || dy >= ph {
+                            continue;
+                        }
+                        let row_dst = (dy * pw * 4) as usize;
+                        let row_src = (row * gw) as usize;
+                        for col in 0..gw {
+                            let dx = gx0 + col;
+                            if dx < 0 || dx >= pw {
+                                continue;
+                            }
+                            if let Some(limit) = max_x {
+                                if dx as f32 >= limit {
+                                    continue;
+                                }
+                            }
+                            let cov = glyph.bitmap[row_src + col as usize] as u32;
+                            if cov == 0 {
+                                continue;
+                            }
+                            let a = (cov * src_a + 127) / 255;
+                            let inv_a = 255 - a;
+                            let idx = row_dst + (dx as usize) * 4;
+                            data[idx] = ((src_r * a + data[idx] as u32 * inv_a + 127) / 255) as u8;
+                            data[idx + 1] =
+                                ((src_g * a + data[idx + 1] as u32 * inv_a + 127) / 255) as u8;
+                            data[idx + 2] =
+                                ((src_b * a + data[idx + 2] as u32 * inv_a + 127) / 255) as u8;
+                            data[idx + 3] = 255;
+                        }
+                    }
+                }
+            }
+
+            pen_x += pg.x_advance;
+        }
+    }
+
+    /// Draws `text` horizontally and optically vertically centered at `(cx, cy)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_centered(
+        &mut self,
+        pixmap: &mut Pixmap,
+        style: FontStyle,
+        text: &str,
+        cx: f32,
+        cy: f32,
+        px: f32,
+        color: Color,
+    ) {
+        let (w, px_h) = self.measure_text(style, text, px);
+        let x = cx - w * 0.5;
+        let baseline_y = cy + px_h * 0.34;
+        self.draw_text(pixmap, style, text, x, baseline_y, px, color, None);
+    }
+
+    #[cfg(test)]
+    pub fn cache_len(&self) -> usize {
+        self.cache.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_renderer_new_does_not_populate_glyph_cache() {
+        let tr = TextRenderer::new();
+        assert_eq!(tr.cache_len(), 0);
+    }
+
+    #[test]
+    fn glyph_cache_rasterizes_and_reuses_entries() {
+        let mut tr = TextRenderer::new();
+        let mut pm = Pixmap::new(320, 80).unwrap();
+        pm.fill(Color::from_rgba8(20, 24, 32, 255));
+        let before = pm.data().to_vec();
+
+        tr.draw_text(
+            &mut pm,
+            FontStyle::Bold,
+            "CORE 120 kPa",
+            20.0,
+            50.0,
+            22.0,
+            Color::from_rgba8(245, 248, 255, 255),
+            None,
+        );
+        let first_cache = tr.cache_len();
+        assert!(
+            first_cache > 0,
+            "expected system Windows font to load and populate glyph cache"
+        );
+        assert_ne!(
+            pm.data(),
+            before.as_slice(),
+            "expected draw_text to modify pixels on canvas"
+        );
+
+        // Second identical draw must reuse every cached glyph without growing the cache
+        tr.draw_text_centered(
+            &mut pm,
+            FontStyle::Bold,
+            "CORE 120 kPa",
+            160.0,
+            40.0,
+            22.0,
+            Color::from_rgba8(255, 210, 80, 255),
+        );
+        assert_eq!(tr.cache_len(), first_cache);
+    }
+
+    #[test]
+    fn bangla_shaping_renders_non_zero_ink_pixels() {
+        let sample = "রোগ প্রতিরোধ ব্যবস্থা — ইমিউন রেসপন্স";
+        assert!(contains_bangla(sample));
+
+        let bf = bangla_font().expect("expected Windows Bangla font (e.g. kalpurush.ttf) to load");
+        let face = rustybuzz::Face::from_slice(&bf.bytes, 0).expect("valid Bangla font face");
+
+        // Confirm pre-base vowel sign ি (i-kar) in "প্রতিরোধ" shapes with valid non-zero glyph IDs.
+        let mut buf = rustybuzz::UnicodeBuffer::new();
+        buf.push_str("প্রতিরোধ");
+        buf.set_script(rustybuzz::script::BENGALI);
+        buf.set_direction(rustybuzz::Direction::LeftToRight);
+        let shaped = rustybuzz::shape(&face, &[], buf);
+        assert!(shaped.glyph_infos().len() >= 4);
+        assert!(
+            shaped.glyph_infos().iter().all(|g| g.glyph_id != 0),
+            "expected all Bangla glyphs in 'প্রতিরোধ' to map to real glyph IDs"
+        );
+
+        let mut tr = TextRenderer::new();
+        let (w, h) = tr.measure_text(FontStyle::Bold, sample, 30.0);
+        assert!(w > 120.0 && h >= 28.0, "unexpected measure ({}, {})", w, h);
+
+        let mut pm = Pixmap::new(900, 100).unwrap();
+        pm.fill(Color::from_rgba8(14, 18, 28, 255));
+        let before = pm.data().to_vec();
+
+        tr.draw_text_centered(
+            &mut pm,
+            FontStyle::Bold,
+            sample,
+            450.0,
+            50.0,
+            30.0,
+            Color::from_rgba8(245, 248, 255, 255),
+        );
+
+        let diff_pixels = pm
+            .data()
+            .chunks_exact(4)
+            .zip(before.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            diff_pixels > 500,
+            "expected rich Bangla ink pixels drawn, got {}",
+            diff_pixels
+        );
+    }
+}

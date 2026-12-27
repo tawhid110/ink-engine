@@ -1,0 +1,712 @@
+mod audio;
+mod backdrop;
+mod bio;
+mod character;
+mod dsl;
+mod fracture;
+mod ink;
+mod noise;
+mod physics;
+#[cfg(feature = "preview")]
+mod preview;
+mod render;
+mod schema;
+mod subtitles;
+mod text;
+mod vfx;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use physics::TimelineClock;
+use render::{
+    render_contact_sheet_with_subtitles, render_frames, render_single_frame_with_subtitles,
+    render_theme_sheet_with_subtitles,
+};
+use schema::{Scene, Theme};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use subtitles::SubtitleTrack;
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliTheme {
+    Engraving,
+    Blueprint,
+    #[value(alias = "tinted_engraving")]
+    TintedEngraving,
+    #[value(alias = "kurzgesagt_vector")]
+    KurzgesagtVector,
+}
+
+impl From<CliTheme> for Theme {
+    fn from(t: CliTheme) -> Self {
+        match t {
+            CliTheme::Engraving => Theme::Engraving,
+            CliTheme::Blueprint => Theme::Blueprint,
+            CliTheme::TintedEngraving => Theme::TintedEngraving,
+            CliTheme::KurzgesagtVector => Theme::KurzgesagtVector,
+        }
+    }
+}
+
+#[derive(Parser)]
+#[command(
+    name = "ink_engine",
+    version,
+    about = "Headless pure-CPU 2D anime-physics, bio-explainer & 4-theme video engine with Beat-Sheet DSL, Bangla/English SRT & rayon parallelism"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Validate a Scene JSON or Beat-Sheet YAML/JSON file strictly before rendering
+    Validate {
+        scene: PathBuf,
+    },
+    /// Compile a declarative Beat-Sheet (.yaml/.yml/.json) into a validated Scene JSON
+    Compile {
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Render a 2x2 PNG contact sheet for fast visual QA
+    ContactSheet {
+        scene: PathBuf,
+        #[arg(long, value_delimiter = ',', default_value = "0.4,1.3,1.85,2.7")]
+        times: Vec<f32>,
+        #[arg(long, default_value = "check.png")]
+        out: PathBuf,
+        #[arg(long, value_enum)]
+        theme: Option<CliTheme>,
+        #[arg(long)]
+        srt: Option<PathBuf>,
+        #[arg(long)]
+        font_bn: Option<PathBuf>,
+    },
+    /// Render scene directly to MP4 via FFmpeg h264_qsv stdin pipe (optional --audio & --srt)
+    Render {
+        scene: PathBuf,
+        #[arg(long, default_value = "final.mp4")]
+        out: PathBuf,
+        #[arg(long, value_enum)]
+        theme: Option<CliTheme>,
+        #[arg(long)]
+        start: Option<f32>,
+        #[arg(long)]
+        end: Option<f32>,
+        #[arg(long)]
+        audio: Option<PathBuf>,
+        #[arg(long)]
+        auto_sfx: bool,
+        #[arg(long, allow_hyphen_values = true)]
+        sfx_gain: Option<f32>,
+        #[arg(long)]
+        sfx_out: Option<PathBuf>,
+        #[arg(long)]
+        srt: Option<PathBuf>,
+        #[arg(long)]
+        font_bn: Option<PathBuf>,
+        #[arg(long)]
+        threads: Option<usize>,
+        #[arg(long)]
+        progress_json: Option<PathBuf>,
+    },
+    /// Render a 2x2 contact sheet comparing an identical timestamp across all 4 themes
+    ThemeSheet {
+        scene: PathBuf,
+        #[arg(long, default_value_t = 2.0)]
+        time: f32,
+        #[arg(long, default_value = "part1_themes_sheet.png")]
+        out: PathBuf,
+        #[arg(long)]
+        srt: Option<PathBuf>,
+        #[arg(long)]
+        font_bn: Option<PathBuf>,
+    },
+    /// Render a single full-resolution PNG frame at a specific timestamp
+    Frame {
+        scene: PathBuf,
+        #[arg(long, default_value_t = 0.0)]
+        time: f32,
+        #[arg(long, default_value = "frame.png")]
+        out: PathBuf,
+        #[arg(long, value_enum)]
+        theme: Option<CliTheme>,
+        #[arg(long)]
+        srt: Option<PathBuf>,
+        #[arg(long)]
+        font_bn: Option<PathBuf>,
+    },
+    /// Write the built-in 4-second anime stress-test demo JSON
+    Demo {
+        #[arg(long, default_value = "demos")]
+        out_dir: PathBuf,
+    },
+    /// Open a live pure-CPU preview window with scrubbing, theme cycling, and hot-reload
+    #[cfg(feature = "preview")]
+    Preview {
+        scene: PathBuf,
+        #[arg(long, value_enum)]
+        theme: Option<CliTheme>,
+        #[arg(long)]
+        srt: Option<PathBuf>,
+        #[arg(long)]
+        font_bn: Option<PathBuf>,
+        #[arg(long, default_value_t = 0.5)]
+        scale: f32,
+        #[arg(long)]
+        start: Option<f32>,
+        #[arg(long, hide = true)]
+        auto_close_ms: Option<u64>,
+    },
+}
+
+fn load_and_validate(path: &Path) -> Result<Scene, String> {
+    dsl::load_scene_or_beatsheet(path)
+}
+
+fn load_optional_subtitles(
+    srt: Option<&PathBuf>,
+    font_bn: Option<&PathBuf>,
+) -> Result<Option<SubtitleTrack>, String> {
+    if let Some(bn) = font_bn {
+        text::set_bangla_font_override(bn.clone());
+    }
+    match srt {
+        Some(p) => SubtitleTrack::from_file(p).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn ensure_parent_dir(out: &Path) {
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).ok();
+        }
+    }
+}
+
+fn write_progress_json(
+    path: &Path,
+    stage: &str,
+    completed: u32,
+    total: u32,
+    elapsed_s: f32,
+) {
+    ensure_parent_dir(path);
+    let pct = if total > 0 {
+        ((completed as f32 / total as f32) * 100.0).round().clamp(0.0, 100.0)
+    } else {
+        100.0
+    };
+    let fps = if elapsed_s > 1e-4 {
+        completed as f32 / elapsed_s
+    } else {
+        0.0
+    };
+    let remaining = total.saturating_sub(completed) as f32;
+    let eta = if fps > 1e-4 {
+        (remaining / fps).round() as u32
+    } else {
+        0
+    };
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let json = serde_json::json!({
+        "stage": stage,
+        "completed_frames": completed,
+        "total_frames": total,
+        "percent": pct,
+        "fps": (fps * 100.0).round() / 100.0,
+        "eta_seconds": eta,
+        "updated_at": ts.to_string(),
+    });
+    let _ = fs::write(path, json.to_string());
+}
+
+/// Hardware-safe FFmpeg pipeline (`h264_qsv` ONLY — `libx264` fallback is intentionally forbidden).
+#[allow(clippy::too_many_arguments)]
+fn pipe_to_ffmpeg_qsv(
+    scene: &Scene,
+    start_f: u32,
+    end_f: u32,
+    theme_override: Option<Theme>,
+    out_path: &Path,
+    audio_path: Option<&Path>,
+    sfx_path: Option<&Path>,
+    sfx_mix_gain_db: f32,
+    start_s: f32,
+    subtitles: Option<&SubtitleTrack>,
+    num_threads: usize,
+    progress_json: Option<&Path>,
+) -> Result<(), String> {
+    if let Some(ap) = audio_path {
+        if !ap.exists() {
+            return Err(format!("Audio file '{}' not found", ap.display()));
+        }
+    }
+    if let Some(sp) = sfx_path {
+        if !sp.exists() {
+            return Err(format!("SFX WAV '{}' not found", sp.display()));
+        }
+    }
+
+    let clock = TimelineClock::build(scene);
+    let size_arg = format!("{}x{}", scene.width, scene.height);
+    let fps_arg = scene.fps.to_string();
+    let out_str = out_path.to_string_lossy().to_string();
+
+    let mut args = vec![
+        "-y".to_string(),
+        "-f".to_string(),
+        "rawvideo".to_string(),
+        "-pix_fmt".to_string(),
+        "rgba".to_string(),
+        "-s".to_string(),
+        size_arg,
+        "-r".to_string(),
+        fps_arg,
+        "-i".to_string(),
+        "-".to_string(),
+    ];
+
+    match (audio_path, sfx_path) {
+        (Some(ap), Some(sp)) => {
+            args.extend(["-i".to_string(), ap.to_string_lossy().to_string()]);
+            if start_s > 0.001 {
+                args.extend(["-ss".to_string(), format!("{:.4}", start_s)]);
+            }
+            let fc = format!(
+                "[1:a]aresample=44100[vo];[2:a]volume={:.2}dB[sfx];[vo][sfx]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]",
+                sfx_mix_gain_db
+            );
+            args.extend([
+                "-i".to_string(),
+                sp.to_string_lossy().to_string(),
+                "-filter_complex".to_string(),
+                fc,
+                "-map".to_string(),
+                "0:v:0".to_string(),
+                "-map".to_string(),
+                "[aout]".to_string(),
+                "-c:v".to_string(),
+                "h264_qsv".to_string(),
+                "-global_quality".to_string(),
+                "22".to_string(),
+                "-pix_fmt".to_string(),
+                "nv12".to_string(),
+                "-c:a".to_string(),
+                "aac".to_string(),
+                "-b:a".to_string(),
+                "192k".to_string(),
+                "-shortest".to_string(),
+                out_str,
+            ]);
+        }
+        (Some(ap), None) => {
+            args.extend([
+                "-i".to_string(),
+                ap.to_string_lossy().to_string(),
+                "-map".to_string(),
+                "0:v:0".to_string(),
+                "-map".to_string(),
+                "1:a:0".to_string(),
+                "-c:v".to_string(),
+                "h264_qsv".to_string(),
+                "-global_quality".to_string(),
+                "22".to_string(),
+                "-pix_fmt".to_string(),
+                "nv12".to_string(),
+                "-c:a".to_string(),
+                "aac".to_string(),
+                "-b:a".to_string(),
+                "192k".to_string(),
+                "-shortest".to_string(),
+                out_str,
+            ]);
+        }
+        (None, Some(sp)) => {
+            if start_s > 0.001 {
+                args.extend(["-ss".to_string(), format!("{:.4}", start_s)]);
+            }
+            args.extend([
+                "-i".to_string(),
+                sp.to_string_lossy().to_string(),
+                "-map".to_string(),
+                "0:v:0".to_string(),
+                "-map".to_string(),
+                "1:a:0".to_string(),
+                "-c:v".to_string(),
+                "h264_qsv".to_string(),
+                "-global_quality".to_string(),
+                "22".to_string(),
+                "-pix_fmt".to_string(),
+                "nv12".to_string(),
+                "-c:a".to_string(),
+                "aac".to_string(),
+                "-b:a".to_string(),
+                "192k".to_string(),
+                "-shortest".to_string(),
+                out_str,
+            ]);
+        }
+        (None, None) => {
+            args.extend([
+                "-c:v".to_string(),
+                "h264_qsv".to_string(),
+                "-global_quality".to_string(),
+                "22".to_string(),
+                "-pix_fmt".to_string(),
+                "nv12".to_string(),
+                out_str,
+            ]);
+        }
+    }
+
+    let mut child = Command::new("ffmpeg")
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn ffmpeg: {}", e))?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Failed to open ffmpeg stdin".to_string())?;
+
+    let total_frames = end_f - start_f;
+    let t_start = Instant::now();
+    let stage_label = format!("Rendering {}", scene.title);
+    if let Some(pj) = progress_json {
+        write_progress_json(pj, &stage_label, 0, total_frames, 0.0);
+    }
+
+    let mut done_frames = 0u32;
+    let write_err = render_frames(
+        scene,
+        &clock,
+        theme_override,
+        start_f,
+        end_f,
+        num_threads,
+        subtitles,
+        |f, pix| {
+            stdin
+                .write_all(pix.data())
+                .map_err(|e| format!("FFmpeg pipe closed at frame {}: {}", f, e))?;
+            done_frames += 1;
+            if let Some(pj) = progress_json {
+                if done_frames % 10 == 0 || done_frames == total_frames {
+                    write_progress_json(
+                        pj,
+                        &stage_label,
+                        done_frames,
+                        total_frames,
+                        t_start.elapsed().as_secs_f32(),
+                    );
+                }
+            }
+            Ok(())
+        },
+    )
+    .err();
+    drop(stdin);
+
+    if write_err.is_none() {
+        if let Some(pj) = progress_json {
+            write_progress_json(
+                pj,
+                &format!("Done {}", scene.title),
+                total_frames,
+                total_frames,
+                t_start.elapsed().as_secs_f32(),
+            );
+        }
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting for ffmpeg: {}", e))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail = stderr
+            .lines()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(format!(
+            "FFmpeg h264_qsv failed ({}, libx264 fallback disabled):\n{}",
+            write_err.unwrap_or_else(|| output.status.to_string()),
+            tail
+        ));
+    }
+    Ok(())
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let res: Result<(), String> = match cli.cmd {
+        Cmd::Validate { scene } => load_and_validate(&scene).map(|s| {
+            println!(
+                "OK: '{}' ({}x{} @ {}fps, {:.2}s, {} actors, {} bio_agents, {} schematics)",
+                s.title,
+                s.width,
+                s.height,
+                s.fps,
+                s.duration,
+                s.actors.len(),
+                s.bio_agents.len(),
+                s.schematics.len()
+            );
+        }),
+        Cmd::Compile { input, out } => dsl::load_beatsheet(&input).and_then(|s| {
+            ensure_parent_dir(&out);
+            let json = serde_json::to_string_pretty(&s)
+                .map_err(|e| format!("JSON serialize error: {}", e))?;
+            fs::write(&out, json)
+                .map_err(|e| format!("Failed writing '{}': {}", out.display(), e))?;
+            println!(
+                "Compiled '{}' -> '{}' ({}x{} @ {}fps, {:.2}s, {} actors, {} bio_agents, {} schematics)",
+                input.display(),
+                out.display(),
+                s.width,
+                s.height,
+                s.fps,
+                s.duration,
+                s.actors.len(),
+                s.bio_agents.len(),
+                s.schematics.len()
+            );
+            Ok(())
+        }),
+        Cmd::ContactSheet {
+            scene,
+            times,
+            out,
+            theme,
+            srt,
+            font_bn,
+        } => load_and_validate(&scene).and_then(|s| {
+            let subs = load_optional_subtitles(srt.as_ref(), font_bn.as_ref())?;
+            let t0 = Instant::now();
+            ensure_parent_dir(&out);
+            let sheet = render_contact_sheet_with_subtitles(
+                &s,
+                &times,
+                theme.map(Into::into),
+                subs.as_ref(),
+            );
+            sheet
+                .save_png(&out)
+                .map_err(|e| format!("Failed saving '{}': {}", out.display(), e))?;
+            println!(
+                "Saved 2x2 contact sheet '{}' in {:.2}s",
+                out.display(),
+                t0.elapsed().as_secs_f32()
+            );
+            Ok(())
+        }),
+        Cmd::Render {
+            scene,
+            out,
+            theme,
+            start,
+            end,
+            audio,
+            auto_sfx,
+            sfx_gain,
+            sfx_out,
+            srt,
+            font_bn,
+            threads,
+            progress_json,
+        } => load_and_validate(&scene).and_then(|s| {
+            let subs = load_optional_subtitles(srt.as_ref(), font_bn.as_ref())?;
+            let t0 = Instant::now();
+            ensure_parent_dir(&out);
+            let start_s = start.unwrap_or(0.0).clamp(0.0, s.duration);
+            let end_s = end.unwrap_or(s.duration).clamp(start_s, s.duration);
+            let start_f = (start_s * s.fps as f32).round() as u32;
+            let end_f = (end_s * s.fps as f32).ceil().max((start_f + 1) as f32) as u32;
+            let theme_ovr = theme.map(Into::into);
+            let num_threads = threads
+                .unwrap_or_else(|| {
+                    std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(4)
+                })
+                .max(1);
+
+            let effective_gain_db = sfx_gain.unwrap_or(if audio.is_some() { -14.0 } else { -4.0 });
+            let (sfx_path_buf, temp_sfx_to_clean) = if auto_sfx {
+                let tsfx = Instant::now();
+                // Solo --auto-sfx bakes gain into WAV; dual-track synthesizes at 0 dB and attenuates in FFmpeg.
+                let synth_gain = if audio.is_some() { 0.0 } else { effective_gain_db };
+                let (pcm, stats) = audio::synthesize_scene_audio(&s, synth_gain);
+                let (target_wav, is_temp) = match sfx_out {
+                    Some(p) => (p, false),
+                    None => (
+                        out.with_extension("autosfx_tmp.wav"),
+                        true,
+                    ),
+                };
+                audio::write_wav_stereo_16(&target_wav, &pcm, stats.sample_rate)?;
+                println!(
+                    "Auto-SFX: {} events synthesized in {:.1} ms (peak {:.2} dBFS, RMS {:.2} dBFS, gain {:.1} dB) -> '{}'",
+                    stats.event_count,
+                    tsfx.elapsed().as_secs_f32() * 1000.0,
+                    stats.peak_dbfs,
+                    stats.rms_dbfs,
+                    effective_gain_db,
+                    target_wav.display()
+                );
+                let clean = if is_temp {
+                    Some(target_wav.clone())
+                } else {
+                    None
+                };
+                (Some(target_wav), clean)
+            } else {
+                (None, None)
+            };
+
+            let codec_label = match (audio.is_some(), auto_sfx) {
+                (true, true) => "h264_qsv + aac (vo + auto-sfx)",
+                (true, false) | (false, true) => "h264_qsv + aac",
+                (false, false) => "h264_qsv",
+            };
+            println!(
+                "Rendering {} frames ({:.2}s..{:.2}s, {} thread{}) -> '{}'...",
+                end_f - start_f,
+                start_s,
+                end_s,
+                num_threads,
+                if num_threads == 1 { "" } else { "s" },
+                out.display()
+            );
+
+            let res = pipe_to_ffmpeg_qsv(
+                &s,
+                start_f,
+                end_f,
+                theme_ovr,
+                &out,
+                audio.as_deref(),
+                sfx_path_buf.as_deref(),
+                effective_gain_db,
+                start_s,
+                subs.as_ref(),
+                num_threads,
+                progress_json.as_deref(),
+            );
+            if let Some(tmp_p) = temp_sfx_to_clean {
+                let _ = fs::remove_file(&tmp_p);
+            }
+            res?;
+            println!(
+                "Done ({}) in {:.2}s -> '{}'",
+                codec_label,
+                t0.elapsed().as_secs_f32(),
+                out.display()
+            );
+            Ok(())
+        }),
+        Cmd::ThemeSheet {
+            scene,
+            time,
+            out,
+            srt,
+            font_bn,
+        } => load_and_validate(&scene).and_then(|s| {
+            let subs = load_optional_subtitles(srt.as_ref(), font_bn.as_ref())?;
+            let t0 = Instant::now();
+            ensure_parent_dir(&out);
+            let sheet = render_theme_sheet_with_subtitles(&s, time, subs.as_ref());
+            sheet
+                .save_png(&out)
+                .map_err(|e| format!("Failed saving '{}': {}", out.display(), e))?;
+            println!(
+                "Saved 4-theme contact sheet '{}' in {:.2}s",
+                out.display(),
+                t0.elapsed().as_secs_f32()
+            );
+            Ok(())
+        }),
+        Cmd::Frame {
+            scene,
+            time,
+            out,
+            theme,
+            srt,
+            font_bn,
+        } => load_and_validate(&scene).and_then(|s| {
+            let subs = load_optional_subtitles(srt.as_ref(), font_bn.as_ref())?;
+            let t0 = Instant::now();
+            ensure_parent_dir(&out);
+            let frame =
+                render_single_frame_with_subtitles(&s, time, theme.map(Into::into), subs.as_ref());
+            frame
+                .save_png(&out)
+                .map_err(|e| format!("Failed saving '{}': {}", out.display(), e))?;
+            println!(
+                "Saved single frame '{}' (t={:.2}s) in {:.2}s",
+                out.display(),
+                time,
+                t0.elapsed().as_secs_f32()
+            );
+            Ok(())
+        }),
+        Cmd::Demo { out_dir } => (|| {
+            fs::create_dir_all(&out_dir)
+                .map_err(|e| format!("Failed creating '{}': {}", out_dir.display(), e))?;
+            let path = out_dir.join("demo_anime.json");
+            let demo = Scene::demo_anime();
+            let json = serde_json::to_string_pretty(&demo)
+                .map_err(|e| format!("JSON serialize error: {}", e))?;
+            fs::write(&path, json)
+                .map_err(|e| format!("Failed writing '{}': {}", path.display(), e))?;
+            println!("Wrote demo scene to '{}'", path.display());
+            Ok(())
+        })(),
+        #[cfg(feature = "preview")]
+        Cmd::Preview {
+            scene,
+            theme,
+            srt,
+            font_bn,
+            scale,
+            start,
+            auto_close_ms,
+        } => {
+            if let Some(bn) = font_bn {
+                text::set_bangla_font_override(bn);
+            }
+            preview::run_preview(preview::PreviewOptions {
+                scene_path: scene,
+                srt_path: srt,
+                theme_override: theme.map(Into::into),
+                scale,
+                start_time: start,
+                auto_close_ms,
+            })
+        }
+    };
+
+    if let Err(err) = res {
+        eprintln!("Error: {}", err);
+        std::process::exit(1);
+    }
+}

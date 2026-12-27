@@ -1,0 +1,10 @@
+/target/
+/renders/
+*.autosfx_tmp.wav
+*.tmp.wav
+showcase/**/*.mp4
+showcase/**/*.png
+showcase/**/*.wav
+benchmarks/**/*.mp4
+benchmarks/**/*.png
+benchmarks/**/*.wav

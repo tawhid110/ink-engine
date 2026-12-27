@@ -1,0 +1,26 @@
+[package]
+name = "ink_engine"
+version = "1.1.0"
+edition = "2021"
+
+[features]
+default = []
+preview = []
+
+[dependencies]
+tiny-skia = "0.12"
+fontdue = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+serde_yaml = "0.9"
+rayon = "1"
+rustybuzz = "0.20"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"

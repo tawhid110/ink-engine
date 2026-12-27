@@ -1,0 +1,201 @@
+{
+  "title": "Part 5 Fracture QA - Glass Bottle Shatter & Organic Membrane Rupture",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 4.5,
+  "theme": "kurzgesagt_vector",
+  "ground_y": 840.0,
+  "camera": [
+    {
+      "t_start": 0.0,
+      "t_end": 1.0,
+      "target": [960.0, 540.0],
+      "zoom": 1.0,
+      "shake": 0.0,
+      "easing": "ease_in_out"
+    },
+    {
+      "t_start": 1.0,
+      "t_end": 1.48,
+      "target": [935.0, 545.0],
+      "zoom": 1.02,
+      "shake": 3.0,
+      "easing": "ease_out"
+    },
+    {
+      "t_start": 1.48,
+      "t_end": 1.95,
+      "target": [945.0, 540.0],
+      "zoom": 1.03,
+      "shake": 14.0,
+      "easing": "overshoot"
+    },
+    {
+      "t_start": 1.95,
+      "t_end": 2.55,
+      "target": [975.0, 542.0],
+      "zoom": 1.02,
+      "shake": 4.0,
+      "easing": "ease_in_out"
+    },
+    {
+      "t_start": 2.55,
+      "t_end": 3.25,
+      "target": [985.0, 540.0],
+      "zoom": 1.03,
+      "shake": 12.0,
+      "easing": "ease_out"
+    },
+    {
+      "t_start": 3.25,
+      "t_end": 4.5,
+      "target": [960.0, 540.0],
+      "zoom": 1.0,
+      "shake": 0.0,
+      "easing": "ease_in_out"
+    }
+  ],
+  "schematics": [
+    {
+      "kind": "pipe",
+      "id": "upper_feed",
+      "points": [
+        [100.0, 235.0],
+        [680.0, 235.0],
+        [820.0, 325.0],
+        [1820.0, 325.0]
+      ],
+      "radius": 22.0,
+      "flow_speed": 220.0,
+      "active_color": "cyan",
+      "hatch": true
+    },
+    {
+      "kind": "glass_bottle",
+      "id": "specimen_vial",
+      "center": [790.0, 745.0],
+      "width": 118.0,
+      "height": 190.0,
+      "active_color": "cyan",
+      "fill_level": 0.68,
+      "break_event": {
+        "mode": "shatter",
+        "crack_at": 1.05,
+        "break_at": 1.47,
+        "impact_point": [-0.35, -0.08],
+        "shard_count": 14,
+        "force": 1.15,
+        "seed": 42
+      }
+    },
+    {
+      "kind": "membrane_orb",
+      "id": "vesicle_alpha",
+      "center": [1285.0, 595.0],
+      "radius": 108.0,
+      "active_color": "amber",
+      "wobble_hz": 1.5,
+      "break_event": {
+        "mode": "rupture",
+        "crack_at": 1.95,
+        "break_at": 2.55,
+        "impact_point": [-0.72, -0.25],
+        "shard_count": 22,
+        "force": 1.1,
+        "seed": 77
+      }
+    },
+    {
+      "kind": "callout_box",
+      "id": "shatter_label",
+      "rect": [140.0, 345.0, 305.0, 128.0],
+      "title": "BRITTLE SHATTER",
+      "lines": [
+        "MODE: GLASS VIAL",
+        "BOUNCE: GROUND_Y"
+      ],
+      "leader_to": [735.0, 700.0],
+      "active_color": "cyan"
+    },
+    {
+      "kind": "callout_box",
+      "id": "rupture_label",
+      "rect": [1425.0, 120.0, 340.0, 128.0],
+      "title": "ORGANIC RUPTURE",
+      "lines": [
+        "MODE: MEMBRANE ORB",
+        "SPRAY: 22 DROPLETS"
+      ],
+      "leader_to": [1388.0, 520.0],
+      "active_color": "amber"
+    },
+    {
+      "kind": "waveform",
+      "id": "pressure_scope",
+      "rect": [1425.0, 625.0, 340.0, 165.0],
+      "freq_hz": 3.4,
+      "label": "PRESSURE // RUPTURE",
+      "active_color": "crimson",
+      "spike_at": 2.55
+    },
+    {
+      "kind": "bracket",
+      "id": "vesicle_span",
+      "from": [1177.0, 442.0],
+      "to": [1393.0, 442.0],
+      "offset": -26.0,
+      "label": "VESICLE // 216 px",
+      "active_color": "amber"
+    }
+  ],
+  "actors": [
+    {
+      "id": "hero_ronin",
+      "base_pos": [380.0, 840.0],
+      "height": 265.0,
+      "facing": 1.0,
+      "scarf_len": 190.0,
+      "has_blade": true,
+      "accent": "crimson",
+      "style": "kurzgesagt",
+      "headgear": "visor",
+      "actions": [
+        { "t_start": 0.0, "t_end": 0.25, "action": "idle" },
+        { "t_start": 0.25, "t_end": 0.55, "action": "crouch", "depth": 0.42 },
+        {
+          "t_start": 0.55,
+          "t_end": 1.25,
+          "action": "jump_arc",
+          "to": [635.0, 775.0],
+          "apex_height": 145.0,
+          "squash": 0.32
+        },
+        {
+          "t_start": 1.25,
+          "t_end": 1.75,
+          "action": "slash",
+          "angle_deg": -22.0,
+          "radius": 225.0,
+          "hitstop_frames": 4,
+          "impact_flash_frames": 2
+        },
+        {
+          "t_start": 1.75,
+          "t_end": 2.2,
+          "action": "dash",
+          "to": [440.0, 840.0],
+          "lean": 0.52
+        },
+        {
+          "t_start": 2.2,
+          "t_end": 2.9,
+          "action": "land_slam",
+          "squash": 0.4,
+          "dust_count": 16
+        },
+        { "t_start": 2.9, "t_end": 4.5, "action": "idle" }
+      ]
+    }
+  ]
+}

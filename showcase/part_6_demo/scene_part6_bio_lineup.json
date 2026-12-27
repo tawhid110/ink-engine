@@ -1,0 +1,125 @@
+{
+  "title": "Part 6 Bio-Cast Lineup - Scientific vs Expressive (All 8 BioKinds)",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 1.0,
+  "theme": "kurzgesagt_vector",
+  "ground_y": 1300.0,
+  "camera": [
+    {
+      "t_start": 0.0,
+      "t_end": 1.0,
+      "target": [960.0, 540.0],
+      "zoom": 1.0,
+      "shake": 0.0,
+      "easing": "linear"
+    }
+  ],
+  "schematics": [
+    {
+      "kind": "callout_box",
+      "id": "lineup_header",
+      "rect": [100.0, 68.0, 620.0, 108.0],
+      "title": "CANONICAL BIO-CAST // 8 KINDS",
+      "lines": [
+        "TOP ROW: SCIENTIFIC  (expressive: false)",
+        "BOT ROW: KURZGESAGT  (expressive: true)"
+      ],
+      "active_color": "cyan"
+    },
+    {
+      "kind": "bracket",
+      "id": "lbl_neutrophil",
+      "from": [110.0, 815.0],
+      "to": [270.0, 815.0],
+      "offset": 24.0,
+      "label": "NEUTROPHIL",
+      "active_color": "cyan"
+    },
+    {
+      "kind": "bracket",
+      "id": "lbl_macrophage",
+      "from": [325.0, 815.0],
+      "to": [495.0, 815.0],
+      "offset": 24.0,
+      "label": "MACROPHAGE",
+      "active_color": "cyan"
+    },
+    {
+      "kind": "bracket",
+      "id": "lbl_rbc",
+      "from": [565.0, 815.0],
+      "to": [695.0, 815.0],
+      "offset": 24.0,
+      "label": "RBC",
+      "active_color": "crimson"
+    },
+    {
+      "kind": "bracket",
+      "id": "lbl_platelet",
+      "from": [775.0, 815.0],
+      "to": [925.0, 815.0],
+      "offset": 24.0,
+      "label": "PLATELET",
+      "active_color": "amber"
+    },
+    {
+      "kind": "bracket",
+      "id": "lbl_lymphocyte",
+      "from": [985.0, 815.0],
+      "to": [1155.0, 815.0],
+      "offset": 24.0,
+      "label": "LYMPHOCYTE",
+      "active_color": "cyan"
+    },
+    {
+      "kind": "bracket",
+      "id": "lbl_antibody",
+      "from": [1215.0, 815.0],
+      "to": [1365.0, 815.0],
+      "offset": 24.0,
+      "label": "ANTIBODY",
+      "active_color": "amber"
+    },
+    {
+      "kind": "bracket",
+      "id": "lbl_bacterium",
+      "from": [1430.0, 815.0],
+      "to": [1590.0, 815.0],
+      "offset": 24.0,
+      "label": "BACTERIUM",
+      "active_color": "cyan"
+    },
+    {
+      "kind": "bracket",
+      "id": "lbl_virus",
+      "from": [1665.0, 815.0],
+      "to": [1795.0, 815.0],
+      "offset": 24.0,
+      "label": "VIRUS",
+      "active_color": "crimson"
+    }
+  ],
+  "bio_agents": [
+    { "id": "sci_neut", "kind": "neutrophil", "pos": [190.0, 395.0], "radius": 58.0, "expressive": false, "seed": 1 },
+    { "id": "sci_mac", "kind": "macrophage", "pos": [410.0, 395.0], "radius": 64.0, "expressive": false, "seed": 2 },
+    { "id": "sci_rbc", "kind": "rbc", "pos": [630.0, 395.0], "radius": 54.0, "expressive": false, "seed": 3 },
+    { "id": "sci_plt", "kind": "platelet", "pos": [850.0, 395.0], "radius": 44.0, "expressive": false, "seed": 4,
+      "actions": [{ "action": "bind", "t_start": 0.0, "t_end": 1.0, "target": [850.0, 395.0] }] },
+    { "id": "sci_lym", "kind": "lymphocyte", "pos": [1070.0, 395.0], "radius": 56.0, "expressive": false, "seed": 5 },
+    { "id": "sci_ab", "kind": "antibody", "pos": [1290.0, 395.0], "radius": 50.0, "expressive": false, "seed": 6 },
+    { "id": "sci_bac", "kind": "bacterium", "pos": [1510.0, 395.0], "radius": 44.0, "expressive": false, "seed": 7 },
+    { "id": "sci_vir", "kind": "virus", "pos": [1730.0, 395.0], "radius": 50.0, "expressive": false, "seed": 8 },
+
+    { "id": "exp_neut", "kind": "neutrophil", "pos": [190.0, 685.0], "radius": 58.0, "expressive": true, "seed": 11 },
+    { "id": "exp_mac", "kind": "macrophage", "pos": [410.0, 685.0], "radius": 64.0, "expressive": true, "seed": 12 },
+    { "id": "exp_rbc", "kind": "rbc", "pos": [630.0, 685.0], "radius": 54.0, "expressive": true, "seed": 13 },
+    { "id": "exp_plt", "kind": "platelet", "pos": [850.0, 685.0], "radius": 44.0, "expressive": true, "seed": 14,
+      "actions": [{ "action": "bind", "t_start": 0.0, "t_end": 1.0, "target": [850.0, 685.0] }] },
+    { "id": "exp_lym", "kind": "lymphocyte", "pos": [1070.0, 685.0], "radius": 56.0, "expressive": true, "seed": 15 },
+    { "id": "exp_ab", "kind": "antibody", "pos": [1290.0, 685.0], "radius": 50.0, "expressive": true, "seed": 16 },
+    { "id": "exp_bac", "kind": "bacterium", "pos": [1510.0, 685.0], "radius": 44.0, "expressive": true, "seed": 17 },
+    { "id": "exp_vir", "kind": "virus", "pos": [1730.0, 685.0], "radius": 50.0, "expressive": true, "seed": 18 }
+  ]
+}

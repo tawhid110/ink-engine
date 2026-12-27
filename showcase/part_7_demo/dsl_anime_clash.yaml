@@ -1,0 +1,119 @@
+title: "Part 7 — Bilingual Anime Clash (DSL)"
+theme: tinted_engraving
+width: 1920
+height: 1080
+fps: 30
+environment:
+  - kind: pipe
+    id: left_pipe
+    points:
+      - [60, 340]
+      - [440, 340]
+      - [440, 840]
+    radius: 22
+    flow_speed: 140
+    active_color: amber
+  - kind: chamber
+    id: core_reactor
+    at: [1480, 480]
+    width: 240
+    height: 180
+    pulse_hz: 2.2
+    gears: 2
+    active_color: cyan
+  - kind: glass_bottle
+    id: energy_vial
+    at: ground_center + [0, -96]
+    width: 78
+    height: 140
+    active_color: cyan
+    fill_level: 0.72
+  - kind: waveform
+    id: shock_wave
+    at: hud_top_right
+    size: [370, 108]
+    freq_hz: 3.8
+    label: "IMPACT SENSOR"
+    active_color: crimson
+  - kind: bracket
+    id: span_measure
+    from: [660, 840]
+    to: [1260, 840]
+    offset: 48
+    label: "CLASH ZONE 6.0m"
+    active_color: amber
+beats:
+  - label: "APPROACH"
+    duration: 1.05
+    camera: wide
+    callout:
+      at: hud_top_left
+      title: "DUEL TELEMETRY"
+      lines:
+        - "Velocity: 42 m/s"
+        - "সংঘর্ষের মুহূর্ত"
+      leader_to: "@energy_vial"
+      size: [330, 124]
+      color: amber
+    verbs:
+      - verb: enter
+        actor: kaito
+        at: ground_left + [-120, 0]
+        to: ground_center + [-280, 0]
+        height: 255
+        facing: 1.0
+        scarf_len: 175
+        accent: crimson
+        style: stylized_ink
+        headgear: hood
+      - verb: enter
+        actor: ren
+        at: ground_right + [120, 0]
+        to: ground_center + [280, 0]
+        height: 255
+        facing: -1.0
+        scarf_len: 165
+        accent: cyan
+        style: stylized_ink
+        headgear: helm
+  - label: "CLASH"
+    duration: 1.35
+    camera: impact_shake
+    verbs:
+      - verb: clash
+        a: kaito
+        b: ren
+        at: ground_center
+        radius: 235
+        hitstop_frames: 4
+        impact_flash_frames: 2
+      - verb: shatter_prop
+        target: energy_vial
+        crack_lead: 0.35
+        force: 1.35
+        shard_count: 14
+        seed: 42
+  - label: "KNOCKBACK"
+    duration: 1.1
+    camera: "follow(@kaito)"
+    verbs:
+      - verb: block
+        actor: kaito
+        target: "@ren"
+        depth: 0.30
+      - verb: knockback
+        actor: ren
+        to: ground_right + [-40, 0]
+        apex_height: 120
+  - label: "FINISH"
+    duration: 1.0
+    camera: wide
+    verbs:
+      - verb: dash_to
+        actor: kaito
+        to: ground_center + [60, 0]
+        lean: 0.45
+      - verb: block
+        actor: ren
+        target: "@kaito"
+        depth: 0.26

@@ -1,0 +1,70 @@
+title: "v1.1 Part 3 — Square Pharmacology Blocker & DNA"
+theme: tinted_engraving
+aspect: square
+depth_preset: microscopic
+parallax: true
+fps: 30
+ground_y: 920
+environment:
+  - kind: waveform
+    id: rx_trace
+    at: hud_top_right
+    size: [360, 102]
+    freq_hz: 2.8
+    label: "CHANNEL CURRENT"
+    active_color: crimson
+  - kind: cutaway_lens
+    id: scope
+    at: [540, 540]
+    radius: 355
+    label: "PHARMA 600x"
+    active_color: amber
+  - kind: synapse_receptor
+    id: blocker_rx
+    at: [540, 445]
+    width: 280
+    active_color: teal
+    ligand_color: crimson
+    mode: antagonist
+  - kind: dna_helix
+    id: chromatin
+    from: [295, 665]
+    to: [785, 665]
+    width: 62
+    turns: 3.5
+    active_color: teal
+    spin_hz: 0.45
+beats:
+  - label: "ANTAGONIST BLOCK"
+    duration: 2.2
+    camera:
+      target: [540, 540]
+      zoom: 1.0
+    callout:
+      at: hud_top_left
+      size: [586, 114]
+      title: "ANTAGONIST BLOCKADE"
+      lines:
+        - "Drug wedge seals receptor; ions bounce back"
+      color: crimson
+    verbs:
+      - verb: dock_ligand
+        target: blocker_rx
+        mode: antagonist
+        open_duration: 1.8
+  - label: "HELIX UNZIP"
+    duration: 2.3
+    camera:
+      target: [540, 540]
+      zoom: 1.0
+    callout:
+      at: hud_top_left
+      size: [586, 114]
+      title: "DNA REPLICATION"
+      lines:
+        - "Double helix rotates & unzips smoothly"
+      color: amber
+    verbs:
+      - verb: unzip_dna
+        target: chromatin
+        duration: 1.9

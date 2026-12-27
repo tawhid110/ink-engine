@@ -1,0 +1,80 @@
+title: "v1.1 Part 3 — Neuro / Pharma / DNA 4-Theme Kit"
+theme: kurzgesagt_vector
+aspect: landscape
+depth_preset: microscopic
+parallax: true
+fps: 30
+ground_y: 1005
+environment:
+  - kind: neuron
+    id: kit_neuron
+    soma: [310, 275]
+    axon_end: [1610, 275]
+    radius: 48
+    myelin_segments: 6
+    active_color: cyan
+    impulse_times: [0.45]
+    impulse_duration: 1.1
+  - kind: synapse_receptor
+    id: kit_agonist
+    at: [520, 610]
+    width: 320
+    active_color: teal
+    ligand_color: gold
+    mode: agonist
+    dock_at: 0.35
+    open_duration: 1.6
+  - kind: synapse_receptor
+    id: kit_antagonist
+    at: [1400, 610]
+    width: 320
+    active_color: teal
+    ligand_color: crimson
+    mode: antagonist
+    dock_at: 0.35
+    open_duration: 1.6
+  - kind: dna_helix
+    id: kit_dna
+    from: [420, 868]
+    to: [1500, 868]
+    width: 78
+    turns: 4.5
+    active_color: cyan
+    spin_hz: 0.50
+    unzip_at: 0.25
+    unzip_duration: 1.4
+  - kind: bracket
+    id: tag_neuron
+    from: [220, 355]
+    to: [1700, 355]
+    offset: 22
+    label: "NEURON — SALTATORY IMPULSE"
+    active_color: cyan
+  - kind: bracket
+    id: tag_ago
+    from: [320, 700]
+    to: [720, 700]
+    offset: 20
+    label: "SYNAPSE RECEPTOR (AGONIST)"
+    active_color: amber
+  - kind: bracket
+    id: tag_ant
+    from: [1200, 700]
+    to: [1600, 700]
+    offset: 20
+    label: "SYNAPSE RECEPTOR (ANTAGONIST)"
+    active_color: crimson
+  - kind: bracket
+    id: tag_dna
+    from: [420, 952]
+    to: [1500, 952]
+    offset: 18
+    label: "DNA HELIX — Y-FORK UNZIP"
+    active_color: cyan
+beats:
+  - label: "KIT LINEUP"
+    duration: 2.0
+    camera:
+      target: [960, 540]
+      zoom: 1.0
+    verbs: []

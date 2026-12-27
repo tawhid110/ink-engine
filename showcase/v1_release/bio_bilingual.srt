@@ -1,0 +1,14 @@
+1
+00:00:00,100 --> 00:00:01,500
+রোগ প্রতিরোধ ব্যবস্থা — ইমিউন রেসপন্স
+Tissue Breach Detected · Innate Defense Engaged
+
+2
+00:00:01,500 --> 00:00:03,200
+নিউট্রোফিল ব্যাকটেরিয়া ধ্বংস করছে — Neutrophil Attack
+Antibody Binding & Antimicrobial Degranulation
+
+3
+00:00:03,200 --> 00:00:04,950
+ম্যাক্রোফেজ কোষ পরিষ্কার করছে — Macrophage Clearance
+Pathogen Lysis & Phagocytosis Complete

@@ -1,0 +1,107 @@
+title: "v1.1 Part 3 — Shorts Neuro / Receptor / DNA Explainer"
+theme: kurzgesagt_vector
+aspect: shorts
+depth_preset: microscopic
+parallax: true
+fps: 30
+environment:
+  - kind: waveform
+    id: neural_trace
+    at: hud_top_right
+    size: [360, 108]
+    freq_hz: 3.4
+    label: "NEURAL / ION TRACE"
+    active_color: cyan
+  - kind: neuron
+    id: motor_neuron
+    soma: [215, 495]
+    axon_end: [865, 495]
+    radius: 44
+    myelin_segments: 5
+    active_color: cyan
+  - kind: synapse_receptor
+    id: ach_receptor
+    at: [540, 865]
+    width: 300
+    active_color: teal
+    ligand_color: gold
+    mode: agonist
+  - kind: dna_helix
+    id: target_gene
+    from: [175, 1185]
+    to: [905, 1185]
+    width: 76
+    turns: 4.0
+    active_color: cyan
+    spin_hz: 0.55
+  - kind: bracket
+    id: lbl_neuron
+    from: [175, 575]
+    to: [905, 575]
+    offset: 18
+    label: "MYELINATED NEURON — SALTATORY CONDUCTION"
+    active_color: cyan
+  - kind: bracket
+    id: lbl_receptor
+    from: [350, 960]
+    to: [730, 960]
+    offset: 18
+    label: "AGONIST ION CHANNEL"
+    active_color: amber
+  - kind: bracket
+    id: lbl_dna
+    from: [175, 1300]
+    to: [905, 1300]
+    offset: 18
+    label: "DNA REPLICATION FORK"
+    active_color: cyan
+beats:
+  - label: "STEP 1: IMPULSE"
+    duration: 1.8
+    camera:
+      target: [540, 960]
+      zoom: 1.0
+    callout:
+      at: hud_top_left
+      size: [586, 118]
+      title: "1. ACTION POTENTIAL"
+      lines:
+        - "Saltatory spark leaps across Nodes of Ranvier"
+      color: cyan
+    verbs:
+      - verb: fire_impulse
+        target: motor_neuron
+        duration: 1.15
+  - label: "STEP 2: SYNAPSE"
+    duration: 2.0
+    camera:
+      target: [540, 960]
+      zoom: 1.0
+    callout:
+      at: hud_top_left
+      size: [586, 118]
+      title: "2. AGONIST DOCKING"
+      lines:
+        - "Ligand unlocks pore; glowing ions stream in"
+      color: amber
+    verbs:
+      - verb: dock_ligand
+        target: ach_receptor
+        mode: agonist
+        open_duration: 1.65
+  - label: "STEP 3: GENETICS"
+    duration: 2.2
+    camera:
+      target: [540, 960]
+      zoom: 1.0
+    callout:
+      at: hud_top_left
+      size: [586, 118]
+      title: "3. DNA HELIX UNZIPS"
+      lines:
+        - "Helicase separates strands into Y-fork"
+      color: cyan
+    verbs:
+      - verb: unzip_dna
+        target: target_gene
+        duration: 1.85

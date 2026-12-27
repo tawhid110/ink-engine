@@ -1,0 +1,7 @@
+[build]
+# Keep parallel rustc jobs capped so 16 GB RAM stays responsive alongside Antigravity
+jobs = 4
+
+[target.x86_64-pc-windows-msvc]
+# Enable AVX/AVX2 on 10th Gen Intel Core i5 for significantly faster tiny-skia CPU rasterization
+rustflags = ["-C", "target-cpu=haswell"]

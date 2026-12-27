@@ -1,0 +1,21 @@
+{
+  "title": "Tier 1 - Minimal Engraving Baseline",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 10.0,
+  "theme": "engraving",
+  "ground_y": 840.0,
+  "camera": [
+    {
+      "t_start": 0.0,
+      "t_end": 10.0,
+      "target": [960.0, 540.0],
+      "zoom": 1.0,
+      "shake": 0.0,
+      "easing": "linear"
+    }
+  ],
+  "schematics": [],
+  "actors": []
+}

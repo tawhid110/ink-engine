@@ -1,0 +1,205 @@
+{
+  "title": "Part 2 QA - Flanged Pipes, Geared Chamber, Typography & Live Widgets",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 4.0,
+  "theme": "tinted_engraving",
+  "ground_y": 840.0,
+  "camera": [
+    {
+      "t_start": 0.0,
+      "t_end": 1.0,
+      "target": [960.0, 520.0],
+      "zoom": 1.0,
+      "shake": 0.0,
+      "easing": "ease_in_out"
+    },
+    {
+      "t_start": 1.0,
+      "t_end": 1.8,
+      "target": [960.0, 505.0],
+      "zoom": 1.03,
+      "shake": 2.0,
+      "easing": "ease_out"
+    },
+    {
+      "t_start": 1.8,
+      "t_end": 2.35,
+      "target": [965.0, 500.0],
+      "zoom": 1.05,
+      "shake": 12.0,
+      "easing": "overshoot"
+    },
+    {
+      "t_start": 2.35,
+      "t_end": 4.0,
+      "target": [960.0, 520.0],
+      "zoom": 1.0,
+      "shake": 6.0,
+      "easing": "ease_out"
+    }
+  ],
+  "schematics": [
+    {
+      "kind": "pipe",
+      "id": "main_conduit",
+      "points": [
+        [110.0, 260.0],
+        [520.0, 260.0],
+        [520.0, 440.0],
+        [820.0, 440.0],
+        [1100.0, 440.0],
+        [1330.0, 315.0],
+        [1810.0, 315.0]
+      ],
+      "radius": 26.0,
+      "flow_speed": 240.0,
+      "active_color": "cyan",
+      "hatch": true
+    },
+    {
+      "kind": "pipe",
+      "id": "riser_pipe",
+      "points": [
+        [255.0, 840.0],
+        [255.0, 620.0],
+        [545.0, 620.0],
+        [545.0, 840.0]
+      ],
+      "radius": 20.0,
+      "flow_speed": 185.0,
+      "active_color": "amber",
+      "hatch": true
+    },
+    {
+      "kind": "chamber",
+      "id": "pressure_core",
+      "center": [960.0, 440.0],
+      "width": 310.0,
+      "height": 185.0,
+      "pulse_hz": 1.5,
+      "gears": 2,
+      "active_color": "amber"
+    },
+    {
+      "kind": "arrow",
+      "id": "surge_dir",
+      "from": [205.0, 198.0],
+      "to": [410.0, 198.0],
+      "pulse": true,
+      "active_color": "amber"
+    },
+    {
+      "kind": "callout_box",
+      "id": "core_pressure_panel",
+      "rect": [1370.0, 112.0, 390.0, 146.0],
+      "title": "CORE PRESSURE",
+      "lines": [
+        "CHAMBER: 120.4 kPa",
+        "GEAR SYNC: 2-STAGE"
+      ],
+      "leader_to": [1085.0, 392.0],
+      "active_color": "cyan"
+    },
+    {
+      "kind": "callout_box",
+      "id": "manifold_panel",
+      "rect": [132.0, 360.0, 304.0, 138.0],
+      "title": "CONDUIT MANIFOLD",
+      "lines": [
+        "FLOW: 2.4 m/s CW",
+        "JOINTS: FLANGED"
+      ],
+      "leader_to": [498.0, 378.0],
+      "active_color": "amber"
+    },
+    {
+      "kind": "waveform",
+      "id": "flux_scope",
+      "rect": [1370.0, 560.0, 390.0, 178.0],
+      "freq_hz": 3.5,
+      "label": "FLUX SIGNAL // IMPACT",
+      "active_color": "crimson",
+      "spike_at": 1.86
+    },
+    {
+      "kind": "bracket",
+      "id": "chamber_span",
+      "from": [805.0, 347.5],
+      "to": [1115.0, 347.5],
+      "offset": -58.0,
+      "label": "CORE CHAMBER // 120 kPa",
+      "active_color": "cyan"
+    },
+    {
+      "kind": "bracket",
+      "id": "manifold_span",
+      "from": [255.0, 742.0],
+      "to": [545.0, 742.0],
+      "offset": 38.0,
+      "label": "MANIFOLD // 300 mm",
+      "active_color": "amber"
+    }
+  ],
+  "actors": [
+    {
+      "id": "ronin_ink",
+      "base_pos": [700.0, 840.0],
+      "height": 265.0,
+      "facing": 1.0,
+      "scarf_len": 185.0,
+      "has_blade": true,
+      "accent": "crimson",
+      "actions": [
+        {
+          "t_start": 0.0,
+          "t_end": 0.25,
+          "action": "idle"
+        },
+        {
+          "t_start": 0.25,
+          "t_end": 0.85,
+          "action": "crouch",
+          "depth": 0.42
+        },
+        {
+          "t_start": 0.85,
+          "t_end": 1.65,
+          "action": "jump_arc",
+          "to": [975.0, 808.0],
+          "apex_height": 145.0,
+          "squash": 0.34
+        },
+        {
+          "t_start": 1.65,
+          "t_end": 2.15,
+          "action": "slash",
+          "angle_deg": -28.0,
+          "radius": 225.0,
+          "hitstop_frames": 4,
+          "impact_flash_frames": 2
+        },
+        {
+          "t_start": 2.15,
+          "t_end": 2.6,
+          "action": "dash",
+          "to": [1210.0, 840.0],
+          "lean": 0.5
+        },
+        {
+          "t_start": 2.6,
+          "t_end": 3.35,
+          "action": "land_slam",
+          "squash": 0.4,
+          "dust_count": 20
+        },
+        {
+          "t_start": 3.35,
+          "t_end": 4.0,
+          "action": "idle"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+1
+00:00:00,050 --> 00:00:01,800
+Action potential leaps along the myelinated axon
+নিউরনের অ্যাক্সন জুড়ে বৈদ্যুতিক সিগন্যাল লাফিয়ে চলে
+
+2
+00:00:01,800 --> 00:00:03,800
+Agonist ligand binds and opens the ion channel pore
+অ্যাগোনিস্ট লিগ্যান্ড রিসেপ্টর খুলে আয়ন প্রবাহ ঘটায়
+
+3
+00:00:03,800 --> 00:00:05,950
+Helicase unzips the double helix for transcription
+হেলিকেজ ডিএনএ ডাবল হেলিক্স খুলে কপি শুরু করে

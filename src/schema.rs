@@ -1,0 +1,1776 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AspectPreset {
+    #[default]
+    #[serde(alias = "16:9", alias = "16x9", alias = "widescreen")]
+    Landscape,
+    #[serde(alias = "9:16", alias = "9x16", alias = "portrait", alias = "reels")]
+    Shorts,
+    #[serde(alias = "1:1", alias = "1x1")]
+    Square,
+}
+
+impl AspectPreset {
+    /// Returns `(width, height, default_ground_y)`.
+    pub fn dimensions(self) -> (u32, u32, f32) {
+        match self {
+            AspectPreset::Landscape => (1920, 1080, 840.0),
+            AspectPreset::Shorts => (1080, 1920, 1380.0),
+            AspectPreset::Square => (1080, 1080, 840.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceptorMode {
+    #[default]
+    Agonist,
+    Antagonist,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    Engraving,
+    Blueprint,
+    TintedEngraving,
+    KurzgesagtVector,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Easing {
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    Overshoot,
+}
+
+impl Default for Easing {
+    fn default() -> Self {
+        Easing::EaseInOut
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentColor {
+    Primary,
+    Cyan,
+    Amber,
+    Crimson,
+}
+
+impl Default for AccentColor {
+    fn default() -> Self {
+        AccentColor::Primary
+    }
+}
+
+fn default_width() -> u32 {
+    1920
+}
+fn default_height() -> u32 {
+    1080
+}
+fn default_fps() -> u32 {
+    30
+}
+fn default_ground_y() -> f32 {
+    840.0
+}
+fn default_facing() -> f32 {
+    1.0
+}
+fn default_zoom() -> f32 {
+    1.0
+}
+fn default_true() -> bool {
+    true
+}
+fn default_waveform_freq() -> f32 {
+    3.0
+}
+fn default_bracket_offset() -> f32 {
+    28.0
+}
+fn default_fill_level() -> f32 {
+    0.62
+}
+fn default_wobble_hz() -> f32 {
+    1.4
+}
+fn default_vessel_color() -> String {
+    "crimson".to_string()
+}
+fn default_tissue_rows() -> u32 {
+    3
+}
+fn default_tissue_color() -> String {
+    "coral".to_string()
+}
+fn default_lens_color() -> String {
+    "cyan".to_string()
+}
+fn default_42() -> f32 {
+    42.0
+}
+fn default_5_u32() -> u32 {
+    5
+}
+fn default_0_65() -> f32 {
+    0.65
+}
+fn default_220() -> f32 {
+    220.0
+}
+fn default_1_2() -> f32 {
+    1.2
+}
+fn default_68() -> f32 {
+    68.0
+}
+fn default_3_5() -> f32 {
+    3.5
+}
+fn default_0_6() -> f32 {
+    0.6
+}
+fn default_1_4() -> f32 {
+    1.4
+}
+fn default_cyan_str() -> String {
+    "cyan".to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BioKind {
+    Neutrophil,
+    Macrophage,
+    Rbc,
+    Platelet,
+    Lymphocyte,
+    Antibody,
+    Bacterium,
+    Virus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum BioAction {
+    Idle {
+        t_start: f32,
+        t_end: f32,
+    },
+    CrawlTo {
+        t_start: f32,
+        t_end: f32,
+        to: [f32; 2],
+        #[serde(default)]
+        wobble: f32,
+    },
+    FlowAlong {
+        t_start: f32,
+        t_end: f32,
+        points: Vec<[f32; 2]>,
+        #[serde(default)]
+        spin_deg_s: f32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wrap: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_s: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed: Option<f32>,
+    },
+    Engulf {
+        t_start: f32,
+        t_end: f32,
+        target: [f32; 2],
+        #[serde(default)]
+        reach: f32,
+    },
+    Bind {
+        t_start: f32,
+        t_end: f32,
+        target: [f32; 2],
+    },
+    Degranulate {
+        t_start: f32,
+        t_end: f32,
+        target: [f32; 2],
+        #[serde(default)]
+        count: u32,
+    },
+    Divide {
+        t_start: f32,
+        t_end: f32,
+        split_offset: [f32; 2],
+    },
+}
+
+impl BioAction {
+    pub fn time_window(&self) -> (f32, f32) {
+        match self {
+            BioAction::Idle { t_start, t_end }
+            | BioAction::CrawlTo { t_start, t_end, .. }
+            | BioAction::FlowAlong { t_start, t_end, .. }
+            | BioAction::Engulf { t_start, t_end, .. }
+            | BioAction::Bind { t_start, t_end, .. }
+            | BioAction::Degranulate { t_start, t_end, .. }
+            | BioAction::Divide { t_start, t_end, .. } => (*t_start, *t_end),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BioAgent {
+    pub id: String,
+    pub kind: BioKind,
+    pub pos: [f32; 2],
+    pub radius: f32,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub expressive: bool,
+    #[serde(default)]
+    pub seed: u64,
+    #[serde(default)]
+    pub break_event: Option<BreakEvent>,
+    #[serde(default)]
+    pub actions: Vec<BioAction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakMode {
+    Shatter,
+    Rupture,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BreakEvent {
+    pub mode: BreakMode,
+    pub crack_at: f32,
+    pub break_at: f32,
+    #[serde(default)]
+    pub impact_point: Option<[f32; 2]>,
+    #[serde(default)]
+    pub shard_count: Option<u8>,
+    #[serde(default)]
+    pub force: Option<f32>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DepthPreset {
+    #[default]
+    Auto,
+    Industrial,
+    Microscopic,
+    BlueprintCad,
+    None,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Scene {
+    pub title: String,
+    #[serde(default = "default_width")]
+    pub width: u32,
+    #[serde(default = "default_height")]
+    pub height: u32,
+    #[serde(default = "default_fps")]
+    pub fps: u32,
+    pub duration: f32,
+    pub theme: Theme,
+    #[serde(default = "default_ground_y")]
+    pub ground_y: f32,
+    #[serde(default = "default_true")]
+    pub parallax: bool,
+    #[serde(default)]
+    pub depth_preset: DepthPreset,
+    #[serde(default)]
+    pub camera: Vec<CameraBeat>,
+    #[serde(default)]
+    pub schematics: Vec<SchematicNode>,
+    #[serde(default)]
+    pub actors: Vec<ActorSpec>,
+    #[serde(default)]
+    pub bio_agents: Vec<BioAgent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraBeat {
+    pub t_start: f32,
+    pub t_end: f32,
+    pub target: [f32; 2],
+    #[serde(default = "default_zoom")]
+    pub zoom: f32,
+    #[serde(default)]
+    pub shake: f32,
+    #[serde(default)]
+    pub easing: Easing,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_actor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SchematicNode {
+    Pipe {
+        id: String,
+        points: Vec<[f32; 2]>,
+        radius: f32,
+        #[serde(default)]
+        flow_speed: f32,
+        #[serde(default)]
+        active_color: AccentColor,
+        #[serde(default = "default_true")]
+        hatch: bool,
+    },
+    Chamber {
+        id: String,
+        center: [f32; 2],
+        width: f32,
+        height: f32,
+        #[serde(default)]
+        pulse_hz: f32,
+        #[serde(default)]
+        gears: u8,
+        #[serde(default)]
+        active_color: AccentColor,
+        #[serde(default)]
+        break_event: Option<BreakEvent>,
+    },
+    GlassBottle {
+        id: String,
+        center: [f32; 2],
+        width: f32,
+        height: f32,
+        #[serde(default)]
+        active_color: AccentColor,
+        #[serde(default = "default_fill_level")]
+        fill_level: f32,
+        #[serde(default)]
+        break_event: Option<BreakEvent>,
+    },
+    MembraneOrb {
+        id: String,
+        center: [f32; 2],
+        radius: f32,
+        #[serde(default)]
+        active_color: AccentColor,
+        #[serde(default = "default_wobble_hz")]
+        wobble_hz: f32,
+        #[serde(default)]
+        break_event: Option<BreakEvent>,
+    },
+    Vessel {
+        id: String,
+        points: Vec<[f32; 2]>,
+        radius: f32,
+        #[serde(default = "default_vessel_color")]
+        active_color: String,
+        #[serde(default)]
+        flow_speed: f32,
+    },
+    TissueLayer {
+        id: String,
+        rect: [f32; 4],
+        #[serde(default = "default_tissue_rows")]
+        rows: u32,
+        #[serde(default = "default_tissue_color")]
+        active_color: String,
+        #[serde(default)]
+        breach_x: Option<f32>,
+        #[serde(default)]
+        breach_width: f32,
+    },
+    CutawayLens {
+        id: String,
+        center: [f32; 2],
+        radius: f32,
+        #[serde(default)]
+        label: String,
+        #[serde(default = "default_lens_color")]
+        active_color: String,
+    },
+    Neuron {
+        id: String,
+        soma: [f32; 2],
+        axon_end: [f32; 2],
+        #[serde(default = "default_42")]
+        radius: f32,
+        #[serde(default = "default_5_u32")]
+        myelin_segments: u32,
+        #[serde(default = "default_cyan_str")]
+        active_color: String,
+        #[serde(default)]
+        impulse_times: Vec<f32>,
+        #[serde(default = "default_0_65")]
+        impulse_duration: f32,
+    },
+    SynapseReceptor {
+        id: String,
+        center: [f32; 2],
+        #[serde(default = "default_220")]
+        width: f32,
+        #[serde(default = "default_cyan_str")]
+        active_color: String,
+        #[serde(default)]
+        ligand_color: Option<String>,
+        #[serde(default)]
+        mode: ReceptorMode,
+        #[serde(default)]
+        dock_at: Option<f32>,
+        #[serde(default = "default_1_2")]
+        open_duration: f32,
+    },
+    DnaHelix {
+        id: String,
+        from: [f32; 2],
+        to: [f32; 2],
+        #[serde(default = "default_68")]
+        width: f32,
+        #[serde(default = "default_3_5")]
+        turns: f32,
+        #[serde(default = "default_cyan_str")]
+        active_color: String,
+        #[serde(default = "default_0_6")]
+        spin_hz: f32,
+        #[serde(default)]
+        unzip_at: Option<f32>,
+        #[serde(default = "default_1_4")]
+        unzip_duration: f32,
+    },
+    Arrow {
+        id: String,
+        from: [f32; 2],
+        to: [f32; 2],
+        #[serde(default)]
+        pulse: bool,
+        #[serde(default)]
+        active_color: AccentColor,
+    },
+    CalloutBox {
+        id: String,
+        rect: [f32; 4], // x, y, w, h
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        lines: Vec<String>,
+        #[serde(default)]
+        leader_to: Option<[f32; 2]>,
+        #[serde(default)]
+        active_color: AccentColor,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        t_start: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        t_end: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_id: Option<String>,
+    },
+    Waveform {
+        id: String,
+        rect: [f32; 4], // x, y, w, h
+        #[serde(default = "default_waveform_freq")]
+        freq_hz: f32,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        active_color: AccentColor,
+        #[serde(default)]
+        spike_at: Option<f32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        spikes: Vec<f32>,
+    },
+    Bracket {
+        id: String,
+        from: [f32; 2],
+        to: [f32; 2],
+        #[serde(default = "default_bracket_offset")]
+        offset: f32,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        active_color: AccentColor,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActorStyle {
+    MinimalInk,
+    Kurzgesagt,
+    StylizedInk,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Headgear {
+    None,
+    Visor,
+    Hood,
+    Helm,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActorSpec {
+    pub id: String,
+    pub base_pos: [f32; 2], // foot center on floor
+    pub height: f32,        // e.g. 260.0 px
+    #[serde(default = "default_facing")]
+    pub facing: f32, // 1.0 = right, -1.0 = left
+    #[serde(default)]
+    pub scarf_len: f32, // e.g. 170.0 px
+    #[serde(default)]
+    pub has_blade: bool,
+    #[serde(default)]
+    pub accent: AccentColor,
+    #[serde(default)]
+    pub style: Option<ActorStyle>,
+    #[serde(default)]
+    pub headgear: Option<Headgear>,
+    #[serde(default)]
+    pub actions: Vec<ActionEvent>,
+}
+
+impl ActorSpec {
+    pub fn resolved_style(&self) -> ActorStyle {
+        self.style.unwrap_or(ActorStyle::MinimalInk)
+    }
+
+    pub fn resolved_headgear(&self) -> Headgear {
+        match self.headgear {
+            Some(hg) => hg,
+            None => match self.resolved_style() {
+                ActorStyle::MinimalInk => Headgear::None,
+                ActorStyle::Kurzgesagt | ActorStyle::StylizedInk => Headgear::Visor,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionEvent {
+    pub t_start: f32,
+    pub t_end: f32,
+    #[serde(default)]
+    pub facing: Option<f32>,
+    #[serde(flatten)]
+    pub kind: ActionKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GaitMode {
+    #[default]
+    Auto,
+    Walk,
+    Run,
+    FlashStep,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ActionKind {
+    Idle,
+    Crouch {
+        #[serde(default = "default_crouch_depth")]
+        depth: f32,
+    },
+    JumpArc {
+        to: [f32; 2],
+        apex_height: f32,
+        #[serde(default = "default_squash")]
+        squash: f32,
+    },
+    Dash {
+        to: [f32; 2],
+        #[serde(default = "default_lean")]
+        lean: f32,
+        #[serde(default)]
+        gait: GaitMode,
+    },
+    Slash {
+        angle_deg: f32,
+        #[serde(default = "default_slash_radius")]
+        radius: f32,
+        #[serde(default)]
+        hitstop_frames: u32,
+        #[serde(default)]
+        impact_flash_frames: u32,
+    },
+    LandSlam {
+        #[serde(default = "default_squash")]
+        squash: f32,
+        #[serde(default = "default_dust")]
+        dust_count: u32,
+    },
+}
+
+fn default_crouch_depth() -> f32 {
+    0.38
+}
+fn default_squash() -> f32 {
+    0.32
+}
+fn default_lean() -> f32 {
+    0.45
+}
+fn default_slash_radius() -> f32 {
+    210.0
+}
+fn default_dust() -> u32 {
+    18
+}
+
+fn validate_break_event(be: &BreakEvent, label: &str, errs: &mut Vec<String>) {
+    if !be.crack_at.is_finite() || be.crack_at < 0.0 {
+        errs.push(format!(
+            "{}: break_event.crack_at must be finite and >= 0.0 (got {})",
+            label, be.crack_at
+        ));
+    }
+    if !be.break_at.is_finite() || be.break_at < be.crack_at {
+        errs.push(format!(
+            "{}: break_event.break_at ({}) must be finite and >= crack_at ({})",
+            label, be.break_at, be.crack_at
+        ));
+    }
+    if let Some(f) = be.force {
+        if !f.is_finite() || f <= 0.0 {
+            errs.push(format!(
+                "{}: break_event.force must be finite and > 0.0 (got {})",
+                label, f
+            ));
+        }
+    }
+    if let Some([ix, iy]) = be.impact_point {
+        if !ix.is_finite() || !iy.is_finite() {
+            errs.push(format!(
+                "{}: break_event.impact_point must be finite (got [{}, {}])",
+                label, ix, iy
+            ));
+        }
+    }
+}
+
+impl Scene {
+    /// Resolves the active 2.5D parallax depth preset for `theme`.
+    pub fn resolved_depth_preset(&self, theme: Theme) -> DepthPreset {
+        if !self.parallax {
+            return DepthPreset::None;
+        }
+        match self.depth_preset {
+            DepthPreset::Auto => {
+                let has_bio = !self.bio_agents.is_empty()
+                    || self.schematics.iter().any(|n| {
+                        matches!(
+                            n,
+                            SchematicNode::Vessel { .. }
+                                | SchematicNode::TissueLayer { .. }
+                                | SchematicNode::Neuron { .. }
+                                | SchematicNode::SynapseReceptor { .. }
+                                | SchematicNode::DnaHelix { .. }
+                        )
+                    });
+                if has_bio {
+                    DepthPreset::Microscopic
+                } else if theme == Theme::Blueprint {
+                    DepthPreset::BlueprintCad
+                } else {
+                    DepthPreset::Industrial
+                }
+            }
+            other => other,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut errs = Vec::new();
+        if self.width < 128 || self.height < 128 {
+            errs.push(format!(
+                "Invalid resolution {}x{} (must be >= 128x128)",
+                self.width, self.height
+            ));
+        }
+        if self.width > 7680 || self.height > 4320 {
+            errs.push(format!(
+                "Invalid resolution {}x{} (must be <= 7680x4320)",
+                self.width, self.height
+            ));
+        }
+        if self.fps == 0 || self.fps > 120 {
+            errs.push(format!("Invalid fps {} (must be 1..=120)", self.fps));
+        }
+        if !self.duration.is_finite() || self.duration <= 0.0 {
+            errs.push(format!("Invalid duration {} (must be > 0)", self.duration));
+        }
+
+        for (i, cam) in self.camera.iter().enumerate() {
+            if cam.t_start < 0.0 || cam.t_end <= cam.t_start {
+                errs.push(format!(
+                    "camera[{}]: invalid time range {}..{}",
+                    i, cam.t_start, cam.t_end
+                ));
+            }
+            if !cam.zoom.is_finite() || cam.zoom < 0.1 || cam.zoom > 10.0 {
+                errs.push(format!(
+                    "camera[{}]: invalid zoom {} (must be 0.1..=10.0)",
+                    i, cam.zoom
+                ));
+            }
+        }
+
+        for (i, node) in self.schematics.iter().enumerate() {
+            match node {
+                SchematicNode::Pipe {
+                    id, points, radius, ..
+                } => {
+                    if points.len() < 2 {
+                        errs.push(format!("schematics[{}] pipe '{}': needs >= 2 points", i, id));
+                    }
+                    if *radius <= 1.0 {
+                        errs.push(format!("schematics[{}] pipe '{}': radius must be > 1.0", i, id));
+                    }
+                }
+                SchematicNode::Chamber {
+                    id,
+                    width,
+                    height,
+                    break_event,
+                    ..
+                } => {
+                    if *width <= 4.0 || *height <= 4.0 {
+                        errs.push(format!(
+                            "schematics[{}] chamber '{}': width/height must be > 4.0",
+                            i, id
+                        ));
+                    }
+                    if let Some(be) = break_event {
+                        validate_break_event(
+                            be,
+                            &format!("schematics[{}] chamber '{}'", i, id),
+                            &mut errs,
+                        );
+                    }
+                }
+                SchematicNode::GlassBottle {
+                    id,
+                    width,
+                    height,
+                    fill_level,
+                    break_event,
+                    ..
+                } => {
+                    if *width <= 4.0 || *height <= 4.0 {
+                        errs.push(format!(
+                            "schematics[{}] glass_bottle '{}': width/height must be > 4.0",
+                            i, id
+                        ));
+                    }
+                    if !fill_level.is_finite() || !(0.0..=1.0).contains(fill_level) {
+                        errs.push(format!(
+                            "schematics[{}] glass_bottle '{}': fill_level must be in 0.0..=1.0 (got {})",
+                            i, id, fill_level
+                        ));
+                    }
+                    if let Some(be) = break_event {
+                        validate_break_event(
+                            be,
+                            &format!("schematics[{}] glass_bottle '{}'", i, id),
+                            &mut errs,
+                        );
+                    }
+                }
+                SchematicNode::MembraneOrb {
+                    id,
+                    radius,
+                    wobble_hz,
+                    break_event,
+                    ..
+                } => {
+                    if *radius <= 4.0 {
+                        errs.push(format!(
+                            "schematics[{}] membrane_orb '{}': radius must be > 4.0",
+                            i, id
+                        ));
+                    }
+                    if !wobble_hz.is_finite() || *wobble_hz < 0.0 {
+                        errs.push(format!(
+                            "schematics[{}] membrane_orb '{}': wobble_hz must be finite and >= 0.0",
+                            i, id
+                        ));
+                    }
+                    if let Some(be) = break_event {
+                        validate_break_event(
+                            be,
+                            &format!("schematics[{}] membrane_orb '{}'", i, id),
+                            &mut errs,
+                        );
+                    }
+                }
+                SchematicNode::CalloutBox {
+                    id,
+                    rect,
+                    t_start,
+                    t_end,
+                    ..
+                } => {
+                    if rect[2] <= 4.0 || rect[3] <= 4.0 {
+                        errs.push(format!(
+                            "schematics[{}] callout_box '{}': w/h must be > 4.0",
+                            i, id
+                        ));
+                    }
+                    if let Some(ts) = t_start {
+                        if !ts.is_finite() || *ts < 0.0 {
+                            errs.push(format!(
+                                "schematics[{}] callout_box '{}': t_start must be finite and >= 0.0 (got {})",
+                                i, id, ts
+                            ));
+                        }
+                    }
+                    if let Some(te) = t_end {
+                        if !te.is_finite() || *te < 0.0 {
+                            errs.push(format!(
+                                "schematics[{}] callout_box '{}': t_end must be finite and >= 0.0 (got {})",
+                                i, id, te
+                            ));
+                        }
+                    }
+                    if let (Some(ts), Some(te)) = (t_start, t_end) {
+                        if ts.is_finite() && te.is_finite() && *te <= *ts {
+                            errs.push(format!(
+                                "schematics[{}] callout_box '{}': t_end ({}) must be > t_start ({})",
+                                i, id, te, ts
+                            ));
+                        }
+                    }
+                }
+                SchematicNode::Waveform {
+                    id,
+                    rect,
+                    freq_hz,
+                    spike_at,
+                    spikes,
+                    ..
+                } => {
+                    if rect[2] <= 4.0 || rect[3] <= 4.0 {
+                        errs.push(format!(
+                            "schematics[{}] waveform '{}': w/h must be > 4.0",
+                            i, id
+                        ));
+                    }
+                    if !freq_hz.is_finite() || *freq_hz < 0.0 {
+                        errs.push(format!(
+                            "schematics[{}] waveform '{}': freq_hz must be finite and >= 0.0",
+                            i, id
+                        ));
+                    }
+                    if let Some(t) = spike_at {
+                        if !t.is_finite() || *t < 0.0 {
+                            errs.push(format!(
+                                "schematics[{}] waveform '{}': spike_at must be finite and >= 0.0 (got {})",
+                                i, id, t
+                            ));
+                        }
+                    }
+                    for (si, &t) in spikes.iter().enumerate() {
+                        if !t.is_finite() || t < 0.0 {
+                            errs.push(format!(
+                                "schematics[{}] waveform '{}': spikes[{}] must be finite and >= 0.0 (got {})",
+                                i, id, si, t
+                            ));
+                        }
+                    }
+                }
+                SchematicNode::Bracket {
+                    id,
+                    from,
+                    to,
+                    offset,
+                    ..
+                } => {
+                    let span = (to[0] - from[0]).hypot(to[1] - from[1]);
+                    if !span.is_finite() || span <= 1.0 {
+                        errs.push(format!(
+                            "schematics[{}] bracket '{}': span must be > 1.0",
+                            i, id
+                        ));
+                    }
+                    if !offset.is_finite() {
+                        errs.push(format!(
+                            "schematics[{}] bracket '{}': offset must be finite",
+                            i, id
+                        ));
+                    }
+                }
+                SchematicNode::Vessel {
+                    id, points, radius, ..
+                } => {
+                    if points.len() < 2 {
+                        errs.push(format!(
+                            "schematics[{}] vessel '{}': needs >= 2 points",
+                            i, id
+                        ));
+                    }
+                    if points
+                        .iter()
+                        .any(|p| !p[0].is_finite() || !p[1].is_finite())
+                    {
+                        errs.push(format!(
+                            "schematics[{}] vessel '{}': points must be finite",
+                            i, id
+                        ));
+                    }
+                    if !radius.is_finite() || *radius <= 2.0 {
+                        errs.push(format!(
+                            "schematics[{}] vessel '{}': radius must be finite and > 2.0",
+                            i, id
+                        ));
+                    }
+                }
+                SchematicNode::TissueLayer {
+                    id,
+                    rect,
+                    rows,
+                    breach_x,
+                    breach_width,
+                    ..
+                } => {
+                    if !rect.iter().all(|v| v.is_finite()) || rect[2] <= 4.0 || rect[3] <= 4.0 {
+                        errs.push(format!(
+                            "schematics[{}] tissue_layer '{}': rect w/h must be finite and > 4.0",
+                            i, id
+                        ));
+                    }
+                    if *rows == 0 {
+                        errs.push(format!(
+                            "schematics[{}] tissue_layer '{}': rows must be >= 1",
+                            i, id
+                        ));
+                    }
+                    if let Some(bx) = breach_x {
+                        if !bx.is_finite() {
+                            errs.push(format!(
+                                "schematics[{}] tissue_layer '{}': breach_x must be finite",
+                                i, id
+                            ));
+                        }
+                    }
+                    if !breach_width.is_finite() || *breach_width < 0.0 {
+                        errs.push(format!(
+                            "schematics[{}] tissue_layer '{}': breach_width must be finite and >= 0.0",
+                            i, id
+                        ));
+                    }
+                }
+                SchematicNode::CutawayLens {
+                    id, center, radius, ..
+                } => {
+                    if !center[0].is_finite() || !center[1].is_finite() {
+                        errs.push(format!(
+                            "schematics[{}] cutaway_lens '{}': center must be finite",
+                            i, id
+                        ));
+                    }
+                    if !radius.is_finite() || *radius <= 4.0 {
+                        errs.push(format!(
+                            "schematics[{}] cutaway_lens '{}': radius must be finite and > 4.0",
+                            i, id
+                        ));
+                    }
+                }
+                SchematicNode::Neuron {
+                    id,
+                    soma,
+                    axon_end,
+                    radius,
+                    myelin_segments,
+                    impulse_times,
+                    impulse_duration,
+                    ..
+                } => {
+                    if !soma[0].is_finite()
+                        || !soma[1].is_finite()
+                        || !axon_end[0].is_finite()
+                        || !axon_end[1].is_finite()
+                    {
+                        errs.push(format!(
+                            "schematics[{}] neuron '{}': soma/axon_end must be finite",
+                            i, id
+                        ));
+                    } else {
+                        let span = (axon_end[0] - soma[0]).hypot(axon_end[1] - soma[1]);
+                        if !span.is_finite() || span <= 20.0 {
+                            errs.push(format!(
+                                "schematics[{}] neuron '{}': axon span must be > 20.0 (got {})",
+                                i, id, span
+                            ));
+                        }
+                    }
+                    if !radius.is_finite() || *radius <= 8.0 {
+                        errs.push(format!(
+                            "schematics[{}] neuron '{}': radius must be finite and > 8.0 (got {})",
+                            i, id, radius
+                        ));
+                    }
+                    if *myelin_segments < 1 {
+                        errs.push(format!(
+                            "schematics[{}] neuron '{}': myelin_segments must be >= 1",
+                            i, id
+                        ));
+                    }
+                    if !impulse_duration.is_finite() || *impulse_duration <= 0.0 {
+                        errs.push(format!(
+                            "schematics[{}] neuron '{}': impulse_duration must be finite and > 0.0 (got {})",
+                            i, id, impulse_duration
+                        ));
+                    }
+                    for (ti, &it) in impulse_times.iter().enumerate() {
+                        if !it.is_finite() || it < 0.0 {
+                            errs.push(format!(
+                                "schematics[{}] neuron '{}': impulse_times[{}] must be finite and >= 0.0 (got {})",
+                                i, id, ti, it
+                            ));
+                        }
+                    }
+                }
+                SchematicNode::SynapseReceptor {
+                    id,
+                    center,
+                    width,
+                    dock_at,
+                    open_duration,
+                    ..
+                } => {
+                    if !center[0].is_finite() || !center[1].is_finite() {
+                        errs.push(format!(
+                            "schematics[{}] synapse_receptor '{}': center must be finite",
+                            i, id
+                        ));
+                    }
+                    if !width.is_finite() || *width <= 40.0 {
+                        errs.push(format!(
+                            "schematics[{}] synapse_receptor '{}': width must be finite and > 40.0 (got {})",
+                            i, id, width
+                        ));
+                    }
+                    if !open_duration.is_finite() || *open_duration <= 0.0 {
+                        errs.push(format!(
+                            "schematics[{}] synapse_receptor '{}': open_duration must be finite and > 0.0 (got {})",
+                            i, id, open_duration
+                        ));
+                    }
+                    if let Some(da) = dock_at {
+                        if !da.is_finite() || *da < 0.0 {
+                            errs.push(format!(
+                                "schematics[{}] synapse_receptor '{}': dock_at must be finite and >= 0.0 (got {})",
+                                i, id, da
+                            ));
+                        }
+                    }
+                }
+                SchematicNode::DnaHelix {
+                    id,
+                    from,
+                    to,
+                    width,
+                    turns,
+                    spin_hz,
+                    unzip_at,
+                    unzip_duration,
+                    ..
+                } => {
+                    if !from[0].is_finite()
+                        || !from[1].is_finite()
+                        || !to[0].is_finite()
+                        || !to[1].is_finite()
+                    {
+                        errs.push(format!(
+                            "schematics[{}] dna_helix '{}': from/to must be finite",
+                            i, id
+                        ));
+                    } else {
+                        let span = (to[0] - from[0]).hypot(to[1] - from[1]);
+                        if !span.is_finite() || span <= 24.0 {
+                            errs.push(format!(
+                                "schematics[{}] dna_helix '{}': span must be > 24.0 (got {})",
+                                i, id, span
+                            ));
+                        }
+                    }
+                    if !width.is_finite() || *width <= 12.0 {
+                        errs.push(format!(
+                            "schematics[{}] dna_helix '{}': width must be finite and > 12.0 (got {})",
+                            i, id, width
+                        ));
+                    }
+                    if !turns.is_finite() || *turns <= 0.25 {
+                        errs.push(format!(
+                            "schematics[{}] dna_helix '{}': turns must be finite and > 0.25 (got {})",
+                            i, id, turns
+                        ));
+                    }
+                    if !spin_hz.is_finite() {
+                        errs.push(format!(
+                            "schematics[{}] dna_helix '{}': spin_hz must be finite (got {})",
+                            i, id, spin_hz
+                        ));
+                    }
+                    if !unzip_duration.is_finite() || *unzip_duration <= 0.0 {
+                        errs.push(format!(
+                            "schematics[{}] dna_helix '{}': unzip_duration must be finite and > 0.0 (got {})",
+                            i, id, unzip_duration
+                        ));
+                    }
+                    if let Some(ua) = unzip_at {
+                        if !ua.is_finite() || *ua < 0.0 {
+                            errs.push(format!(
+                                "schematics[{}] dna_helix '{}': unzip_at must be finite and >= 0.0 (got {})",
+                                i, id, ua
+                            ));
+                        }
+                    }
+                }
+                SchematicNode::Arrow { .. } => {}
+            }
+        }
+
+        let mut bio_ids = HashSet::new();
+        for (i, agent) in self.bio_agents.iter().enumerate() {
+            if !bio_ids.insert(agent.id.clone()) {
+                errs.push(format!("Duplicate bio_agent id '{}'", agent.id));
+            }
+            if !agent.pos[0].is_finite() || !agent.pos[1].is_finite() {
+                errs.push(format!(
+                    "bio_agents[{}] '{}': pos must be finite",
+                    i, agent.id
+                ));
+            }
+            if !agent.radius.is_finite() || agent.radius <= 1.0 {
+                errs.push(format!(
+                    "bio_agents[{}] '{}': radius must be finite and > 1.0 (got {})",
+                    i, agent.id, agent.radius
+                ));
+            }
+            if let Some(be) = &agent.break_event {
+                validate_break_event(
+                    be,
+                    &format!("bio_agents[{}] '{}'", i, agent.id),
+                    &mut errs,
+                );
+            }
+            for (j, act) in agent.actions.iter().enumerate() {
+                let (ts, te) = act.time_window();
+                if !ts.is_finite() || !te.is_finite() || ts < 0.0 || te < ts {
+                    errs.push(format!(
+                        "bio_agent '{}' action[{}]: invalid time window {}..{}",
+                        agent.id, j, ts, te
+                    ));
+                }
+                match act {
+                    BioAction::CrawlTo { to, wobble, .. } => {
+                        if !to[0].is_finite() || !to[1].is_finite() || !wobble.is_finite() {
+                            errs.push(format!(
+                                "bio_agent '{}' action[{}] crawl_to: non-finite parameter",
+                                agent.id, j
+                            ));
+                        }
+                    }
+                    BioAction::FlowAlong {
+                        points,
+                        spin_deg_s,
+                        start_s,
+                        speed,
+                        ..
+                    } => {
+                        if points.len() < 2 {
+                            errs.push(format!(
+                                "bio_agent '{}' action[{}] flow_along: needs >= 2 points",
+                                agent.id, j
+                            ));
+                        }
+                        if points.iter().any(|p| !p[0].is_finite() || !p[1].is_finite())
+                            || !spin_deg_s.is_finite()
+                        {
+                            errs.push(format!(
+                                "bio_agent '{}' action[{}] flow_along: non-finite parameter",
+                                agent.id, j
+                            ));
+                        }
+                        if let Some(s) = speed {
+                            if !s.is_finite() || *s <= 0.0 {
+                                errs.push(format!(
+                                    "bio_agent '{}' action[{}] flow_along: speed must be finite and > 0.0 (got {})",
+                                    agent.id, j, s
+                                ));
+                            }
+                        }
+                        if let Some(ss) = start_s {
+                            if !ss.is_finite() {
+                                errs.push(format!(
+                                    "bio_agent '{}' action[{}] flow_along: start_s must be finite (got {})",
+                                    agent.id, j, ss
+                                ));
+                            }
+                        }
+                    }
+                    BioAction::Engulf { target, reach, .. } => {
+                        if !target[0].is_finite() || !target[1].is_finite() || !reach.is_finite() {
+                            errs.push(format!(
+                                "bio_agent '{}' action[{}] engulf: non-finite parameter",
+                                agent.id, j
+                            ));
+                        }
+                    }
+                    BioAction::Bind { target, .. } | BioAction::Degranulate { target, .. } => {
+                        if !target[0].is_finite() || !target[1].is_finite() {
+                            errs.push(format!(
+                                "bio_agent '{}' action[{}]: target must be finite",
+                                agent.id, j
+                            ));
+                        }
+                    }
+                    BioAction::Divide { split_offset, .. } => {
+                        if !split_offset[0].is_finite() || !split_offset[1].is_finite() {
+                            errs.push(format!(
+                                "bio_agent '{}' action[{}] divide: split_offset must be finite",
+                                agent.id, j
+                            ));
+                        }
+                    }
+                    BioAction::Idle { .. } => {}
+                }
+            }
+        }
+
+        let mut actor_ids = HashSet::new();
+        for (i, actor) in self.actors.iter().enumerate() {
+            if !actor_ids.insert(actor.id.clone()) {
+                errs.push(format!("Duplicate actor id '{}'", actor.id));
+            }
+            if actor.height < 40.0 {
+                errs.push(format!(
+                    "actors[{}] '{}': height {} is too small (min 40.0)",
+                    i, actor.id, actor.height
+                ));
+            }
+            if !actor.facing.is_finite() || actor.facing == 0.0 {
+                errs.push(format!(
+                    "actors[{}] '{}': facing must be finite and non-zero (got {})",
+                    i, actor.id, actor.facing
+                ));
+            }
+            let mut prev_end: Option<f32> = None;
+            for (j, act) in actor.actions.iter().enumerate() {
+                if !act.t_start.is_finite()
+                    || !act.t_end.is_finite()
+                    || act.t_start < 0.0
+                    || act.t_end <= act.t_start
+                {
+                    errs.push(format!(
+                        "actor '{}' action[{}]: invalid time range {}..{}",
+                        actor.id, j, act.t_start, act.t_end
+                    ));
+                } else {
+                    if act.t_end > self.duration + 1e-4 {
+                        errs.push(format!(
+                            "actor '{}' action[{}]: t_end {} exceeds scene duration {}",
+                            actor.id, j, act.t_end, self.duration
+                        ));
+                    }
+                    if let Some(pe) = prev_end {
+                        if act.t_start < pe - 1e-4 {
+                            errs.push(format!(
+                                "actor '{}' action[{}]: unsorted or overlapping action (t_start {} < previous t_end {})",
+                                actor.id, j, act.t_start, pe
+                            ));
+                        }
+                    }
+                    prev_end = Some(act.t_end);
+                }
+                if let Some(f) = act.facing {
+                    if !f.is_finite() || f == 0.0 {
+                        errs.push(format!(
+                            "actor '{}' action[{}]: facing override must be finite and non-zero (got {})",
+                            actor.id, j, f
+                        ));
+                    }
+                }
+            }
+        }
+
+        if errs.is_empty() {
+            Ok(())
+        } else {
+            Err(errs)
+        }
+    }
+
+    pub fn demo_anime() -> Self {
+        Scene {
+            title: "Sakuga Ink & Blueprint Stress Test".to_string(),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            duration: 4.0,
+            theme: Theme::Engraving,
+            ground_y: 840.0,
+            parallax: true,
+            depth_preset: DepthPreset::Auto,
+            camera: vec![
+                CameraBeat {
+                    t_start: 0.0,
+                    t_end: 0.9,
+                    target: [620.0, 620.0],
+                    zoom: 1.05,
+                    shake: 0.0,
+                    easing: Easing::EaseInOut,
+                    transition: None,
+                    follow_actor: None,
+                },
+                CameraBeat {
+                    t_start: 0.9,
+                    t_end: 1.75,
+                    target: [980.0, 500.0],
+                    zoom: 1.20,
+                    shake: 4.0,
+                    easing: Easing::EaseOut,
+                    transition: None,
+                    follow_actor: None,
+                },
+                CameraBeat {
+                    t_start: 1.75,
+                    t_end: 2.35,
+                    target: [1220.0, 490.0],
+                    zoom: 1.48,
+                    shake: 22.0,
+                    easing: Easing::Overshoot,
+                    transition: None,
+                    follow_actor: None,
+                },
+                CameraBeat {
+                    t_start: 2.35,
+                    t_end: 4.0,
+                    target: [1180.0, 630.0],
+                    zoom: 1.12,
+                    shake: 14.0,
+                    easing: Easing::EaseOut,
+                    transition: None,
+                    follow_actor: None,
+                },
+            ],
+            schematics: vec![
+                SchematicNode::Pipe {
+                    id: "main_conduit".to_string(),
+                    points: vec![
+                        [140.0, 290.0],
+                        [520.0, 290.0],
+                        [690.0, 430.0],
+                        [1360.0, 430.0],
+                        [1580.0, 270.0],
+                        [1820.0, 270.0],
+                    ],
+                    radius: 28.0,
+                    flow_speed: 260.0,
+                    active_color: AccentColor::Cyan,
+                    hatch: true,
+                },
+                SchematicNode::Chamber {
+                    id: "pressure_core".to_string(),
+                    center: [980.0, 430.0],
+                    width: 240.0,
+                    height: 150.0,
+                    pulse_hz: 1.8,
+                    gears: 2,
+                    active_color: AccentColor::Amber,
+                    break_event: None,
+                },
+                SchematicNode::Arrow {
+                    id: "surge_dir".to_string(),
+                    from: [260.0, 225.0],
+                    to: [490.0, 225.0],
+                    pulse: true,
+                    active_color: AccentColor::Amber,
+                },
+                SchematicNode::CalloutBox {
+                    id: "telemetry_panel".to_string(),
+                    rect: [1430.0, 120.0, 350.0, 110.0],
+                    title: Some("CORE TELEMETRY".to_string()),
+                    lines: vec![
+                        "PRESSURE: 118 kPa".to_string(),
+                        "STATUS: NOMINAL".to_string(),
+                    ],
+                    leader_to: Some([1100.0, 390.0]),
+                    active_color: AccentColor::Cyan,
+                    t_start: None,
+                    t_end: None,
+                    target_id: None,
+                },
+            ],
+            actors: vec![ActorSpec {
+                id: "ronin_ink".to_string(),
+                base_pos: [460.0, 840.0],
+                height: 290.0,
+                facing: 1.0,
+                scarf_len: 210.0,
+                has_blade: true,
+                accent: AccentColor::Crimson,
+                style: None,
+                headgear: None,
+                actions: vec![
+                    ActionEvent {
+                        t_start: 0.0,
+                        t_end: 0.25,
+                        facing: None,
+                        kind: ActionKind::Idle,
+                    },
+                    ActionEvent {
+                        t_start: 0.25,
+                        t_end: 0.85,
+                        facing: None,
+                        kind: ActionKind::Crouch { depth: 0.44 },
+                    },
+                    ActionEvent {
+                        t_start: 0.85,
+                        t_end: 1.65,
+                        facing: None,
+                        kind: ActionKind::JumpArc {
+                            to: [1060.0, 520.0],
+                            apex_height: 260.0,
+                            squash: 0.36,
+                        },
+                    },
+                    ActionEvent {
+                        t_start: 1.65,
+                        t_end: 2.15,
+                        facing: None,
+                        kind: ActionKind::Slash {
+                            angle_deg: -32.0,
+                            radius: 255.0,
+                            hitstop_frames: 4,
+                            impact_flash_frames: 2,
+                        },
+                    },
+                    ActionEvent {
+                        t_start: 2.15,
+                        t_end: 2.60,
+                        facing: None,
+                        kind: ActionKind::Dash {
+                            to: [1340.0, 840.0],
+                            lean: 0.55,
+                            gait: GaitMode::Auto,
+                        },
+                    },
+                    ActionEvent {
+                        t_start: 2.60,
+                        t_end: 3.35,
+                        facing: None,
+                        kind: ActionKind::LandSlam {
+                            squash: 0.42,
+                            dust_count: 24,
+                        },
+                    },
+                    ActionEvent {
+                        t_start: 3.35,
+                        t_end: 4.0,
+                        facing: None,
+                        kind: ActionKind::Idle,
+                    },
+                ],
+            }],
+            bio_agents: vec![],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn all_existing_json_scenes_deserialize_and_validate() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let scenes = [
+            "demos/demo_anime.json",
+            "benchmarks/scene_01_minimal.json",
+            "benchmarks/scene_02_blueprint_baseline.json",
+            "benchmarks/scene_03_single_actor_engraving.json",
+            "benchmarks/scene_04_heavy_schematics_blueprint.json",
+            "benchmarks/scene_05_multi_actor_duel_engraving.json",
+            "benchmarks/scene_06_extreme_stress_blueprint.json",
+            "showcase/part_1_demo/scene_part1_bugfix_qa.json",
+            "showcase/part_2_demo/scene_part2_props_qa.json",
+            "showcase/part_3_demo/scene_part3_vfx_qa.json",
+            "showcase/part_4_demo/scene_part4_styles_lineup.json",
+            "showcase/part_4_demo/scene_part4_characters_qa.json",
+            "showcase/part_5_demo/scene_part5_fracture_qa.json",
+            "showcase/part_6_demo/scene_part6_bio_lineup.json",
+            "showcase/part_6_demo/scene_part6_bio_cast_qa.json",
+        ];
+        for rel in scenes {
+            let full = root.join(rel);
+            let raw = std::fs::read_to_string(&full)
+                .unwrap_or_else(|e| panic!("failed reading '{}': {}", full.display(), e));
+            let scene: Scene = serde_json::from_str(&raw)
+                .unwrap_or_else(|e| panic!("failed parsing '{}': {}", full.display(), e));
+            scene
+                .validate()
+                .unwrap_or_else(|errs| panic!("validation failed for '{}': {:?}", rel, errs));
+        }
+
+        let yaml_scenes = [
+            "showcase/part_7_demo/dsl_anime_clash.yaml",
+            "showcase/part_7_demo/dsl_bio_explainer.yaml",
+            "showcase/v1_release/golden_anime.yaml",
+            "showcase/v1_release/golden_bio.yaml",
+            "showcase/v1_release/v1_anime_clash.yaml",
+            "showcase/v1_release/v1_bio_explainer.yaml",
+            "showcase/v1_1_part1_demo/scene_v1_1_part1_qa.yaml",
+            "showcase/v1_1_part2_demo/scene_v1_1_part2_qa.yaml",
+        ];
+        for rel in yaml_scenes {
+            let full = root.join(rel);
+            let scene = crate::dsl::load_scene_or_beatsheet(&full)
+                .unwrap_or_else(|e| panic!("YAML load/compile/validate failed for '{}': {}", rel, e));
+            scene
+                .validate()
+                .unwrap_or_else(|errs| panic!("YAML validation failed for '{}': {:?}", rel, errs));
+        }
+    }
+
+    #[test]
+    fn validate_rejects_invalid_break_events() {
+        let make_scene_with = |be: BreakEvent| {
+            let mut s = Scene::demo_anime();
+            s.schematics.push(SchematicNode::MembraneOrb {
+                id: "orb".to_string(),
+                center: [960.0, 500.0],
+                radius: 80.0,
+                active_color: AccentColor::Cyan,
+                wobble_hz: 1.4,
+                break_event: Some(be),
+            });
+            s
+        };
+
+        // negative crack_at
+        let e1 = make_scene_with(BreakEvent {
+            mode: BreakMode::Rupture,
+            crack_at: -0.2,
+            break_at: 1.0,
+            impact_point: None,
+            shard_count: None,
+            force: None,
+            seed: None,
+        })
+        .validate()
+        .unwrap_err();
+        assert!(e1.iter().any(|e| e.contains("crack_at")));
+
+        // break_at < crack_at
+        let e2 = make_scene_with(BreakEvent {
+            mode: BreakMode::Shatter,
+            crack_at: 2.0,
+            break_at: 1.0,
+            impact_point: None,
+            shard_count: None,
+            force: None,
+            seed: None,
+        })
+        .validate()
+        .unwrap_err();
+        assert!(e2.iter().any(|e| e.contains("break_at")));
+
+        // force <= 0.0
+        let e3 = make_scene_with(BreakEvent {
+            mode: BreakMode::Rupture,
+            crack_at: 1.0,
+            break_at: 1.5,
+            impact_point: None,
+            shard_count: None,
+            force: Some(0.0),
+            seed: None,
+        })
+        .validate()
+        .unwrap_err();
+        assert!(e3.iter().any(|e| e.contains("force")));
+
+        // NaN timestamp
+        let e4 = make_scene_with(BreakEvent {
+            mode: BreakMode::Rupture,
+            crack_at: f32::NAN,
+            break_at: 1.5,
+            impact_point: None,
+            shard_count: None,
+            force: None,
+            seed: None,
+        })
+        .validate()
+        .unwrap_err();
+        assert!(e4.iter().any(|e| e.contains("crack_at")));
+    }
+
+    #[test]
+    fn validate_rejects_bug07_cases() {
+        // 1. facing == 0.0
+        let mut s = Scene::demo_anime();
+        s.actors[0].facing = 0.0;
+        let errs = s.validate().unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("facing")));
+
+        // 2. non-finite facing
+        let mut s = Scene::demo_anime();
+        s.actors[0].facing = f32::NAN;
+        let errs = s.validate().unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("facing")));
+
+        // 3. overlapping / unsorted actions
+        let mut s = Scene::demo_anime();
+        s.actors[0].actions[1].t_start = 0.15;
+        let errs = s.validate().unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("overlapping") || e.contains("unsorted")));
+
+        // 4. t_end > duration
+        let mut s = Scene::demo_anime();
+        let last = s.actors[0].actions.last_mut().unwrap();
+        last.t_end = s.duration + 0.5;
+        let errs = s.validate().unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("exceeds scene duration")));
+
+        // 5. invalid per-action facing override
+        let mut s = Scene::demo_anime();
+        s.actors[0].actions[0].facing = Some(0.0);
+        let errs = s.validate().unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("facing override")));
+    }
+
+    #[test]
+    fn validate_bio_agents_and_tissue_schematics() {
+        let json = r#"{
+            "title": "Bio Schema Test",
+            "duration": 5.0,
+            "theme": "kurzgesagt_vector",
+            "schematics": [
+                { "kind": "vessel", "id": "v1", "points": [[100,200],[800,200]], "radius": 60, "active_color": "crimson", "flow_speed": 120 },
+                { "kind": "tissue_layer", "id": "t1", "rect": [100,700,1700,200], "rows": 3, "active_color": "coral", "breach_x": 900, "breach_width": 200 },
+                { "kind": "cutaway_lens", "id": "l1", "center": [960,520], "radius": 380, "label": "400x", "active_color": "cyan" }
+            ],
+            "bio_agents": [
+                { "id": "n1", "kind": "neutrophil", "pos": [400,500], "radius": 46, "expressive": true, "actions": [
+                    { "action": "crawl_to", "t_start": 0.0, "t_end": 1.5, "to": [600,500], "wobble": 0.8 },
+                    { "action": "degranulate", "t_start": 1.5, "t_end": 2.5, "target": [800,500], "count": 12 }
+                ]},
+                { "id": "m1", "kind": "macrophage", "pos": [900,500], "radius": 58, "expressive": true, "actions": [
+                    { "action": "engulf", "t_start": 0.0, "t_end": 2.0, "target": [1020,500], "reach": 42 }
+                ]},
+                { "id": "r1", "kind": "rbc", "pos": [200,200], "radius": 28, "actions": [
+                    { "action": "flow_along", "t_start": 0.0, "t_end": 4.0, "points": [[200,200],[800,200]], "spin_deg_s": 35 }
+                ]},
+                { "id": "p1", "kind": "platelet", "pos": [300,220], "radius": 18, "actions": [
+                    { "action": "idle", "t_start": 0.0, "t_end": 1.0 }
+                ]},
+                { "id": "ly1", "kind": "lymphocyte", "pos": [1200,450], "radius": 38, "actions": [
+                    { "action": "divide", "t_start": 0.5, "t_end": 2.5, "split_offset": [65, 0] }
+                ]},
+                { "id": "ab1", "kind": "antibody", "pos": [700,400], "radius": 26, "actions": [
+                    { "action": "bind", "t_start": 0.0, "t_end": 1.5, "target": [780,420] }
+                ]},
+                { "id": "b1", "kind": "bacterium", "pos": [820,500], "radius": 30, "break_event": { "mode": "rupture", "crack_at": 2.0, "break_at": 2.5 } },
+                { "id": "vi1", "kind": "virus", "pos": [1020,500], "radius": 30 }
+            ]
+        }"#;
+        let scene: Scene = serde_json::from_str(json).expect("bio schema should parse");
+        scene.validate().expect("valid bio schema should pass");
+
+        // Reject negative radius
+        let mut bad = scene.clone();
+        bad.bio_agents[0].radius = -5.0;
+        assert!(bad.validate().unwrap_err().iter().any(|e| e.contains("radius")));
+
+        // Reject bad time window (t_end < t_start)
+        let mut bad = scene.clone();
+        bad.bio_agents[0].actions[0] = BioAction::Idle {
+            t_start: 2.0,
+            t_end: 1.0,
+        };
+        assert!(bad
+            .validate()
+            .unwrap_err()
+            .iter()
+            .any(|e| e.contains("time window")));
+
+        // Reject invalid break_event on BioAgent
+        let mut bad = scene;
+        bad.bio_agents[6].break_event = Some(BreakEvent {
+            mode: BreakMode::Rupture,
+            crack_at: 3.0,
+            break_at: 2.0,
+            impact_point: None,
+            shard_count: None,
+            force: None,
+            seed: None,
+        });
+        assert!(bad
+            .validate()
+            .unwrap_err()
+            .iter()
+            .any(|e| e.contains("break_event")));
+    }
+
+    #[test]
+    fn validate_rejects_invalid_neuro_pharma_dna_nodes() {
+        let mut s = Scene::demo_anime();
+        s.schematics.push(SchematicNode::Neuron {
+            id: "bad_n".into(),
+            soma: [100.0, 100.0],
+            axon_end: [105.0, 100.0],
+            radius: 4.0,
+            myelin_segments: 0,
+            active_color: "cyan".into(),
+            impulse_times: vec![-0.5],
+            impulse_duration: 0.0,
+        });
+        s.schematics.push(SchematicNode::SynapseReceptor {
+            id: "bad_r".into(),
+            center: [f32::NAN, 200.0],
+            width: 10.0,
+            active_color: "cyan".into(),
+            ligand_color: None,
+            mode: ReceptorMode::Agonist,
+            dock_at: Some(-1.0),
+            open_duration: 0.0,
+        });
+        s.schematics.push(SchematicNode::DnaHelix {
+            id: "bad_d".into(),
+            from: [200.0, 200.0],
+            to: [205.0, 200.0],
+            width: 5.0,
+            turns: 0.1,
+            active_color: "cyan".into(),
+            spin_hz: f32::INFINITY,
+            unzip_at: Some(-0.2),
+            unzip_duration: 0.0,
+        });
+        let errs = s.validate().unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("axon span")));
+        assert!(errs.iter().any(|e| e.contains("myelin_segments")));
+        assert!(errs.iter().any(|e| e.contains("impulse_times")));
+        assert!(errs.iter().any(|e| e.contains("synapse_receptor")));
+        assert!(errs.iter().any(|e| e.contains("dna_helix")));
+        assert!(errs.iter().any(|e| e.contains("spin_hz")));
+    }
+}

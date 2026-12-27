@@ -1,0 +1,186 @@
+title: "ink_engine v1.1 Part 2 — 2.5D Parallax & Auto-Foley QA"
+theme: kurzgesagt_vector
+width: 1920
+height: 1080
+fps: 30
+ground_y: 840
+parallax: true
+depth_preset: industrial
+environment:
+  - kind: glass_bottle
+    id: target_vial
+    at: [1240, 768]
+    width: 82
+    height: 144
+    active_color: cyan
+    fill_level: 0.72
+  - kind: cutaway_lens
+    id: bio_scope
+    at: [1640, 505]
+    radius: 215
+    label: "BIO 400x"
+    active_color: cyan
+  - kind: waveform
+    id: impact_wave
+    at: [1455, 68]
+    size: [395, 112]
+    freq_hz: 3.6
+    label: "PARALLAX + FOLEY"
+    active_color: cyan
+  - kind: bracket
+    id: pan_zone
+    from: [660, 840]
+    to: [1240, 840]
+    offset: 56
+    label: "2.5D PAN: 0.35x / 1.0x / 1.25x"
+    active_color: amber
+cast:
+  - type: bio
+    id: mac1
+    kind: macrophage
+    at: [1540, 525]
+    radius: 56
+    expressive: true
+    seed: 101
+  - type: bio
+    id: bac1
+    kind: bacterium
+    at: [1685, 525]
+    radius: 40
+    expressive: true
+    seed: 202
+  - type: bio
+    id: ab1
+    kind: antibody
+    at: [1610, 396]
+    radius: 24
+    expressive: false
+    seed: 303
+  - type: bio
+    id: vir1
+    kind: virus
+    at: [1748, 418]
+    radius: 26
+    expressive: false
+    seed: 404
+beats:
+  - label: "WALK"
+    duration: 1.4
+    camera: "follow(@hero)"
+    callout:
+      id: walk_hud
+      at: [72, 68]
+      size: [425, 116]
+      title: "0.35x FAR / 1.25x NEAR"
+      lines:
+        - "Walk footsteps + UI tick"
+        - "Seamless industrial girders"
+      color: cyan
+    verbs:
+      - verb: enter
+        actor: hero
+        at: [220, 840]
+        to: [400, 840]
+        height: 260
+        facing: 1.0
+        scarf_len: 185
+        has_blade: true
+        accent: crimson
+        style: stylized_ink
+        headgear: hood
+  - label: "RUN"
+    duration: 1.2
+    camera: "follow(@hero)"
+    callout:
+      id: run_hud
+      at: [72, 68]
+      size: [425, 116]
+      title: "RUN CADENCE PAN"
+      lines:
+        - "Punchy heel-grit footsteps"
+        - "1.25x dust motes & rail"
+      color: amber
+    verbs:
+      - verb: dash_to
+        actor: hero
+        to: [820, 840]
+        lean: 0.36
+  - label: "FLASHSTEP"
+    duration: 0.45
+    camera: "follow(@hero)"
+    verbs:
+      - verb: dash_to
+        actor: hero
+        to: [1140, 840]
+        lean: 0.62
+  - label: "SLASH & SHATTER"
+    duration: 1.0
+    camera:
+      mode: impact_shake
+      target: [1200, 560]
+      zoom: 1.12
+      shake: 18.0
+      transition: 0.25
+    callout:
+      id: vial_lock
+      at: [72, 68]
+      size: [425, 116]
+      title: "MODAL GLASS SHATTER"
+      lines:
+        - "12-partial resonator bank"
+        - "Analytical shard tinkles"
+      leader_to: "@target_vial"
+      color: crimson
+    verbs:
+      - verb: slash
+        actor: hero
+        target: "@target_vial"
+        radius: 235
+        hitstop_frames: 4
+        impact_flash_frames: 2
+      - verb: shatter_prop
+        target: target_vial
+        crack_lead: 0.25
+        force: 1.35
+        shard_count: 14
+        seed: 77
+  - label: "LAND SLAM"
+    duration: 0.9
+    camera: "follow(@hero)"
+    verbs:
+      - verb: knockback
+        actor: hero
+        to: [1010, 840]
+        apex_height: 115
+  - label: "BIO LYSIS"
+    duration: 1.55
+    camera:
+      mode: wide
+      target: [1480, 540]
+      zoom: 0.94
+      shake: 0.0
+      transition: 0.55
+    callout:
+      id: bio_lock
+      at: [72, 68]
+      size: [425, 116]
+      title: "ORGANIC LYSIS (SPIKE #2)"
+      lines:
+        - "Antibody ping + engulf pulse"
+        - "Wet rupture + micro-bubbles"
+      leader_to: "@bac1"
+      color: cyan
+    verbs:
+      - verb: bind
+        agent: ab1
+        target: "@bac1"
+      - verb: engulf
+        agent: mac1
+        target: "@bac1"
+        reach: 62
+      - verb: lyse
+        target: bac1
+        crack_lead: 0.22
+        force: 1.25
+        shard_count: 16
+        seed: 91

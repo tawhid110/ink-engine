@@ -1,0 +1,242 @@
+{
+  "title": "Tier 4 - Heavy Schematics Blueprint (Hatching + Glow)",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 10.0,
+  "theme": "blueprint",
+  "ground_y": 860.0,
+  "camera": [
+    {
+      "t_start": 0.0,
+      "t_end": 1.5,
+      "target": [960.0, 520.0],
+      "zoom": 1.0,
+      "shake": 0.0,
+      "easing": "ease_in_out"
+    },
+    {
+      "t_start": 1.5,
+      "t_end": 3.5,
+      "target": [960.0, 500.0],
+      "zoom": 0.78,
+      "shake": 2.0,
+      "easing": "ease_out"
+    },
+    {
+      "t_start": 3.5,
+      "t_end": 6.0,
+      "target": [1120.0, 460.0],
+      "zoom": 1.18,
+      "shake": 3.0,
+      "easing": "ease_in_out"
+    },
+    {
+      "t_start": 6.0,
+      "t_end": 8.5,
+      "target": [860.0, 400.0],
+      "zoom": 1.55,
+      "shake": 4.0,
+      "easing": "overshoot"
+    },
+    {
+      "t_start": 8.5,
+      "t_end": 10.0,
+      "target": [960.0, 520.0],
+      "zoom": 1.0,
+      "shake": 0.0,
+      "easing": "ease_out"
+    }
+  ],
+  "schematics": [
+    {
+      "kind": "pipe",
+      "id": "pipe_a",
+      "points": [[60.0, 180.0], [520.0, 180.0], [520.0, 360.0], [920.0, 360.0], [1080.0, 220.0], [1560.0, 220.0]],
+      "radius": 24.0,
+      "flow_speed": 290.0,
+      "active_color": "cyan",
+      "hatch": true
+    },
+    {
+      "kind": "pipe",
+      "id": "pipe_b",
+      "points": [[80.0, 420.0], [380.0, 420.0], [380.0, 620.0], [780.0, 620.0], [780.0, 480.0], [1320.0, 480.0]],
+      "radius": 22.0,
+      "flow_speed": 340.0,
+      "active_color": "amber",
+      "hatch": true
+    },
+    {
+      "kind": "pipe",
+      "id": "pipe_c",
+      "points": [[240.0, 740.0], [720.0, 740.0], [880.0, 640.0], [1340.0, 640.0], [1340.0, 440.0], [1840.0, 440.0]],
+      "radius": 26.0,
+      "flow_speed": 250.0,
+      "active_color": "crimson",
+      "hatch": true
+    },
+    {
+      "kind": "pipe",
+      "id": "pipe_d",
+      "points": [[120.0, 300.0], [640.0, 300.0], [640.0, 520.0], [1160.0, 520.0], [1480.0, 320.0]],
+      "radius": 18.0,
+      "flow_speed": 380.0,
+      "active_color": "cyan",
+      "hatch": true
+    },
+    {
+      "kind": "pipe",
+      "id": "pipe_e",
+      "points": [[360.0, 120.0], [960.0, 120.0], [960.0, 280.0], [1440.0, 280.0], [1440.0, 600.0], [1860.0, 600.0]],
+      "radius": 20.0,
+      "flow_speed": 310.0,
+      "active_color": "amber",
+      "hatch": true
+    },
+    {
+      "kind": "pipe",
+      "id": "pipe_f",
+      "points": [[40.0, 660.0], [280.0, 660.0], [280.0, 500.0], [600.0, 500.0], [600.0, 780.0], [1180.0, 780.0]],
+      "radius": 21.0,
+      "flow_speed": 240.0,
+      "active_color": "crimson",
+      "hatch": true
+    },
+    {
+      "kind": "chamber",
+      "id": "ch_1",
+      "center": [380.0, 260.0],
+      "width": 170.0,
+      "height": 110.0,
+      "pulse_hz": 1.2,
+      "active_color": "cyan"
+    },
+    {
+      "kind": "chamber",
+      "id": "ch_2",
+      "center": [780.0, 460.0],
+      "width": 220.0,
+      "height": 140.0,
+      "pulse_hz": 1.9,
+      "active_color": "amber"
+    },
+    {
+      "kind": "chamber",
+      "id": "ch_3",
+      "center": [1220.0, 320.0],
+      "width": 190.0,
+      "height": 120.0,
+      "pulse_hz": 2.4,
+      "active_color": "crimson"
+    },
+    {
+      "kind": "chamber",
+      "id": "ch_4",
+      "center": [1520.0, 540.0],
+      "width": 200.0,
+      "height": 130.0,
+      "pulse_hz": 1.5,
+      "active_color": "cyan"
+    },
+    {
+      "kind": "chamber",
+      "id": "ch_5",
+      "center": [980.0, 700.0],
+      "width": 180.0,
+      "height": 110.0,
+      "pulse_hz": 2.8,
+      "active_color": "amber"
+    },
+    {
+      "kind": "arrow",
+      "id": "arr_1",
+      "from": [140.0, 130.0],
+      "to": [340.0, 130.0],
+      "pulse": true,
+      "active_color": "cyan"
+    },
+    {
+      "kind": "arrow",
+      "id": "arr_2",
+      "from": [660.0, 210.0],
+      "to": [860.0, 210.0],
+      "pulse": true,
+      "active_color": "amber"
+    },
+    {
+      "kind": "arrow",
+      "id": "arr_3",
+      "from": [1040.0, 560.0],
+      "to": [1260.0, 560.0],
+      "pulse": true,
+      "active_color": "crimson"
+    },
+    {
+      "kind": "arrow",
+      "id": "arr_4",
+      "from": [1580.0, 260.0],
+      "to": [1800.0, 260.0],
+      "pulse": true,
+      "active_color": "cyan"
+    },
+    {
+      "kind": "arrow",
+      "id": "arr_5",
+      "from": [420.0, 790.0],
+      "to": [660.0, 790.0],
+      "pulse": true,
+      "active_color": "amber"
+    },
+    {
+      "kind": "callout_box",
+      "id": "box_1",
+      "rect": [80.0, 70.0, 240.0, 95.0],
+      "leader_to": [320.0, 220.0],
+      "active_color": "cyan"
+    },
+    {
+      "kind": "callout_box",
+      "id": "box_2",
+      "rect": [1480.0, 70.0, 340.0, 105.0],
+      "leader_to": [1260.0, 280.0],
+      "active_color": "amber"
+    },
+    {
+      "kind": "callout_box",
+      "id": "box_3",
+      "rect": [140.0, 890.0, 310.0, 95.0],
+      "leader_to": [460.0, 740.0],
+      "active_color": "crimson"
+    },
+    {
+      "kind": "callout_box",
+      "id": "box_4",
+      "rect": [1490.0, 720.0, 320.0, 100.0],
+      "leader_to": [1280.0, 620.0],
+      "active_color": "cyan"
+    }
+  ],
+  "actors": [
+    {
+      "id": "engineer_01",
+      "base_pos": [320.0, 860.0],
+      "height": 240.0,
+      "facing": 1.0,
+      "scarf_len": 120.0,
+      "has_blade": false,
+      "accent": "cyan",
+      "actions": [
+        { "t_start": 0.0, "t_end": 1.2, "action": "idle" },
+        { "t_start": 1.2, "t_end": 2.4, "action": "dash", "to": [760.0, 860.0], "lean": 0.38 },
+        { "t_start": 2.4, "t_end": 3.4, "action": "crouch", "depth": 0.32 },
+        { "t_start": 3.4, "t_end": 4.6, "action": "jump_arc", "to": [1180.0, 860.0], "apex_height": 210.0, "squash": 0.28 },
+        { "t_start": 4.6, "t_end": 5.8, "action": "idle" },
+        { "t_start": 5.8, "t_end": 7.0, "action": "dash", "to": [1540.0, 860.0], "lean": 0.4 },
+        { "t_start": 7.0, "t_end": 8.0, "action": "crouch", "depth": 0.35 },
+        { "t_start": 8.0, "t_end": 9.2, "action": "jump_arc", "to": [980.0, 860.0], "apex_height": 180.0, "squash": 0.25 },
+        { "t_start": 9.2, "t_end": 10.0, "action": "idle" }
+      ]
+    }
+  ]
+}

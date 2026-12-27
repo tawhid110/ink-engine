@@ -1,0 +1,445 @@
+{
+  "title": "Part 7 — Bilingual Immune Response Explainer (DSL)",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 5.0,
+  "theme": "kurzgesagt_vector",
+  "ground_y": 840.0,
+  "camera": [
+    {
+      "t_start": 0.0,
+      "t_end": 1.4,
+      "target": [
+        960.0,
+        540.0
+      ],
+      "zoom": 0.9,
+      "shake": 0.0,
+      "easing": "ease_in_out"
+    },
+    {
+      "t_start": 1.4,
+      "t_end": 3.1999998,
+      "target": [
+        960.0,
+        540.0
+      ],
+      "zoom": 1.18,
+      "shake": 0.0,
+      "easing": "ease_out"
+    },
+    {
+      "t_start": 3.2,
+      "t_end": 5.0,
+      "target": [
+        960.0,
+        610.0
+      ],
+      "zoom": 1.12,
+      "shake": 10.0,
+      "easing": "ease_in_out"
+    }
+  ],
+  "schematics": [
+    {
+      "kind": "vessel",
+      "id": "blood_vessel",
+      "points": [
+        [
+          -80.0,
+          210.0
+        ],
+        [
+          640.0,
+          185.0
+        ],
+        [
+          1280.0,
+          230.0
+        ],
+        [
+          2000.0,
+          200.0
+        ]
+      ],
+      "radius": 86.0,
+      "active_color": "crimson",
+      "flow_speed": 170.0
+    },
+    {
+      "kind": "tissue_layer",
+      "id": "epithelium",
+      "rect": [
+        0.0,
+        740.0,
+        1920.0,
+        260.0
+      ],
+      "rows": 3,
+      "active_color": "coral",
+      "breach_x": 960.0,
+      "breach_width": 280.0
+    },
+    {
+      "kind": "cutaway_lens",
+      "id": "scope_lens",
+      "center": [
+        960.0,
+        525.0
+      ],
+      "radius": 300.0,
+      "label": "400x",
+      "active_color": "cyan"
+    },
+    {
+      "kind": "waveform",
+      "id": "immune_wave",
+      "rect": [
+        1450.0,
+        80.0,
+        370.0,
+        108.0
+      ],
+      "freq_hz": 3.4,
+      "label": "CYTOKINE SIGNAL",
+      "active_color": "cyan",
+      "spike_at": 4.01
+    },
+    {
+      "kind": "callout_box",
+      "id": "dsl_callout_1",
+      "rect": [
+        90.0,
+        80.0,
+        360.0,
+        126.0
+      ],
+      "title": "IMMUNE ALERT",
+      "lines": [
+        "Tissue breach detected",
+        "রোগ প্রতিরোধ সক্রিয়"
+      ],
+      "leader_to": [
+        960.0,
+        610.0
+      ],
+      "active_color": "cyan"
+    }
+  ],
+  "actors": [],
+  "bio_agents": [
+    {
+      "id": "rbc_1",
+      "kind": "rbc",
+      "pos": [
+        -20.0,
+        194.0
+      ],
+      "radius": 28.0,
+      "color": null,
+      "expressive": false,
+      "seed": 11,
+      "break_event": null,
+      "actions": [
+        {
+          "action": "flow_along",
+          "t_start": 0.0,
+          "t_end": 1.4,
+          "points": [
+            [
+              -80.0,
+              192.0
+            ],
+            [
+              640.0,
+              167.0
+            ],
+            [
+              1280.0,
+              212.0
+            ],
+            [
+              2000.0,
+              182.0
+            ]
+          ],
+          "spin_deg_s": 42.0
+        },
+        {
+          "action": "flow_along",
+          "t_start": 1.4,
+          "t_end": 3.1999998,
+          "points": [
+            [
+              -80.0,
+              194.0
+            ],
+            [
+              640.0,
+              169.0
+            ],
+            [
+              1280.0,
+              214.0
+            ],
+            [
+              2000.0,
+              184.0
+            ]
+          ],
+          "spin_deg_s": 42.0
+        }
+      ]
+    },
+    {
+      "id": "rbc_2",
+      "kind": "rbc",
+      "pos": [
+        120.0,
+        228.0
+      ],
+      "radius": 26.0,
+      "color": null,
+      "expressive": false,
+      "seed": 22,
+      "break_event": null,
+      "actions": [
+        {
+          "action": "flow_along",
+          "t_start": 0.0,
+          "t_end": 1.4,
+          "points": [
+            [
+              -80.0,
+              230.0
+            ],
+            [
+              640.0,
+              205.0
+            ],
+            [
+              1280.0,
+              250.0
+            ],
+            [
+              2000.0,
+              220.0
+            ]
+          ],
+          "spin_deg_s": -36.0
+        },
+        {
+          "action": "flow_along",
+          "t_start": 3.2,
+          "t_end": 5.0,
+          "points": [
+            [
+              -80.0,
+              228.0
+            ],
+            [
+              640.0,
+              203.0
+            ],
+            [
+              1280.0,
+              248.0
+            ],
+            [
+              2000.0,
+              218.0
+            ]
+          ],
+          "spin_deg_s": -40.0
+        }
+      ]
+    },
+    {
+      "id": "platelet_1",
+      "kind": "platelet",
+      "pos": [
+        60.0,
+        216.0
+      ],
+      "radius": 19.0,
+      "color": null,
+      "expressive": false,
+      "seed": 33,
+      "break_event": null,
+      "actions": [
+        {
+          "action": "flow_along",
+          "t_start": 0.0,
+          "t_end": 1.4,
+          "points": [
+            [
+              -80.0,
+              214.0
+            ],
+            [
+              640.0,
+              189.0
+            ],
+            [
+              1280.0,
+              234.0
+            ],
+            [
+              2000.0,
+              204.0
+            ]
+          ],
+          "spin_deg_s": 65.0
+        }
+      ]
+    },
+    {
+      "id": "bac_invader",
+      "kind": "bacterium",
+      "pos": [
+        960.0,
+        610.0
+      ],
+      "radius": 44.0,
+      "color": null,
+      "expressive": true,
+      "seed": 44,
+      "break_event": {
+        "mode": "rupture",
+        "crack_at": 2.65,
+        "break_at": 4.01,
+        "impact_point": [
+          0.2,
+          -0.2
+        ],
+        "shard_count": 18,
+        "force": 1.25,
+        "seed": 707
+      },
+      "actions": []
+    },
+    {
+      "id": "virus_1",
+      "kind": "virus",
+      "pos": [
+        1120.0,
+        415.0
+      ],
+      "radius": 32.0,
+      "color": null,
+      "expressive": false,
+      "seed": 55,
+      "break_event": null,
+      "actions": []
+    },
+    {
+      "id": "neutro_1",
+      "kind": "neutrophil",
+      "pos": [
+        655.0,
+        515.0
+      ],
+      "radius": 48.0,
+      "color": null,
+      "expressive": true,
+      "seed": 66,
+      "break_event": null,
+      "actions": [
+        {
+          "action": "crawl_to",
+          "t_start": 0.0,
+          "t_end": 1.4,
+          "to": [
+            825.0,
+            610.0
+          ],
+          "wobble": 0.85
+        },
+        {
+          "action": "degranulate",
+          "t_start": 1.4,
+          "t_end": 3.1999998,
+          "target": [
+            960.0,
+            610.0
+          ],
+          "count": 16
+        }
+      ]
+    },
+    {
+      "id": "macro_1",
+      "kind": "macrophage",
+      "pos": [
+        1275.0,
+        565.0
+      ],
+      "radius": 56.0,
+      "color": null,
+      "expressive": true,
+      "seed": 77,
+      "break_event": null,
+      "actions": [
+        {
+          "action": "engulf",
+          "t_start": 3.2,
+          "t_end": 5.0,
+          "target": [
+            998.0,
+            622.0
+          ],
+          "reach": 44.0
+        }
+      ]
+    },
+    {
+      "id": "ab_1",
+      "kind": "antibody",
+      "pos": [
+        900.0,
+        370.0
+      ],
+      "radius": 25.0,
+      "color": null,
+      "expressive": false,
+      "seed": 88,
+      "break_event": null,
+      "actions": [
+        {
+          "action": "bind",
+          "t_start": 1.4,
+          "t_end": 3.1999998,
+          "target": [
+            948.0,
+            578.0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lymph_1",
+      "kind": "lymphocyte",
+      "pos": [
+        545.0,
+        405.0
+      ],
+      "radius": 34.0,
+      "color": null,
+      "expressive": false,
+      "seed": 99,
+      "break_event": null,
+      "actions": [
+        {
+          "action": "divide",
+          "t_start": 1.4,
+          "t_end": 3.1999998,
+          "split_offset": [
+            68.0,
+            -18.0
+          ]
+        }
+      ]
+    }
+  ]
+}

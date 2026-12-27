@@ -1,0 +1,3205 @@
+use crate::backdrop;
+use crate::bio;
+use crate::character;
+use crate::fracture;
+use crate::ink::{
+    apply_impact_flash, build_rim_shadow_poly, draw_shaded_polygon,
+    draw_shaded_polygon_with_path, draw_speed_lines, draw_theme_stroke, BackdropCache,
+    GlowScratch, ThemeConfig,
+};
+use crate::physics::{
+    eval_easing, eval_kinematic_state_pub, evaluate_actor_pose, evaluate_camera, CameraState,
+    FrameTiming, ResolvedGait, TimelineClock, Vec2,
+};
+use crate::schema::{Easing, Scene, SchematicNode, Theme};
+use crate::subtitles::{draw_subtitles, SubtitleTrack};
+use crate::text::{FontStyle, TextRenderer};
+use crate::vfx;
+use rayon::prelude::*;
+use std::f32::consts::PI;
+use std::sync::Arc;
+use tiny_skia::{
+    Color, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect,
+    Stroke, Transform,
+};
+
+/// Shared per-worker scratch buffers for multi-core `rayon` frame rendering.
+/// Reuses one `Arc<BackdropCache>` across all threads and allocates zero per-thread `Pixmap`s.
+pub struct WorkerScratch {
+    pub cfg: ThemeConfig,
+    pub backdrop: Arc<BackdropCache>,
+    pub hatch_mask: Mask,
+    pub glow: Option<GlowScratch>,
+    pub text: TextRenderer,
+}
+
+impl WorkerScratch {
+    pub fn new(
+        out_w: u32,
+        out_h: u32,
+        theme: Theme,
+        backdrop: Arc<BackdropCache>,
+    ) -> Self {
+        let cfg = ThemeConfig::for_theme(theme);
+        let hatch_mask = Mask::new(out_w, out_h).expect("valid hatch mask resolution");
+        let glow = cfg
+            .glow_gain
+            .map(|_| GlowScratch::new((out_w / 2).max(1), (out_h / 2).max(1)));
+        let text = TextRenderer::new();
+        Self {
+            cfg,
+            backdrop,
+            hatch_mask,
+            glow,
+            text,
+        }
+    }
+}
+
+/// Reusable per-session render scratch buffers (eliminates per-frame backdrop, mask, glow & pixmap churn).
+pub struct RenderContext {
+    pub scratch: WorkerScratch,
+    pub pixmap: Pixmap,
+}
+
+impl RenderContext {
+    pub fn new(scene: &Scene, out_w: u32, out_h: u32, theme_override: Option<Theme>) -> Self {
+        let theme = theme_override.unwrap_or(scene.theme);
+        let cfg = ThemeConfig::for_theme(theme);
+        let preset = scene.resolved_depth_preset(theme);
+        let backdrop = Arc::new(BackdropCache::new_with_depth(out_w, out_h, &cfg, preset));
+        let scratch = WorkerScratch::new(out_w, out_h, theme, backdrop);
+        let pixmap = Pixmap::new(out_w, out_h).expect("valid output resolution");
+        Self { scratch, pixmap }
+    }
+}
+
+fn is_hud_widget(node: &SchematicNode) -> bool {
+    matches!(
+        node,
+        SchematicNode::CalloutBox { .. }
+            | SchematicNode::Waveform { .. }
+            | SchematicNode::Bracket { .. }
+            | SchematicNode::CutawayLens { .. }
+    )
+}
+
+#[allow(dead_code)]
+pub fn render_frame_into(
+    ctx: &mut RenderContext,
+    scene: &Scene,
+    clock: &TimelineClock,
+    frame: u32,
+) {
+    render_frame_into_pixmap(
+        &mut ctx.pixmap,
+        &mut ctx.scratch,
+        scene,
+        clock,
+        frame,
+        None,
+    );
+}
+
+pub fn render_frame_into_with_subtitles(
+    ctx: &mut RenderContext,
+    scene: &Scene,
+    clock: &TimelineClock,
+    frame: u32,
+    subtitles: Option<&SubtitleTrack>,
+) {
+    render_frame_into_pixmap(
+        &mut ctx.pixmap,
+        &mut ctx.scratch,
+        scene,
+        clock,
+        frame,
+        subtitles,
+    );
+}
+
+pub fn render_frame_into_pixmap(
+    pixmap: &mut Pixmap,
+    scratch: &mut WorkerScratch,
+    scene: &Scene,
+    clock: &TimelineClock,
+    frame: u32,
+    subtitles: Option<&SubtitleTrack>,
+) {
+    let out_w = pixmap.width();
+    let out_h = pixmap.height();
+    let cfg = &scratch.cfg;
+    let theme = cfg.theme;
+    let timing = clock.at_frame(frame);
+    let boil_step = (timing.real_time * 12.0).floor() as u32; // 12 FPS ("on twos") hand-drawn line boil
+
+    // Camera transform mapping scene world coordinates -> output pixels
+    let cam = evaluate_camera(scene, timing.real_time, frame, timing.in_hitstop);
+    let res_scale_x = out_w as f32 / scene.width as f32;
+    let res_scale_y = out_h as f32 / scene.height as f32;
+    let res_scale = res_scale_x.min(res_scale_y);
+
+    // 1. Blit cached static backdrop + horizontally seamless 0.35x far parallax layer
+    scratch.backdrop.apply_to_with_camera(
+        pixmap,
+        cam,
+        scene.width as f32,
+        scene.height as f32,
+        res_scale,
+    );
+
+    // 2. Clear reusable half-res glow buffer (Blueprint / Kurzgesagt)
+    if let Some(ref mut g) = scratch.glow {
+        g.clear();
+    }
+
+    let mut cam_xform = Transform::from_translate(
+        out_w as f32 * 0.5 + cam.shake_offset.x * res_scale,
+        out_h as f32 * 0.5 + cam.shake_offset.y * res_scale,
+    );
+    if cam.roll_rad.abs() > 1e-5 {
+        cam_xform = cam_xform.pre_rotate(cam.roll_rad.to_degrees());
+    }
+    cam_xform = cam_xform
+        .pre_scale(cam.zoom * res_scale, cam.zoom * res_scale)
+        .pre_translate(-cam.target.x, -cam.target.y);
+
+    let glow_xform = Transform::from_scale(0.5, 0.5).pre_concat(cam_xform);
+
+    // Pre-evaluate deterministic actor VFX once per frame (pure function of scene/real_time)
+    let actor_vfx: Vec<vfx::ActorVfxFrame> = scene
+        .actors
+        .iter()
+        .enumerate()
+        .map(|(idx, actor)| {
+            vfx::evaluate_actor_vfx(actor, idx as u32, timing.real_time, scene.fps as f32, scene.ground_y)
+        })
+        .collect();
+
+    // 3. Layered structural floor beam (camera-adaptive wide-zoom bounds — fixes BUG-04)
+    draw_ground_plane(
+        pixmap,
+        scene,
+        cfg,
+        boil_step,
+        cam,
+        res_scale,
+        out_w,
+        cam_xform,
+    );
+
+    // 4. Ground fracture cracks etched directly onto the top cap of the floor beam
+    for vf in &actor_vfx {
+        vfx::draw_ground_cracks(
+            pixmap,
+            scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+            &vf.cracks,
+            scene.ground_y,
+            cfg,
+            cam_xform,
+            glow_xform,
+        );
+    }
+
+    // 5. World mechanical schematics (pipes, chambers, arrows)
+    for (idx, node) in scene.schematics.iter().enumerate() {
+        if !is_hud_widget(node) {
+            draw_schematic_node(
+                pixmap,
+                &mut scratch.hatch_mask,
+                scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+                &mut scratch.text,
+                node,
+                idx as u32,
+                timing,
+                scene.ground_y,
+                cfg,
+                boil_step,
+                cam_xform,
+                glow_xform,
+            );
+        }
+    }
+
+    // 6. Foreshortened elliptical ground shockwaves along `ground_y`
+    for vf in &actor_vfx {
+        vfx::draw_ground_shockwaves(
+            pixmap,
+            scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+            &vf.shockwaves,
+            cfg,
+            cam_xform,
+            glow_xform,
+        );
+    }
+
+    // 6b. Canonical bio_agents rendered above Vessel/TissueLayer and behind CutawayLens/HUD
+    for (idx, agent) in scene.bio_agents.iter().enumerate() {
+        bio::draw_bio_agent(
+            pixmap,
+            scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+            agent,
+            idx as u32,
+            timing.real_time,
+            scene.ground_y,
+            cfg,
+            cam_xform,
+            glow_xform,
+        );
+    }
+
+    // 7. Actors (IK inked puppets + pre-baked Verlet scarf + FlashStep afterimages + 3-layer slash smear)
+    for (idx, actor) in scene.actors.iter().enumerate() {
+        let actor_timing = clock.actor_at_frame(idx, frame);
+        let scarf = clock.scarf_at_frame(idx, frame);
+        let pose = evaluate_actor_pose(actor, actor_timing, scarf, scene);
+        if pose.active_gait == Some(ResolvedGait::FlashStep) {
+            let min_t = pose.active_dash_start.unwrap_or(0.0);
+            let mut ghosts = Vec::with_capacity(3);
+            for lag in [0.09f32, 0.06, 0.03] {
+                let gt = actor_timing.actor_time - lag;
+                if gt >= min_t {
+                    ghosts.push(eval_kinematic_state_pub(actor, gt, scene.ground_y));
+                }
+            }
+            character::draw_flash_step_afterimages(
+                pixmap,
+                scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+                actor,
+                &pose,
+                &ghosts,
+                cfg,
+                cam_xform,
+                glow_xform,
+            );
+        }
+        character::draw_actor(
+            pixmap,
+            &mut scratch.hatch_mask,
+            scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+            actor,
+            &pose,
+            idx as u32,
+            cfg,
+            boil_step,
+            timing.real_time,
+            cam_xform,
+            glow_xform,
+        );
+    }
+
+    // 8. Layered deterministic actor VFX foreground (smoke puffs, debris, sparks, impact stars)
+    for (idx, vf) in actor_vfx.iter().enumerate() {
+        let accent = cfg.accent(scene.actors[idx].accent);
+        vfx::draw_smoke_puffs(pixmap, &vf.smoke_puffs, cfg, boil_step, cam_xform);
+        vfx::draw_debris_chips(pixmap, &vf.debris, cfg, cam_xform);
+        vfx::draw_impact_sparks(
+            pixmap,
+            scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+            &vf.sparks,
+            accent,
+            cfg,
+            cam_xform,
+            glow_xform,
+        );
+        vfx::draw_impact_stars(
+            pixmap,
+            scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+            &vf.stars,
+            accent,
+            cfg,
+            cam_xform,
+            glow_xform,
+        );
+    }
+
+    // 9. Radial anime speed lines on heavy impact beats (BEHIND HUD widgets!)
+    if let Some(impact_world) = timing.impact_center {
+        if timing.speed_lines_intensity > 0.05 {
+            let sx = (impact_world.x - cam.target.x) * cam.zoom * res_scale
+                + out_w as f32 * 0.5
+                + cam.shake_offset.x * res_scale;
+            let sy = (impact_world.y - cam.target.y) * cam.zoom * res_scale
+                + out_h as f32 * 0.5
+                + cam.shake_offset.y * res_scale;
+            let speed_col = match theme {
+                Theme::KurzgesagtVector => Color::from_rgba8(236, 242, 255, 220),
+                _ => cfg.ink,
+            };
+            draw_speed_lines(
+                pixmap,
+                Vec2::new(sx, sy),
+                timing.speed_lines_intensity,
+                speed_col,
+                frame,
+            );
+        }
+    }
+
+    // 9b. Analytical 1.25x foreground depth plane (drifting motes & far-edge silhouettes; zero extra Pixmap RAM)
+    backdrop::draw_foreground_depth_plane(
+        pixmap,
+        scratch.backdrop.preset(),
+        cfg,
+        cam,
+        timing.real_time,
+        scene.width as f32,
+        scene.height as f32,
+        res_scale,
+    );
+
+    // 10. HUD / diagram widgets rendered ON TOP of speed lines so UI labels stay razor-sharp
+    //     Render CutawayLens first so CalloutBox/Waveform/Bracket sit crisply above its bezel.
+    for (idx, node) in scene.schematics.iter().enumerate() {
+        if matches!(node, SchematicNode::CutawayLens { .. }) {
+            draw_schematic_node(
+                pixmap,
+                &mut scratch.hatch_mask,
+                scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+                &mut scratch.text,
+                node,
+                idx as u32,
+                timing,
+                scene.ground_y,
+                cfg,
+                boil_step,
+                cam_xform,
+                glow_xform,
+            );
+        }
+    }
+    let hud_xform = Transform::from_scale(res_scale, res_scale);
+    let hud_glow_xform = Transform::from_scale(0.5 * res_scale, 0.5 * res_scale);
+    for (idx, node) in scene.schematics.iter().enumerate() {
+        if is_hud_widget(node) && !matches!(node, SchematicNode::CutawayLens { .. }) {
+            if let SchematicNode::CalloutBox {
+                id,
+                rect,
+                title,
+                lines,
+                leader_to,
+                active_color,
+                t_start,
+                t_end,
+                target_id,
+            } = node
+            {
+                let (world_leader, break_at) = resolve_callout_target(
+                    scene,
+                    target_id.as_deref(),
+                    timing.real_time,
+                    *leader_to,
+                );
+                let (wipe_e, alpha) =
+                    evaluate_callout_anim(timing.real_time, *t_start, *t_end, break_at);
+                if alpha <= 0.01 {
+                    continue;
+                }
+                let mapped_leader = world_leader.map(|lt| {
+                    let s_pt = world_to_screen(Vec2::from_arr(lt), cam_xform);
+                    let inv_s = 1.0 / res_scale.max(1e-4);
+                    [s_pt.x * inv_s, s_pt.y * inv_s]
+                });
+                draw_callout_box_animated(
+                    pixmap,
+                    scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+                    &mut scratch.text,
+                    id,
+                    *rect,
+                    title.as_deref(),
+                    lines,
+                    mapped_leader,
+                    *active_color,
+                    wipe_e,
+                    alpha,
+                    cfg,
+                    hud_xform,
+                    hud_glow_xform,
+                );
+                continue;
+            }
+            let is_screen_pinned = matches!(node, SchematicNode::Waveform { .. });
+            let (nx, ngx) = if is_screen_pinned {
+                (hud_xform, hud_glow_xform)
+            } else {
+                (cam_xform, glow_xform)
+            };
+            draw_schematic_node(
+                pixmap,
+                &mut scratch.hatch_mask,
+                scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+                &mut scratch.text,
+                node,
+                idx as u32,
+                timing,
+                scene.ground_y,
+                cfg,
+                boil_step,
+                nx,
+                ngx,
+            );
+        }
+    }
+
+    // 11. Separable-blur glow composite with soft-clamp (Blueprint & Kurzgesagt)
+    if let (Some(ref mut g), Some(gain)) = (scratch.glow.as_mut(), cfg.glow_gain) {
+        g.composite_onto(pixmap, gain);
+    }
+
+    // 11b. Optional bilingual Bangla + English SRT subtitle pill (on top of scene + HUD + glow)
+    if let Some(track) = subtitles {
+        draw_subtitles(pixmap, &mut scratch.text, track, timing.real_time, cfg);
+    }
+
+    // 12. Clip entire scene cleanly inside inner picture-frame border & draw double border (fixes BUG-03)
+    scratch.backdrop.clip_and_draw_frame_border(pixmap, cfg);
+
+    // 13. 2-frame anime impact flash
+    if timing.impact_flash {
+        apply_impact_flash(pixmap, theme);
+    }
+}
+
+/// Returns the segment normal pointing toward the screen-space bottom-right shadow side
+/// (opposite consistent top-left illumination), regardless of polyline direction.
+pub fn pipe_shadow_normal(seg_dir: Vec2) -> Vec2 {
+    const SHADOW_DIR: Vec2 = Vec2::new(0.65, 0.76);
+    let n = seg_dir.perp();
+    if n.x * SHADOW_DIR.x + n.y * SHADOW_DIR.y >= 0.0 {
+        n
+    } else {
+        n.scale(-1.0)
+    }
+}
+
+fn push_cw_quad(pb: &mut PathBuilder, p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2) {
+    // Ensure positive signed area in Y-down screen space so FillRule::Winding unions cleanly.
+    let area2 = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
+    if area2 >= 0.0 {
+        pb.move_to(p0.x, p0.y);
+        pb.line_to(p1.x, p1.y);
+        pb.line_to(p2.x, p2.y);
+        pb.line_to(p3.x, p3.y);
+    } else {
+        pb.move_to(p0.x, p0.y);
+        pb.line_to(p3.x, p3.y);
+        pb.line_to(p2.x, p2.y);
+        pb.line_to(p1.x, p1.y);
+    }
+    pb.close();
+}
+
+/// Builds a unified screen-space bottom/right shadow `Path` for every pipe segment
+/// so vertical, horizontal, and angled legs all obey consistent top-left lighting.
+pub fn build_pipe_shadow_path(pts: &[Vec2], radius: f32) -> Option<Path> {
+    if pts.len() < 2 {
+        return None;
+    }
+    let n_seg = pts.len() - 1;
+    let mut dirs = Vec::with_capacity(n_seg);
+    let mut snorms = Vec::with_capacity(n_seg);
+    for w in pts.windows(2) {
+        let dir = w[1].sub(w[0]).norm();
+        dirs.push(dir);
+        snorms.push(pipe_shadow_normal(dir));
+    }
+
+    let mut pb = PathBuilder::new();
+    for i in 0..n_seg {
+        let d = dirs[i];
+        let sn = snorms[i];
+        let ext_start = if i == 0 {
+            0.0
+        } else {
+            let dot = snorms[i - 1].x * sn.x + snorms[i - 1].y * sn.y;
+            if dot > 0.25 {
+                radius * 1.05
+            } else {
+                radius * 0.42
+            }
+        };
+        let ext_end = if i == n_seg - 1 {
+            0.0
+        } else {
+            let dot = snorms[i + 1].x * sn.x + snorms[i + 1].y * sn.y;
+            if dot > 0.25 {
+                radius * 1.05
+            } else {
+                radius * 0.42
+            }
+        };
+
+        let a = pts[i].sub(d.scale(ext_start));
+        let b = pts[i + 1].add(d.scale(ext_end));
+        let inner_off = sn.scale(radius * 0.08);
+        let outer_off = sn.scale(radius * 1.18);
+        push_cw_quad(
+            &mut pb,
+            a.add(inner_off),
+            b.add(inner_off),
+            b.add(outer_off),
+            a.add(outer_off),
+        );
+    }
+    pb.finish()
+}
+
+/// Mechanical collar flange placement along a pipe polyline.
+#[derive(Debug, Clone, Copy)]
+pub struct PipeFlange {
+    pub center: Vec2,
+    pub dir: Vec2,
+    pub half_width: f32,
+    pub half_thick: f32,
+}
+
+/// Computes collar flanges near interior bends and spaced evenly along long straight spans.
+pub fn compute_pipe_flanges(pts: &[Vec2], radius: f32) -> Vec<PipeFlange> {
+    if pts.len() < 2 {
+        return Vec::new();
+    }
+    let hw = radius * 1.22;
+    let ht = (radius * 0.24).clamp(4.5, 9.0);
+    let mut flanges = Vec::new();
+    let n_seg = pts.len() - 1;
+
+    for i in 0..n_seg {
+        let a = pts[i];
+        let b = pts[i + 1];
+        let diff = b.sub(a);
+        let len = diff.len();
+        if len < 1e-3 {
+            continue;
+        }
+        let dir = diff.scale(1.0 / len);
+
+        let has_prev = i > 0;
+        let has_next = i + 1 < n_seg;
+        let bend_offset = radius * 1.25;
+
+        let mut start_clear = radius * 1.4;
+        let mut end_clear = radius * 1.4;
+
+        if has_prev && len >= radius * 3.0 {
+            flanges.push(PipeFlange {
+                center: a.add(dir.scale(bend_offset)),
+                dir,
+                half_width: hw,
+                half_thick: ht,
+            });
+            start_clear = bend_offset + radius * 2.2;
+        }
+        if has_next && len >= radius * 3.0 {
+            flanges.push(PipeFlange {
+                center: b.sub(dir.scale(bend_offset)),
+                dir,
+                half_width: hw,
+                half_thick: ht,
+            });
+            end_clear = bend_offset + radius * 2.2;
+        }
+
+        // Evenly spaced mid-span collars on long straight segments
+        let avail = len - start_clear - end_clear;
+        if avail >= 60.0 {
+            let count = (avail / 230.0).floor().max(0.0) as usize + 1;
+            let step = avail / (count + 1) as f32;
+            for k in 1..=count {
+                let d = start_clear + step * k as f32;
+                flanges.push(PipeFlange {
+                    center: a.add(dir.scale(d)),
+                    dir,
+                    half_width: hw,
+                    half_thick: ht,
+                });
+            }
+        }
+    }
+
+    flanges
+}
+
+/// Procedural meshing gear description inside a mechanical chamber.
+#[derive(Debug, Clone, Copy)]
+pub struct GearSpec {
+    pub center: Vec2,
+    pub pitch_r: f32,
+    pub teeth: u32,
+    pub angle_rad: f32,
+}
+
+/// Builds a closed trapezoidal-tooth gear polygon (`4 * teeth` vertices).
+pub fn build_gear_polygon(center: Vec2, pitch_r: f32, teeth: u32, angle_rad: f32) -> Vec<Vec2> {
+    let teeth = teeth.max(6);
+    let root_r = pitch_r * 0.86;
+    let outer_r = pitch_r * 1.14;
+    let step = (PI * 2.0) / teeth as f32;
+    let mut poly = Vec::with_capacity(teeth as usize * 4);
+    for i in 0..teeth {
+        let base = angle_rad + i as f32 * step;
+        let a0 = base;
+        let a1 = base + step * 0.16;
+        let a2 = base + step * 0.42;
+        let a3 = base + step * 0.58;
+        poly.push(center.add(Vec2::from_angle(a0).scale(root_r)));
+        poly.push(center.add(Vec2::from_angle(a1).scale(outer_r)));
+        poly.push(center.add(Vec2::from_angle(a2).scale(outer_r)));
+        poly.push(center.add(Vec2::from_angle(a3).scale(root_r)));
+    }
+    poly
+}
+
+/// Computes `1..=4` meshing gears sized cleanly to fit inside a chamber's recessed bezel.
+/// Adjacent gears share identical tooth module (`r / teeth`) and exact pitch-circle contact
+/// (`distance == r1 + r2`) with counter-rotating meshing phase.
+pub fn compute_chamber_gears(
+    center: Vec2,
+    inner_hw: f32,
+    inner_hh: f32,
+    count: u8,
+    time: f32,
+    pulse_hz: f32,
+) -> Vec<GearSpec> {
+    let count = count.min(4);
+    if count == 0 {
+        return Vec::new();
+    }
+    let speed = (pulse_hz.abs().max(0.35)) * 0.85;
+    let a0 = time * speed;
+    let min_dim = inner_hw.min(inner_hh);
+
+    let r1 = (min_dim * 0.50).max(16.0);
+    let t1 = 10u32;
+    let module = r1 / t1 as f32;
+    let t2 = 8u32;
+    let r2 = module * t2 as f32;
+
+    if count == 1 {
+        return vec![GearSpec {
+            center: Vec2::new(center.x - inner_hw * 0.36, center.y),
+            pitch_r: r1,
+            teeth: t1,
+            angle_rad: a0,
+        }];
+    }
+
+    // Primary gear anchored on lower-left inside bezel; secondary gear meshes across upper-right
+    let c1 = Vec2::new(
+        (center.x - inner_hw * 0.48).min(center.x - r1 * 0.65),
+        center.y + inner_hh * 0.14,
+    );
+    let theta12 = (-0.34f32).clamp(-0.6, 0.6);
+    let dist12 = r1 + r2;
+    let c2 = c1.add(Vec2::from_angle(theta12).scale(dist12));
+    let a2 = theta12 + PI - (a0 - theta12) * (t1 as f32 / t2 as f32) + PI / t2 as f32;
+
+    let mut out = vec![
+        GearSpec {
+            center: c1,
+            pitch_r: r1,
+            teeth: t1,
+            angle_rad: a0,
+        },
+        GearSpec {
+            center: c2,
+            pitch_r: r2,
+            teeth: t2,
+            angle_rad: a2,
+        },
+    ];
+
+    if count >= 3 {
+        let t3 = 8u32;
+        let r3 = module * t3 as f32;
+        let theta23 = 0.45f32;
+        let c3 = c2.add(Vec2::from_angle(theta23).scale(r2 + r3));
+        let a3 = theta23 + PI - (a2 - theta23) * (t2 as f32 / t3 as f32) + PI / t3 as f32;
+        out.push(GearSpec {
+            center: c3,
+            pitch_r: r3,
+            teeth: t3,
+            angle_rad: a3,
+        });
+    }
+
+    if count >= 4 {
+        let t4 = 6u32;
+        let r4 = module * t4 as f32;
+        let theta14 = -1.15f32;
+        let c4 = c1.add(Vec2::from_angle(theta14).scale(r1 + r4));
+        let a4 = theta14 + PI - (a0 - theta14) * (t1 as f32 / t4 as f32) + PI / t4 as f32;
+        out.push(GearSpec {
+            center: c4,
+            pitch_r: r4,
+            teeth: t4,
+            angle_rad: a4,
+        });
+    }
+
+    out
+}
+
+/// Evaluates CalloutBox entrance wipe (`0.18s` ease-out), exit fade (`0.18s`), and
+/// post-break target fade (`0.45s` after `break_at`). Returns `(wipe_e, alpha)`.
+pub fn evaluate_callout_anim(
+    real_time: f32,
+    t_start: Option<f32>,
+    t_end: Option<f32>,
+    break_at: Option<f32>,
+) -> (f32, f32) {
+    let wipe_e = if let Some(ts) = t_start {
+        if real_time < ts {
+            return (0.0, 0.0);
+        }
+        let u = ((real_time - ts) / 0.18).clamp(0.0, 1.0);
+        eval_easing(Easing::EaseOut, u)
+    } else {
+        1.0
+    };
+    let exit_a = if let Some(te) = t_end {
+        if real_time >= te {
+            return (0.0, 0.0);
+        }
+        let u = ((te - real_time) / 0.18).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    } else {
+        1.0
+    };
+    let break_fade = match break_at {
+        Some(ba) if real_time >= ba => (1.0 - (real_time - ba) / 0.45).clamp(0.0, 1.0),
+        _ => 1.0,
+    };
+    let alpha = (wipe_e * exit_a * break_fade).clamp(0.0, 1.0);
+    (wipe_e, alpha)
+}
+
+/// Resolves a CalloutBox's live or frozen-post-break leader endpoint and optional `break_at`.
+pub fn resolve_callout_target(
+    scene: &Scene,
+    target_id: Option<&str>,
+    real_time: f32,
+    fallback_leader: Option<[f32; 2]>,
+) -> (Option<[f32; 2]>, Option<f32>) {
+    let Some(tid) = target_id else {
+        return (fallback_leader, None);
+    };
+    if let Some(agent) = scene.bio_agents.iter().find(|a| a.id == tid) {
+        if let Some(be) = &agent.break_event {
+            if real_time >= be.break_at {
+                let frozen = bio::evaluate_bio_state(agent, be.break_at).pos;
+                return (Some([frozen.x, frozen.y]), Some(be.break_at));
+            }
+            let live = bio::evaluate_bio_state(agent, real_time).pos;
+            return (Some([live.x, live.y]), Some(be.break_at));
+        }
+        let live = bio::evaluate_bio_state(agent, real_time).pos;
+        return (Some([live.x, live.y]), None);
+    }
+    for node in &scene.schematics {
+        match node {
+            SchematicNode::GlassBottle {
+                id,
+                center,
+                break_event,
+                ..
+            }
+            | SchematicNode::Chamber {
+                id,
+                center,
+                break_event,
+                ..
+            }
+            | SchematicNode::MembraneOrb {
+                id,
+                center,
+                break_event,
+                ..
+            } if id == tid => {
+                let ba = break_event.as_ref().map(|b| b.break_at);
+                return (Some(fallback_leader.unwrap_or(*center)), ba);
+            }
+            _ => {}
+        }
+    }
+    (fallback_leader, None)
+}
+
+#[inline]
+fn with_alpha(mut c: Color, mul: f32) -> Color {
+    c.set_alpha((c.alpha() * mul).clamp(0.0, 1.0));
+    c
+}
+
+/// Draws a crisp zero-boil filled + rim-shadowed + stroked HUD panel box.
+#[allow(clippy::too_many_arguments)]
+fn draw_crisp_panel_box(
+    pixmap: &mut Pixmap,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    rim_w: f32,
+    rim_h: f32,
+    fill: Color,
+    shadow: Color,
+    border: Color,
+    border_w: f32,
+    xform: Transform,
+) {
+    let Some(rect) = Rect::from_xywh(x, y, w.max(1.0), h.max(1.0)) else {
+        return;
+    };
+    let path = PathBuilder::from_rect(rect);
+    let mut fp = Paint::default();
+    fp.set_color(fill);
+    fp.anti_alias = true;
+    pixmap.fill_path(&path, &fp, FillRule::Winding, xform, None);
+
+    let rw = rim_w.clamp(1.0, w);
+    let rh = rim_h.clamp(1.0, h);
+    let mut sp = Paint::default();
+    sp.set_color(shadow);
+    sp.anti_alias = true;
+    if let Some(rr) = Rect::from_xywh(x + w - rw, y, rw, h) {
+        pixmap.fill_path(&PathBuilder::from_rect(rr), &sp, FillRule::Winding, xform, None);
+    }
+    if let Some(br) = Rect::from_xywh(x, y + h - rh, w, rh) {
+        pixmap.fill_path(&PathBuilder::from_rect(br), &sp, FillRule::Winding, xform, None);
+    }
+
+    let mut bp = Paint::default();
+    bp.set_color(border);
+    bp.anti_alias = true;
+    let st = Stroke {
+        width: border_w,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+    pixmap.stroke_path(&path, &bp, &st, xform, None);
+}
+
+/// Renders a zero-boil `CalloutBox` with smooth horizontal wipe entrance and alpha fade.
+#[allow(clippy::too_many_arguments)]
+fn draw_callout_box_animated(
+    pixmap: &mut Pixmap,
+    mut glow_buf: Option<&mut Pixmap>,
+    text: &mut TextRenderer,
+    id: &str,
+    rect: [f32; 4],
+    title: Option<&str>,
+    lines: &[String],
+    leader_to: Option<[f32; 2]>,
+    active_color: crate::schema::AccentColor,
+    wipe_e: f32,
+    alpha: f32,
+    cfg: &ThemeConfig,
+    xform: Transform,
+    glow_xform: Transform,
+) {
+    let [x, y, w, h] = rect;
+    let accent = with_alpha(cfg.accent(active_color), alpha);
+    let vis_w = (w * (0.12 + 0.88 * wipe_e)).max(12.0);
+    let vis_h = (h * (0.94 + 0.06 * wipe_e)).max(12.0);
+    let vis_y = y + (h - vis_h) * 0.5;
+
+    // Leader line rendered crisply with zero line boil
+    if let Some(lt) = leader_to {
+        let target = Vec2::from_arr(lt);
+        let anchor_left = target.x < x + vis_w * 0.5;
+        let attach = Vec2::new(if anchor_left { x } else { x + vis_w }, vis_y + vis_h * 0.5);
+        let elbow = Vec2::new(
+            if anchor_left { x - 34.0 } else { x + vis_w + 34.0 },
+            vis_y + vis_h * 0.5,
+        );
+        let mut lpb = PathBuilder::new();
+        lpb.move_to(attach.x, attach.y);
+        lpb.line_to(elbow.x, elbow.y);
+        lpb.line_to(target.x, target.y);
+        if let Some(lp) = lpb.finish() {
+            let mut lpaint = Paint::default();
+            lpaint.set_color(accent);
+            lpaint.anti_alias = true;
+            let lst = Stroke {
+                width: 2.6,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            };
+            pixmap.stroke_path(&lp, &lpaint, &lst, xform, None);
+        }
+        if let Some(ring) = PathBuilder::from_circle(target.x, target.y, 9.5) {
+            let mut rp = Paint::default();
+            rp.set_color(with_alpha(cfg.panel_fill, alpha));
+            rp.anti_alias = true;
+            pixmap.fill_path(&ring, &rp, FillRule::Winding, xform, None);
+            let mut sp = Paint::default();
+            sp.set_color(accent);
+            sp.anti_alias = true;
+            let st = Stroke {
+                width: 2.6,
+                ..Stroke::default()
+            };
+            pixmap.stroke_path(&ring, &sp, &st, xform, None);
+        }
+        if let Some(dot) = PathBuilder::from_circle(target.x, target.y, 4.4) {
+            let mut p = Paint::default();
+            p.set_color(accent);
+            p.anti_alias = true;
+            pixmap.fill_path(&dot, &p, FillRule::Winding, xform, None);
+            if let Some(gb) = glow_buf.as_deref_mut() {
+                gb.fill_path(&dot, &p, FillRule::Winding, glow_xform, None);
+            }
+        }
+    }
+
+    draw_crisp_panel_box(
+        pixmap,
+        x,
+        vis_y,
+        vis_w,
+        vis_h,
+        (vis_w * 0.16).min(36.0),
+        (vis_h * 0.18).min(24.0),
+        with_alpha(cfg.panel_fill, alpha),
+        with_alpha(cfg.panel_shadow, alpha),
+        with_alpha(cfg.ink_soft, alpha),
+        2.6,
+        xform,
+    );
+
+    // Top accent header strip
+    let header_h = (vis_h * 0.30).clamp(20.0, 36.0);
+    if let Some(hr) = Rect::from_xywh(x + 1.5, vis_y + 1.5, (vis_w - 3.0).max(1.0), header_h) {
+        let mut hp = Paint::default();
+        hp.set_color(accent);
+        hp.anti_alias = true;
+        pixmap.fill_path(&PathBuilder::from_rect(hr), &hp, FillRule::Winding, xform, None);
+    }
+    let mut div_pb = PathBuilder::new();
+    div_pb.move_to(x, vis_y + header_h + 1.5);
+    div_pb.line_to(x + vis_w, vis_y + header_h + 1.5);
+    if let Some(dp) = div_pb.finish() {
+        let mut dpaint = Paint::default();
+        dpaint.set_color(with_alpha(cfg.ink, alpha));
+        dpaint.anti_alias = true;
+        pixmap.stroke_path(
+            &dp,
+            &dpaint,
+            &Stroke {
+                width: 1.8,
+                ..Stroke::default()
+            },
+            xform,
+            None,
+        );
+    }
+
+    if wipe_e < 0.25 {
+        return;
+    }
+
+    let scale = xform.sx.max(0.05);
+    let max_x = world_to_screen(Vec2::new(x + vis_w - 10.0, vis_y), xform).x;
+    let title_text = title
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| id.replace('_', " ").to_uppercase());
+    let title_px = (header_h * 0.56 * scale).clamp(9.0, 48.0);
+    let title_pos = world_to_screen(Vec2::new(x + 14.0, vis_y + 1.5 + header_h * 0.72), xform);
+    text.draw_text(
+        pixmap,
+        FontStyle::Bold,
+        &title_text,
+        title_pos.x,
+        title_pos.y,
+        title_px,
+        with_alpha(contrast_text_on(cfg.accent(active_color)), alpha),
+        Some(max_x),
+    );
+
+    if !lines.is_empty() {
+        let body_top = vis_y + header_h + 10.0;
+        let body_h = (vis_h - header_h - 16.0).max(18.0);
+        let line_step = (body_h / lines.len().max(1) as f32).clamp(18.0, 32.0);
+        let body_px = (line_step * 0.62 * scale).clamp(8.5, 36.0);
+        let body_col = with_alpha(panel_text_color(cfg), alpha);
+        for (row, line) in lines.iter().enumerate() {
+            let ly = body_top + line_step * (row as f32 + 0.68);
+            if ly > vis_y + vis_h - 4.0 {
+                break;
+            }
+            if vis_w > 40.0 {
+                if let Some(pip) = PathBuilder::from_circle(x + 16.0, ly - line_step * 0.22, 3.0) {
+                    let mut pp = Paint::default();
+                    pp.set_color(accent);
+                    pp.anti_alias = true;
+                    pixmap.fill_path(&pip, &pp, FillRule::Winding, xform, None);
+                }
+            }
+            let lpos = world_to_screen(Vec2::new(x + 28.0, ly), xform);
+            text.draw_text(
+                pixmap,
+                FontStyle::Regular,
+                line,
+                lpos.x,
+                lpos.y,
+                body_px,
+                body_col,
+                Some(max_x),
+            );
+        }
+    }
+}
+
+/// Evaluates a normalized oscilloscope sample in `[-1.0, 1.0]` at horizontal coordinate `u` (`0..=1`).
+/// Sums localized Gaussian ringing shockwaves across all event timestamps in `spikes`.
+pub fn evaluate_waveform_sample_multi(u: f32, time: f32, freq_hz: f32, spikes: &[f32]) -> f32 {
+    let base = (u * freq_hz * PI * 2.0 - time * (freq_hz * 1.6 + 2.0)).sin() * 0.27
+        + (u * freq_hz * PI * 4.7 - time * 7.5 + 1.1).sin() * 0.08;
+
+    let mut spike = 0.0f32;
+    for &t0 in spikes {
+        let dt = time - t0;
+        if (-0.05..=1.25).contains(&dt) {
+            let env = if dt < 0.0 {
+                ((dt + 0.05) / 0.05).clamp(0.0, 1.0).powi(2)
+            } else {
+                (-dt * 3.1).exp()
+            };
+            let packet_center = (0.5 + dt * 0.42).clamp(0.18, 0.88);
+            let du = u - packet_center;
+            let gauss = (-(du * du) / (2.0 * 0.14 * 0.14)).exp();
+            let ring = (u * freq_hz * PI * 7.2 - dt * 36.0).sin();
+            spike += env * gauss * ring * 0.92;
+        }
+    }
+
+    (base + spike).clamp(-0.98, 0.98)
+}
+
+/// Evaluates a normalized oscilloscope sample in `[-1.0, 1.0]` at horizontal coordinate `u` (`0..=1`).
+/// Legacy single-spike wrapper delegating to `evaluate_waveform_sample_multi`.
+#[allow(dead_code)]
+pub fn evaluate_waveform_sample(u: f32, time: f32, freq_hz: f32, spike_at: Option<f32>) -> f32 {
+    match spike_at {
+        Some(t0) => evaluate_waveform_sample_multi(u, time, freq_hz, &[t0]),
+        None => evaluate_waveform_sample_multi(u, time, freq_hz, &[]),
+    }
+}
+
+fn color_lum(c: Color) -> f32 {
+    0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()
+}
+
+fn contrast_text_on(bg: Color) -> Color {
+    if color_lum(bg) > 0.50 {
+        Color::from_rgba8(20, 22, 26, 255)
+    } else {
+        Color::from_rgba8(248, 251, 255, 255)
+    }
+}
+
+fn panel_text_color(cfg: &ThemeConfig) -> Color {
+    match cfg.theme {
+        Theme::Blueprint | Theme::KurzgesagtVector => Color::from_rgba8(232, 242, 255, 255),
+        Theme::Engraving | Theme::TintedEngraving => cfg.ink,
+    }
+}
+
+fn world_to_screen(p: Vec2, xform: Transform) -> Vec2 {
+    Vec2::new(
+        xform.sx * p.x + xform.kx * p.y + xform.tx,
+        xform.ky * p.x + xform.sy * p.y + xform.ty,
+    )
+}
+
+fn pipe_highlight_color(cfg: &ThemeConfig) -> Color {
+    match cfg.theme {
+        Theme::Engraving => Color::from_rgba8(255, 252, 244, 215),
+        Theme::Blueprint => Color::from_rgba8(160, 232, 255, 195),
+        Theme::TintedEngraving => Color::from_rgba8(232, 240, 238, 195),
+        Theme::KurzgesagtVector => Color::from_rgba8(190, 252, 255, 220),
+    }
+}
+
+fn build_beveled_rect_poly(center: Vec2, hw: f32, hh: f32, bevel: f32) -> [Vec2; 8] {
+    [
+        Vec2::new(center.x - hw + bevel, center.y - hh),
+        Vec2::new(center.x + hw - bevel, center.y - hh),
+        Vec2::new(center.x + hw, center.y - hh + bevel),
+        Vec2::new(center.x + hw, center.y + hh - bevel),
+        Vec2::new(center.x + hw - bevel, center.y + hh),
+        Vec2::new(center.x - hw + bevel, center.y + hh),
+        Vec2::new(center.x - hw, center.y + hh - bevel),
+        Vec2::new(center.x - hw, center.y - hh + bevel),
+    ]
+}
+
+fn draw_poly_fill(pixmap: &mut Pixmap, poly: &[Vec2], color: Color, xform: Transform) {
+    if poly.len() < 3 {
+        return;
+    }
+    let mut pb = PathBuilder::new();
+    pb.move_to(poly[0].x, poly[0].y);
+    for p in &poly[1..] {
+        pb.line_to(p.x, p.y);
+    }
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut p = Paint::default();
+        p.set_color(color);
+        p.anti_alias = true;
+        pixmap.fill_path(&path, &p, FillRule::Winding, xform, None);
+    }
+}
+
+fn draw_poly_stroke(
+    pixmap: &mut Pixmap,
+    poly: &[Vec2],
+    color: Color,
+    width: f32,
+    xform: Transform,
+) {
+    if poly.len() < 3 {
+        return;
+    }
+    let mut pb = PathBuilder::new();
+    pb.move_to(poly[0].x, poly[0].y);
+    for p in &poly[1..] {
+        pb.line_to(p.x, p.y);
+    }
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut p = Paint::default();
+        p.set_color(color);
+        p.anti_alias = true;
+        let st = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(&path, &p, &st, xform, None);
+    }
+}
+
+fn draw_bolt(
+    pixmap: &mut Pixmap,
+    center: Vec2,
+    radius: f32,
+    fill: Color,
+    ink: Color,
+    xform: Transform,
+) {
+    if let Some(circle) = PathBuilder::from_circle(center.x, center.y, radius) {
+        let mut fp = Paint::default();
+        fp.set_color(fill);
+        fp.anti_alias = true;
+        pixmap.fill_path(&circle, &fp, FillRule::Winding, xform, None);
+
+        let mut sp = Paint::default();
+        sp.set_color(ink);
+        sp.anti_alias = true;
+        let st = Stroke {
+            width: 1.4,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(&circle, &sp, &st, xform, None);
+    }
+    let d = radius * 0.65;
+    let mut slot = PathBuilder::new();
+    slot.move_to(center.x - d, center.y - d * 0.6);
+    slot.line_to(center.x + d, center.y + d * 0.6);
+    if let Some(p) = slot.finish() {
+        let mut sp = Paint::default();
+        let mut sc = ink;
+        sc.set_alpha(sc.alpha() * 0.72);
+        sp.set_color(sc);
+        sp.anti_alias = true;
+        let st = Stroke {
+            width: 1.2,
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(&p, &sp, &st, xform, None);
+    }
+}
+
+fn draw_arc_segment(
+    pixmap: &mut Pixmap,
+    center: Vec2,
+    radius: f32,
+    a_start: f32,
+    a_end: f32,
+    color: Color,
+    width: f32,
+    xform: Transform,
+) {
+    let steps = 10usize;
+    let mut pb = PathBuilder::new();
+    for i in 0..=steps {
+        let u = i as f32 / steps as f32;
+        let a = a_start + (a_end - a_start) * u;
+        let p = center.add(Vec2::from_angle(a).scale(radius));
+        if i == 0 {
+            pb.move_to(p.x, p.y);
+        } else {
+            pb.line_to(p.x, p.y);
+        }
+    }
+    if let Some(path) = pb.finish() {
+        let mut p = Paint::default();
+        p.set_color(color);
+        p.anti_alias = true;
+        let st = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(&path, &p, &st, xform, None);
+    }
+}
+/// Computes uniform-width pipe outer polygon and lower 2-tone shadow band polygon
+/// with mitered inner corners and chamfered outer elbows (fixes BUG-05).
+pub fn build_pipe_geometry(pts: &[Vec2], radius: f32) -> (Vec<Vec2>, Vec<Vec2>) {
+    if pts.len() < 2 {
+        return (Vec::new(), Vec::new());
+    }
+    let n_seg = pts.len() - 1;
+    let mut dirs = Vec::with_capacity(n_seg);
+    let mut lens = Vec::with_capacity(n_seg);
+    let mut norms = Vec::with_capacity(n_seg);
+    for w in pts.windows(2) {
+        let diff = w[1].sub(w[0]);
+        let len = diff.len().max(1e-4);
+        let dir = diff.scale(1.0 / len);
+        dirs.push(dir);
+        lens.push(len);
+        norms.push(dir.perp());
+    }
+
+    let pos_wall = offset_pipe_side(pts, &dirs, &lens, &norms, radius);
+    let neg_wall = offset_pipe_side(pts, &dirs, &lens, &norms, -radius);
+    let mid_wall = offset_pipe_side(pts, &dirs, &lens, &norms, radius * 0.08);
+
+    let mut outer_poly = pos_wall.clone();
+    outer_poly.extend(neg_wall.iter().rev().copied());
+
+    let mut shadow_poly = pos_wall;
+    shadow_poly.extend(mid_wall.iter().rev().copied());
+
+    (outer_poly, shadow_poly)
+}
+
+fn offset_pipe_side(
+    pts: &[Vec2],
+    dirs: &[Vec2],
+    lens: &[f32],
+    norms: &[Vec2],
+    signed_offset: f32,
+) -> Vec<Vec2> {
+    let mut out = Vec::with_capacity(pts.len() + 2);
+    let r_abs = signed_offset.abs();
+    let sign = if signed_offset >= 0.0 { 1.0 } else { -1.0 };
+
+    // Start endpoint
+    out.push(pts[0].add(norms[0].scale(signed_offset)));
+
+    for i in 1..pts.len() - 1 {
+        let d0 = dirs[i - 1];
+        let d1 = dirs[i];
+        let n0 = norms[i - 1];
+        let n1 = norms[i];
+        let p = pts[i];
+
+        if r_abs < 1e-4 {
+            out.push(p);
+            continue;
+        }
+
+        let m_sum = n0.add(n1);
+        if m_sum.len() < 1e-4 {
+            // 180-degree reversal fallback: bevel cleanly
+            out.push(p.add(n0.scale(signed_offset)));
+            out.push(p.add(n1.scale(signed_offset)));
+            continue;
+        }
+
+        let m = m_sum.norm();
+        let cos_half = (m.x * n0.x + m.y * n0.y).max(0.25);
+        let max_miter = r_abs * 2.2;
+        let miter_len = (r_abs / cos_half).min(max_miter);
+        let miter_pt = p.add(m.scale(sign * miter_len));
+
+        // In Y-down screen space: turn > 0 means +n is inner corner, -n is outer corner
+        let turn = d0.x * d1.y - d0.y * d1.x;
+        let is_outer = (turn > 0.0 && sign < 0.0) || (turn < 0.0 && sign > 0.0);
+
+        if is_outer && cos_half < 0.85 {
+            // Crisp beveled industrial elbow on outer corner while preserving exact 2r leg width
+            let min_leg = lens[i - 1].min(lens[i]);
+            let bevel = (r_abs * 0.42).min(min_leg * 0.35);
+            out.push(miter_pt.sub(d0.scale(bevel)));
+            out.push(miter_pt.add(d1.scale(bevel)));
+        } else {
+            out.push(miter_pt);
+        }
+    }
+
+    // End endpoint
+    let last_seg = norms.len() - 1;
+    out.push(pts[pts.len() - 1].add(norms[last_seg].scale(signed_offset)));
+    out
+}
+
+/// Renders the layered structural floor beam dynamically across the entire active camera viewport (BUG-04).
+#[allow(clippy::too_many_arguments)]
+fn draw_ground_plane(
+    pixmap: &mut Pixmap,
+    scene: &Scene,
+    cfg: &ThemeConfig,
+    boil_step: u32,
+    cam: CameraState,
+    res_scale: f32,
+    out_w: u32,
+    xform: Transform,
+) {
+    let scale = (cam.zoom * res_scale).max(0.05);
+    let half_vis_w = (out_w as f32 * 0.5 + cam.shake_offset.x.abs() * res_scale) / scale;
+    let x_min = cam.target.x - half_vis_w - 240.0;
+    let x_max = cam.target.x + half_vis_w + 240.0;
+    let beam_w = (x_max - x_min).max(1.0);
+
+    let y = scene.ground_y;
+    let cap_h = 9.0;
+    let beam_h = 52.0;
+
+    // 1. Beam body base fill
+    if let Some(body_r) = Rect::from_xywh(x_min, y, beam_w, beam_h) {
+        let mut p = Paint::default();
+        p.set_color(cfg.ground_base);
+        p.anti_alias = false;
+        pixmap.fill_path(&PathBuilder::from_rect(body_r), &p, FillRule::Winding, xform, None);
+    }
+
+    // 2. 2-tone underside shadow band
+    if let Some(sh_r) = Rect::from_xywh(x_min, y + beam_h * 0.56, beam_w, beam_h * 0.44) {
+        let mut p = Paint::default();
+        p.set_color(cfg.ground_shadow);
+        p.anti_alias = false;
+        pixmap.fill_path(&PathBuilder::from_rect(sh_r), &p, FillRule::Winding, xform, None);
+    }
+
+    // 3. Top highlight cap rail
+    if let Some(cap_r) = Rect::from_xywh(x_min, y, beam_w, cap_h) {
+        let mut p = Paint::default();
+        p.set_color(cfg.ground_cap);
+        p.anti_alias = false;
+        pixmap.fill_path(&PathBuilder::from_rect(cap_r), &p, FillRule::Winding, xform, None);
+    }
+
+    // 4. World-locked structural seams, truss ribs & rivets (batched for speed)
+    let step = 72.0;
+    let start_x = (x_min / step).floor() * step;
+    let mut seam_pb = PathBuilder::new();
+    let mut truss_pb = PathBuilder::new();
+    let mut rivet_pb = PathBuilder::new();
+
+    let mut x = start_x;
+    let mut idx = 0i32;
+    while x <= x_max {
+        // Vertical bay seam
+        seam_pb.move_to(x, y + cap_h);
+        seam_pb.line_to(x, y + beam_h);
+
+        // Alternating V-truss struts or clean angled notches inside bay
+        let next_x = x + step;
+        if cfg.theme == Theme::KurzgesagtVector {
+            // Subtle modern diagonal stripe accent
+            truss_pb.move_to(x + 14.0, y + beam_h - 4.0);
+            truss_pb.line_to(x + 36.0, y + cap_h + 4.0);
+            truss_pb.move_to(x + 42.0, y + beam_h - 4.0);
+            truss_pb.line_to(x + 60.0, y + cap_h + 4.0);
+        } else {
+            let flip = idx.rem_euclid(2) == 0;
+            if flip {
+                truss_pb.move_to(x, y + cap_h);
+                truss_pb.line_to(next_x, y + beam_h);
+            } else {
+                truss_pb.move_to(x, y + beam_h);
+                truss_pb.line_to(next_x, y + cap_h);
+            }
+        }
+
+        // Rivet ticks along top cap rail
+        for rx in [x + 14.0, next_x - 14.0] {
+            if let Some(c) = PathBuilder::from_circle(rx, y + cap_h * 0.5, 2.2) {
+                rivet_pb.push_path(&c);
+            }
+        }
+
+        x += step;
+        idx += 1;
+    }
+
+    if let Some(truss_path) = truss_pb.finish() {
+        let mut tp = Paint::default();
+        let mut tc = cfg.ink_soft;
+        tc.set_alpha(match cfg.theme {
+            Theme::KurzgesagtVector => 0.22,
+            Theme::Blueprint => 0.45,
+            _ => 0.38,
+        });
+        tp.set_color(tc);
+        tp.anti_alias = true;
+        let ts = Stroke {
+            width: if cfg.theme == Theme::KurzgesagtVector { 3.0 } else { 1.6 },
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(&truss_path, &tp, &ts, xform, None);
+    }
+
+    if let Some(seam_path) = seam_pb.finish() {
+        let mut sp = Paint::default();
+        let mut sc = cfg.ink_soft;
+        sc.set_alpha(0.55);
+        sp.set_color(sc);
+        sp.anti_alias = true;
+        let ss = Stroke {
+            width: 1.8,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(&seam_path, &sp, &ss, xform, None);
+    }
+
+    if let Some(rivet_path) = rivet_pb.finish() {
+        let mut rp = Paint::default();
+        let mut rc = cfg.ink_soft;
+        rc.set_alpha(0.65);
+        rp.set_color(rc);
+        rp.anti_alias = true;
+        pixmap.fill_path(&rivet_path, &rp, FillRule::Winding, xform, None);
+    }
+
+    // 5. Crisp top edge, sub-cap flange seam & lower girder edge
+    let top_pts = [Vec2::new(x_min, y), Vec2::new(x_max, y)];
+    let sub_pts = [Vec2::new(x_min, y + cap_h), Vec2::new(x_max, y + cap_h)];
+    let bot_pts = [Vec2::new(x_min, y + beam_h), Vec2::new(x_max, y + beam_h)];
+
+    let top_ink = match cfg.theme {
+        Theme::KurzgesagtVector => Color::from_rgba8(186, 174, 255, 255),
+        _ => cfg.ink,
+    };
+    draw_theme_stroke(
+        pixmap, &top_pts, 4.2, 0.02, 0.02, 101, boil_step, 0.7, top_ink, cfg, xform,
+    );
+    draw_theme_stroke(
+        pixmap, &sub_pts, 2.0, 0.02, 0.02, 103, boil_step, 0.5, cfg.ink_soft, cfg, xform,
+    );
+    draw_theme_stroke(
+        pixmap, &bot_pts, 2.8, 0.02, 0.02, 105, boil_step, 0.6, cfg.ink, cfg, xform,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_schematic_node(
+    pixmap: &mut Pixmap,
+    scratch_mask: &mut Mask,
+    mut glow_buf: Option<&mut Pixmap>,
+    text: &mut TextRenderer,
+    node: &SchematicNode,
+    idx: u32,
+    timing: FrameTiming,
+    ground_y: f32,
+    cfg: &ThemeConfig,
+    boil_step: u32,
+    xform: Transform,
+    glow_xform: Transform,
+) {
+    match node {
+        SchematicNode::Pipe {
+            points,
+            radius,
+            flow_speed,
+            active_color,
+            hatch,
+            ..
+        } => {
+            if points.len() < 2 {
+                return;
+            }
+            let pts: Vec<Vec2> = points.iter().map(|p| Vec2::from_arr(*p)).collect();
+            let accent = cfg.accent(*active_color);
+
+            // 1. Uniform-width mitered/beveled pipe geometry (BUG-05) + consistent screen-space
+            //    bottom/right shadow quads (top-left illumination regardless of polyline direction).
+            let (poly, _legacy_shadow) = build_pipe_geometry(&pts, *radius);
+            let shadow_path = build_pipe_shadow_path(&pts, *radius);
+            draw_shaded_polygon_with_path(
+                pixmap,
+                scratch_mask,
+                &poly,
+                cfg.pipe_fill,
+                Some(cfg.pipe_shadow),
+                shadow_path.as_ref(),
+                cfg.ink_soft,
+                if *hatch { 12.0 } else { 0.0 },
+                false,
+                3.2,
+                1000 + idx * 17,
+                boil_step,
+                cfg,
+                xform,
+            );
+
+            // 2. Crisp thin specular highlight line along the top-left lit edge of each segment
+            let hi_col = pipe_highlight_color(cfg);
+            let hi_w = (*radius * 0.13).clamp(1.8, 3.6);
+            let n_seg = pts.len() - 1;
+            let mut hi_pb = PathBuilder::new();
+            for i in 0..n_seg {
+                let a = pts[i];
+                let b = pts[i + 1];
+                let diff = b.sub(a);
+                let len = diff.len();
+                if len < *radius * 1.4 {
+                    continue;
+                }
+                let dir = diff.scale(1.0 / len);
+                let lit_n = pipe_shadow_normal(dir).scale(-1.0);
+                let trim_a = if i == 0 { *radius * 0.25 } else { *radius * 0.50 };
+                let trim_b = if i + 1 == n_seg {
+                    *radius * 0.25
+                } else {
+                    *radius * 0.50
+                };
+                let p0 = a.add(dir.scale(trim_a)).add(lit_n.scale(*radius * 0.66));
+                let p1 = b.sub(dir.scale(trim_b)).add(lit_n.scale(*radius * 0.66));
+                if p1.sub(p0).len() > 2.0 {
+                    hi_pb.move_to(p0.x, p0.y);
+                    hi_pb.line_to(p1.x, p1.y);
+                }
+            }
+            if let Some(hi_path) = hi_pb.finish() {
+                let mut hp = Paint::default();
+                hp.set_color(hi_col);
+                hp.anti_alias = true;
+                let hs = Stroke {
+                    width: hi_w,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(&hi_path, &hp, &hs, xform, None);
+            }
+
+            // 3. Mechanical collar flanges with rivets/bolts at bends and along straight spans
+            let flanges = compute_pipe_flanges(&pts, *radius);
+            let bolt_r = (*radius * 0.105).clamp(2.2, 3.6);
+            for fl in &flanges {
+                let sn = pipe_shadow_normal(fl.dir);
+                let half_t = fl.dir.scale(fl.half_thick);
+                let half_w = sn.scale(fl.half_width);
+                let c = fl.center;
+
+                let collar = [
+                    c.sub(half_t).sub(half_w),
+                    c.add(half_t).sub(half_w),
+                    c.add(half_t).add(half_w),
+                    c.sub(half_t).add(half_w),
+                ];
+                let sh_band = [
+                    c.sub(half_t).add(sn.scale(fl.half_width * 0.08)),
+                    c.add(half_t).add(sn.scale(fl.half_width * 0.08)),
+                    c.add(half_t).add(half_w),
+                    c.sub(half_t).add(half_w),
+                ];
+                draw_poly_fill(pixmap, &collar, cfg.pipe_fill, xform);
+                draw_poly_fill(pixmap, &sh_band, cfg.pipe_shadow, xform);
+                draw_poly_stroke(pixmap, &collar, cfg.ink, 2.0, xform);
+
+                // Tiny bolt/rivet ticks on the two outer flange ears
+                for side in [-1.0f32, 1.0f32] {
+                    let bp = c.add(sn.scale(side * fl.half_width * 0.72));
+                    if let Some(dot) = PathBuilder::from_circle(bp.x, bp.y, bolt_r) {
+                        let mut bp_paint = Paint::default();
+                        bp_paint.set_color(cfg.ink);
+                        bp_paint.anti_alias = true;
+                        pixmap.fill_path(&dot, &bp_paint, FillRule::Winding, xform, None);
+                    }
+                }
+            }
+
+            // 4. Animated glowing flow orbs / energy beads with soft curved tails
+            if flow_speed.abs() > 0.1 {
+                let mut total_dist = 0.0f32;
+                let mut seg_lens = Vec::with_capacity(pts.len() - 1);
+                for w in pts.windows(2) {
+                    let l = w[1].sub(w[0]).len();
+                    seg_lens.push(l);
+                    total_dist += l;
+                }
+                let spacing = 88.0f32;
+                let flow_sign = flow_speed.signum();
+                let phase = (timing.real_time * *flow_speed).rem_euclid(spacing);
+                let orb_r = (*radius * 0.34).clamp(4.8, 11.5);
+                let tail_len = (*radius * 1.65).clamp(24.0, 50.0);
+
+                let mut halo_col = accent;
+                halo_col.set_alpha(halo_col.alpha() * 0.26);
+                let mut tail_col = accent;
+                tail_col.set_alpha(tail_col.alpha() * 0.45);
+                let core_col = Color::from_rgba8(255, 253, 246, 255);
+
+                let mut d = phase;
+                while d < total_dist {
+                    let head = sample_polyline(&pts, &seg_lens, d);
+
+                    // Curved comet tail trailing behind the orb along the polyline
+                    let mut tail_pb = PathBuilder::new();
+                    for step in 0..=4u32 {
+                        let u = step as f32 / 4.0;
+                        let td = (d - flow_sign * tail_len * u).clamp(0.0, total_dist);
+                        let tp = sample_polyline(&pts, &seg_lens, td);
+                        if step == 0 {
+                            tail_pb.move_to(tp.x, tp.y);
+                        } else {
+                            tail_pb.line_to(tp.x, tp.y);
+                        }
+                    }
+                    if let Some(tail_path) = tail_pb.finish() {
+                        let mut tp = Paint::default();
+                        tp.set_color(tail_col);
+                        tp.anti_alias = true;
+                        let ts = Stroke {
+                            width: orb_r * 0.95,
+                            line_cap: LineCap::Round,
+                            line_join: LineJoin::Round,
+                            ..Stroke::default()
+                        };
+                        pixmap.stroke_path(&tail_path, &tp, &ts, xform, None);
+                        if let Some(gb) = glow_buf.as_deref_mut() {
+                            let gs = Stroke {
+                                width: orb_r * 1.35,
+                                line_cap: LineCap::Round,
+                                line_join: LineJoin::Round,
+                                ..Stroke::default()
+                            };
+                            gb.stroke_path(&tail_path, &tp, &gs, glow_xform, None);
+                        }
+                    }
+
+                    // Soft outer halo
+                    if let Some(halo) = PathBuilder::from_circle(head.x, head.y, orb_r * 1.85) {
+                        let mut hp = Paint::default();
+                        hp.set_color(halo_col);
+                        hp.anti_alias = true;
+                        pixmap.fill_path(&halo, &hp, FillRule::Winding, xform, None);
+                    }
+                    // Main energy bead
+                    if let Some(bead) = PathBuilder::from_circle(head.x, head.y, orb_r) {
+                        let mut bp = Paint::default();
+                        bp.set_color(accent);
+                        bp.anti_alias = true;
+                        pixmap.fill_path(&bead, &bp, FillRule::Winding, xform, None);
+                        if matches!(cfg.theme, Theme::Engraving | Theme::TintedEngraving) {
+                            let mut rp = Paint::default();
+                            rp.set_color(cfg.ink);
+                            rp.anti_alias = true;
+                            let rs = Stroke {
+                                width: 1.4,
+                                ..Stroke::default()
+                            };
+                            pixmap.stroke_path(&bead, &rp, &rs, xform, None);
+                        }
+                    }
+                    // Bright top-left specular core
+                    if let Some(core) = PathBuilder::from_circle(
+                        head.x - orb_r * 0.16,
+                        head.y - orb_r * 0.16,
+                        orb_r * 0.44,
+                    ) {
+                        let mut cp = Paint::default();
+                        cp.set_color(core_col);
+                        cp.anti_alias = true;
+                        pixmap.fill_path(&core, &cp, FillRule::Winding, xform, None);
+                    }
+                    if let Some(gb) = glow_buf.as_deref_mut() {
+                        if let Some(g_orb) = PathBuilder::from_circle(head.x, head.y, orb_r * 2.0) {
+                            let mut gp = Paint::default();
+                            gp.set_color(accent);
+                            gp.anti_alias = true;
+                            gb.fill_path(&g_orb, &gp, FillRule::Winding, glow_xform, None);
+                        }
+                    }
+
+                    d += spacing;
+                }
+            }
+        }
+        SchematicNode::Chamber {
+            center,
+            width,
+            height,
+            pulse_hz,
+            gears,
+            active_color,
+            break_event,
+            ..
+        } => {
+            let accent = cfg.accent(*active_color);
+            let phase = fracture::evaluate_break_phase(break_event.as_ref(), timing.real_time);
+            let c_base = Vec2::from_arr(*center);
+            let pulse_sin = (timing.real_time * *pulse_hz * PI * 2.0).sin();
+            let pulse = 1.0 + pulse_sin * 0.045;
+            let hw = width * 0.5 * pulse;
+            let hh = height * 0.5 * pulse;
+            let bevel = hw.min(hh) * 0.22;
+
+            let c = match phase {
+                fracture::BreakPhase::Stress { progress } => {
+                    let s = break_event
+                        .as_ref()
+                        .and_then(|b| b.seed)
+                        .map(|v| v as u32)
+                        .unwrap_or(2000 + idx * 13);
+                    c_base.add(fracture::stress_tremor(timing.real_time, progress, s))
+                }
+                _ => c_base,
+            };
+            let poly = build_beveled_rect_poly(c, hw, hh, bevel);
+
+            if let fracture::BreakPhase::Broken { dt } = phase {
+                let Some(be) = break_event.as_ref() else {
+                    return;
+                };
+                let impact = fracture::resolve_impact_world(&poly, be.impact_point);
+                fracture::draw_shattered_polygon(
+                    pixmap,
+                    glow_buf.as_deref_mut(),
+                    &poly,
+                    impact,
+                    dt,
+                    be,
+                    cfg.chamber_fill,
+                    cfg.chamber_shadow,
+                    false,
+                    None,
+                    ground_y,
+                    accent,
+                    cfg,
+                    xform,
+                    glow_xform,
+                );
+                return;
+            }
+
+            // Crisp ~18-20% bottom-and-right rim shadow drawn strictly underneath internal details
+            let rim_shadow = build_rim_shadow_poly(
+                c.x - hw,
+                c.y - hh,
+                c.x + hw,
+                c.y + hh,
+                width * 0.18,
+                height * 0.20,
+            );
+            draw_shaded_polygon(
+                pixmap,
+                scratch_mask,
+                &poly,
+                cfg.chamber_fill,
+                Some(cfg.chamber_shadow),
+                Some(&rim_shadow),
+                cfg.ink,
+                10.0,
+                false,
+                4.0,
+                2000 + idx * 13,
+                boil_step,
+                cfg,
+                xform,
+            );
+
+            // Recessed inner bezel frame
+            let inset = (hw.min(hh) * 0.16).clamp(10.0, 22.0);
+            let inner_hw = (hw - inset).max(16.0);
+            let inner_hh = (hh - inset).max(16.0);
+            let inner_bevel = (bevel * 0.72).max(4.0);
+            let inner_poly = build_beveled_rect_poly(c, inner_hw, inner_hh, inner_bevel);
+            let mut recess_col = cfg.chamber_shadow;
+            recess_col.set_alpha(match cfg.theme {
+                Theme::Blueprint | Theme::KurzgesagtVector => 0.72,
+                _ => 0.45,
+            });
+            draw_poly_fill(pixmap, &inner_poly, recess_col, xform);
+            // Subtle inner top-left rim bevel stroke
+            let mut bevel_pb = PathBuilder::new();
+            bevel_pb.move_to(inner_poly[6].x, inner_poly[6].y);
+            bevel_pb.line_to(inner_poly[7].x, inner_poly[7].y);
+            bevel_pb.line_to(inner_poly[0].x, inner_poly[0].y);
+            bevel_pb.line_to(inner_poly[1].x, inner_poly[1].y);
+            if let Some(bp) = bevel_pb.finish() {
+                let mut bp_paint = Paint::default();
+                let mut hc = pipe_highlight_color(cfg);
+                hc.set_alpha(0.35);
+                bp_paint.set_color(hc);
+                bp_paint.anti_alias = true;
+                let bs = Stroke {
+                    width: 1.8,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(&bp, &bp_paint, &bs, xform, None);
+            }
+            draw_poly_stroke(pixmap, &inner_poly, cfg.ink_soft, 2.0, xform);
+
+            // 4 corner bolts / rivets on outer flange
+            let bolt_r = (inset * 0.30).clamp(3.6, 6.2);
+            let bx_off = hw - inset * 0.62;
+            let by_off = hh - inset * 0.62;
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                draw_bolt(
+                    pixmap,
+                    Vec2::new(c.x + sx * bx_off, c.y + sy * by_off),
+                    bolt_r,
+                    cfg.pipe_fill,
+                    cfg.ink,
+                    xform,
+                );
+            }
+
+            // Optional meshing rotating procedural gears inside recessed bezel
+            if *gears > 0 {
+                let gear_specs =
+                    compute_chamber_gears(c, inner_hw, inner_hh, *gears, timing.real_time, *pulse_hz);
+                let gear_fill = match cfg.theme {
+                    Theme::KurzgesagtVector => Color::from_rgba8(242, 162, 42, 255),
+                    Theme::Blueprint => Color::from_rgba8(32, 78, 128, 240),
+                    Theme::TintedEngraving => Color::from_rgba8(146, 160, 164, 255),
+                    Theme::Engraving => Color::from_rgba8(204, 192, 166, 255),
+                };
+                for g in &gear_specs {
+                    let gpoly = build_gear_polygon(g.center, g.pitch_r, g.teeth, g.angle_rad);
+                    draw_poly_fill(pixmap, &gpoly, gear_fill, xform);
+                    draw_poly_stroke(pixmap, &gpoly, cfg.ink, 1.8, xform);
+                    if let Some(hub) = PathBuilder::from_circle(g.center.x, g.center.y, g.pitch_r * 0.42) {
+                        let mut hp = Paint::default();
+                        hp.set_color(cfg.chamber_shadow);
+                        hp.anti_alias = true;
+                        pixmap.fill_path(&hub, &hp, FillRule::Winding, xform, None);
+                        let mut sp = Paint::default();
+                        sp.set_color(cfg.ink);
+                        sp.anti_alias = true;
+                        let st = Stroke {
+                            width: 1.5,
+                            ..Stroke::default()
+                        };
+                        pixmap.stroke_path(&hub, &sp, &st, xform, None);
+                    }
+                    if let Some(axle) = PathBuilder::from_circle(g.center.x, g.center.y, g.pitch_r * 0.16) {
+                        let mut ap = Paint::default();
+                        ap.set_color(cfg.ink);
+                        ap.anti_alias = true;
+                        pixmap.fill_path(&axle, &ap, FillRule::Winding, xform, None);
+                    }
+                }
+            }
+
+            // Multi-ring pulsing energy core (shifted right when gears are mounted on left)
+            let accent = cfg.accent(*active_color);
+            let core_center = if *gears >= 2 {
+                Vec2::new(c.x + inner_hw * 0.44, c.y)
+            } else {
+                c
+            };
+            let max_r = if *gears >= 2 {
+                inner_hh.min(inner_hw * 0.46)
+            } else {
+                inner_hw.min(inner_hh)
+            };
+            let r_core = max_r * 0.48 * (1.0 + 0.06 * pulse_sin);
+
+            // Outer rotating segmented technical ring
+            let rot = timing.real_time * (*pulse_hz).max(0.4) * 0.9;
+            let mut seg_col = accent;
+            seg_col.set_alpha(seg_col.alpha() * 0.72);
+            for s in 0..4u32 {
+                let a0 = rot + s as f32 * (PI * 0.5) + 0.18;
+                let a1 = a0 + 0.96;
+                draw_arc_segment(pixmap, core_center, r_core * 1.32, a0, a1, seg_col, 2.4, xform);
+            }
+
+            // Soft translucent inner core fill
+            if let Some(inner_c) = PathBuilder::from_circle(core_center.x, core_center.y, r_core * 0.92) {
+                let mut fp = Paint::default();
+                let mut fc = accent;
+                fc.set_alpha(fc.alpha() * 0.24);
+                fp.set_color(fc);
+                fp.anti_alias = true;
+                pixmap.fill_path(&inner_c, &fp, FillRule::Winding, xform, None);
+            }
+
+            // Main pulsing accent ring
+            if let Some(circle) = PathBuilder::from_circle(core_center.x, core_center.y, r_core) {
+                let mut paint = Paint::default();
+                paint.set_color(accent);
+                paint.anti_alias = true;
+                let stroke = Stroke {
+                    width: match cfg.theme {
+                        Theme::Blueprint | Theme::KurzgesagtVector => 4.0,
+                        _ => 3.2,
+                    },
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(&circle, &paint, &stroke, xform, None);
+                if let Some(gb) = glow_buf.as_deref_mut() {
+                    let g_stroke = Stroke {
+                        width: 7.5,
+                        ..Stroke::default()
+                    };
+                    gb.stroke_path(&circle, &paint, &g_stroke, glow_xform, None);
+                }
+            }
+
+            // Inner concentric ring + bright pip
+            if let Some(pip) = PathBuilder::from_circle(core_center.x, core_center.y, r_core * 0.34) {
+                let mut pp = Paint::default();
+                pp.set_color(accent);
+                pp.anti_alias = true;
+                pixmap.fill_path(&pip, &pp, FillRule::Winding, xform, None);
+                if let Some(hot) = PathBuilder::from_circle(
+                    core_center.x - r_core * 0.08,
+                    core_center.y - r_core * 0.08,
+                    r_core * 0.14,
+                ) {
+                    let mut hp = Paint::default();
+                    hp.set_color(Color::from_rgba8(255, 252, 240, 245));
+                    hp.anti_alias = true;
+                    pixmap.fill_path(&hot, &hp, FillRule::Winding, xform, None);
+                }
+                if let Some(gb) = glow_buf.as_deref_mut() {
+                    gb.fill_path(&pip, &pp, FillRule::Winding, glow_xform, None);
+                }
+            }
+
+            if let fracture::BreakPhase::Stress { progress } = phase {
+                let impact = fracture::resolve_impact_world(
+                    &poly,
+                    break_event.as_ref().and_then(|b| b.impact_point),
+                );
+                let s = break_event
+                    .as_ref()
+                    .and_then(|b| b.seed)
+                    .map(|v| v as u32)
+                    .unwrap_or(2000 + idx * 13);
+                fracture::draw_stress_cracks(
+                    pixmap,
+                    glow_buf.as_deref_mut(),
+                    &poly,
+                    impact,
+                    progress,
+                    s,
+                    accent,
+                    cfg,
+                    xform,
+                    glow_xform,
+                );
+            }
+        }
+        SchematicNode::GlassBottle {
+            center,
+            width,
+            height,
+            active_color,
+            fill_level,
+            break_event,
+            ..
+        } => {
+            let accent = cfg.accent(*active_color);
+            fracture::draw_glass_bottle(
+                pixmap,
+                glow_buf.as_deref_mut(),
+                Vec2::from_arr(*center),
+                *width,
+                *height,
+                *fill_level,
+                accent,
+                break_event.as_ref(),
+                timing.real_time,
+                ground_y,
+                idx,
+                cfg,
+                xform,
+                glow_xform,
+            );
+        }
+        SchematicNode::MembraneOrb {
+            center,
+            radius,
+            active_color,
+            wobble_hz,
+            break_event,
+            ..
+        } => {
+            let accent = cfg.accent(*active_color);
+            fracture::draw_membrane_orb(
+                pixmap,
+                glow_buf.as_deref_mut(),
+                Vec2::from_arr(*center),
+                *radius,
+                *wobble_hz,
+                accent,
+                break_event.as_ref(),
+                timing.real_time,
+                ground_y,
+                idx,
+                cfg,
+                xform,
+                glow_xform,
+            );
+        }
+        SchematicNode::Vessel {
+            points,
+            radius,
+            active_color,
+            flow_speed,
+            ..
+        } => {
+            bio::draw_vessel(
+                pixmap,
+                glow_buf.as_deref_mut(),
+                points,
+                *radius,
+                active_color,
+                *flow_speed,
+                timing.real_time,
+                idx,
+                cfg,
+                xform,
+                glow_xform,
+            );
+        }
+        SchematicNode::TissueLayer {
+            rect,
+            rows,
+            active_color,
+            breach_x,
+            breach_width,
+            ..
+        } => {
+            bio::draw_tissue_layer(
+                pixmap,
+                glow_buf.as_deref_mut(),
+                *rect,
+                *rows,
+                active_color,
+                *breach_x,
+                *breach_width,
+                idx,
+                cfg,
+                xform,
+                glow_xform,
+            );
+        }
+        SchematicNode::CutawayLens {
+            center,
+            radius,
+            label,
+            active_color,
+            ..
+        } => {
+            bio::draw_cutaway_lens(
+                pixmap,
+                glow_buf.as_deref_mut(),
+                text,
+                Vec2::from_arr(*center),
+                *radius,
+                label,
+                active_color,
+                cfg,
+                xform,
+                glow_xform,
+            );
+        }
+        SchematicNode::Neuron {
+            soma,
+            axon_end,
+            radius,
+            myelin_segments,
+            active_color,
+            impulse_times,
+            impulse_duration,
+            ..
+        } => {
+            bio::draw_neuron(
+                pixmap,
+                glow_buf.as_deref_mut(),
+                Vec2::from_arr(*soma),
+                Vec2::from_arr(*axon_end),
+                *radius,
+                *myelin_segments,
+                active_color,
+                impulse_times,
+                *impulse_duration,
+                timing.real_time,
+                idx,
+                cfg,
+                xform,
+                glow_xform,
+            );
+        }
+        SchematicNode::SynapseReceptor {
+            center,
+            width,
+            active_color,
+            ligand_color,
+            mode,
+            dock_at,
+            open_duration,
+            ..
+        } => {
+            bio::draw_synapse_receptor(
+                pixmap,
+                glow_buf.as_deref_mut(),
+                Vec2::from_arr(*center),
+                *width,
+                active_color,
+                ligand_color.as_deref(),
+                *mode,
+                *dock_at,
+                *open_duration,
+                timing.real_time,
+                idx,
+                cfg,
+                xform,
+                glow_xform,
+            );
+        }
+        SchematicNode::DnaHelix {
+            from,
+            to,
+            width,
+            turns,
+            active_color,
+            spin_hz,
+            unzip_at,
+            unzip_duration,
+            ..
+        } => {
+            bio::draw_dna_helix(
+                pixmap,
+                glow_buf.as_deref_mut(),
+                Vec2::from_arr(*from),
+                Vec2::from_arr(*to),
+                *width,
+                *turns,
+                active_color,
+                *spin_hz,
+                *unzip_at,
+                *unzip_duration,
+                timing.real_time,
+                idx,
+                cfg,
+                xform,
+                glow_xform,
+            );
+        }
+        SchematicNode::Arrow {
+            from,
+            to,
+            pulse,
+            active_color,
+            ..
+        } => {
+            let a = Vec2::from_arr(*from);
+            let b = Vec2::from_arr(*to);
+            let shift = if *pulse {
+                (timing.real_time * 6.0).sin() * 8.0
+            } else {
+                0.0
+            };
+            let dir = b.sub(a).norm();
+            let perp = dir.perp();
+            let p0 = a.add(dir.scale(shift));
+            let p1 = b.add(dir.scale(shift));
+            let accent = cfg.accent(*active_color);
+
+            draw_theme_stroke(
+                pixmap,
+                &[p0, p1],
+                4.4,
+                0.15,
+                0.05,
+                3000 + idx,
+                boil_step,
+                0.9,
+                accent,
+                cfg,
+                xform,
+            );
+            let head = [
+                p1.sub(dir.scale(22.0)).add(perp.scale(13.0)),
+                p1,
+                p1.sub(dir.scale(22.0)).sub(perp.scale(13.0)),
+            ];
+            draw_theme_stroke(
+                pixmap,
+                &head,
+                4.2,
+                0.2,
+                0.2,
+                3050 + idx,
+                boil_step,
+                0.7,
+                accent,
+                cfg,
+                xform,
+            );
+            if let Some(gb) = glow_buf.as_deref_mut() {
+                draw_theme_stroke(
+                    gb,
+                    &[p0, p1],
+                    7.5,
+                    0.15,
+                    0.05,
+                    3000 + idx,
+                    boil_step,
+                    0.6,
+                    accent,
+                    cfg,
+                    glow_xform,
+                );
+            }
+        }
+        SchematicNode::CalloutBox {
+            id,
+            rect,
+            title,
+            lines,
+            leader_to,
+            active_color,
+            t_start,
+            t_end,
+            ..
+        } => {
+            let (wipe_e, alpha) = evaluate_callout_anim(timing.real_time, *t_start, *t_end, None);
+            if alpha > 0.01 {
+                draw_callout_box_animated(
+                    pixmap,
+                    glow_buf,
+                    text,
+                    id,
+                    *rect,
+                    title.as_deref(),
+                    lines,
+                    *leader_to,
+                    *active_color,
+                    wipe_e,
+                    alpha,
+                    cfg,
+                    xform,
+                    glow_xform,
+                );
+            }
+        }
+        SchematicNode::Waveform {
+            rect,
+            freq_hz,
+            label,
+            active_color,
+            spike_at,
+            spikes,
+            ..
+        } => {
+            let [x, y, w, h] = *rect;
+            let accent = cfg.accent(*active_color);
+            draw_crisp_panel_box(
+                pixmap,
+                x,
+                y,
+                w,
+                h,
+                (w * 0.14).min(30.0),
+                (h * 0.16).min(22.0),
+                cfg.panel_fill,
+                cfg.panel_shadow,
+                cfg.ink_soft,
+                2.6,
+                xform,
+            );
+
+            // Merge legacy `spike_at` and multi-spike `spikes` deduplicated within 0.02s
+            let mut merged_spikes: Vec<f32> = Vec::with_capacity(spikes.len() + 1);
+            if let Some(t0) = *spike_at {
+                merged_spikes.push(t0);
+            }
+            for &ts in spikes {
+                if !merged_spikes.iter().any(|&ex| (ex - ts).abs() < 0.02) {
+                    merged_spikes.push(ts);
+                }
+            }
+
+            let top_bar_h = (h * 0.22).clamp(22.0, 30.0);
+            let plot_x = x + 14.0;
+            let plot_y = y + top_bar_h + 6.0;
+            let plot_w = (w - 28.0).max(20.0);
+            let plot_h = (h - top_bar_h - 18.0).max(20.0);
+            let mid_y = plot_y + plot_h * 0.5;
+
+            // Oscilloscope subtle grid lines
+            let mut grid_pb = PathBuilder::new();
+            for frac in [0.25f32, 0.5, 0.75] {
+                let gy = plot_y + plot_h * frac;
+                grid_pb.move_to(plot_x, gy);
+                grid_pb.line_to(plot_x + plot_w, gy);
+            }
+            for col in 1..6u32 {
+                let gx = plot_x + plot_w * (col as f32 / 6.0);
+                grid_pb.move_to(gx, plot_y);
+                grid_pb.line_to(gx, plot_y + plot_h);
+            }
+            if let Some(gp) = grid_pb.finish() {
+                let mut gpaint = Paint::default();
+                let mut gc = cfg.ink_soft;
+                gc.set_alpha(0.24);
+                gpaint.set_color(gc);
+                gpaint.anti_alias = true;
+                let gs = Stroke {
+                    width: 1.0,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(&gp, &gpaint, &gs, xform, None);
+            }
+
+            // Tiny history tick markers along bottom edge for every registered spike event
+            if merged_spikes.len() > 1 {
+                let max_t = merged_spikes
+                    .iter()
+                    .copied()
+                    .fold(timing.real_time.max(1.0), f32::max)
+                    + 0.8;
+                for &st in &merged_spikes {
+                    let tx = plot_x + (st / max_t).clamp(0.03, 0.97) * plot_w;
+                    let mut tpb = PathBuilder::new();
+                    tpb.move_to(tx, plot_y + plot_h);
+                    tpb.line_to(tx, plot_y + plot_h - 7.0);
+                    if let Some(tp) = tpb.finish() {
+                        let mut tpaint = Paint::default();
+                        tpaint.set_color(if timing.real_time >= st - 0.04 {
+                            cfg.crimson
+                        } else {
+                            cfg.ink_soft
+                        });
+                        tpaint.anti_alias = true;
+                        pixmap.stroke_path(
+                            &tp,
+                            &tpaint,
+                            &Stroke {
+                                width: 2.2,
+                                line_cap: LineCap::Round,
+                                ..Stroke::default()
+                            },
+                            xform,
+                            None,
+                        );
+                    }
+                }
+            }
+
+            // Live status indicator + monospace label
+            let is_spiking = merged_spikes
+                .iter()
+                .any(|&t0| timing.real_time >= t0 - 0.04 && timing.real_time <= t0 + 0.55);
+            let dot_col = if is_spiking { cfg.crimson } else { accent };
+            if let Some(dot) = PathBuilder::from_circle(x + 18.0, y + top_bar_h * 0.56, 4.5) {
+                let mut dp = Paint::default();
+                dp.set_color(dot_col);
+                dp.anti_alias = true;
+                pixmap.fill_path(&dot, &dp, FillRule::Winding, xform, None);
+                if let Some(gb) = glow_buf.as_deref_mut() {
+                    gb.fill_path(&dot, &dp, FillRule::Winding, glow_xform, None);
+                }
+            }
+            let scale = xform.sx.max(0.05);
+            let lbl = label.as_deref().unwrap_or("SIGNAL TRACE");
+            let lpos = world_to_screen(Vec2::new(x + 30.0, y + top_bar_h * 0.76), xform);
+            let lmax_x = world_to_screen(Vec2::new(x + w - 12.0, y), xform).x;
+            text.draw_text(
+                pixmap,
+                FontStyle::Mono,
+                lbl,
+                lpos.x,
+                lpos.y,
+                (14.5 * scale).clamp(8.5, 28.0),
+                panel_text_color(cfg),
+                Some(lmax_x),
+            );
+
+            // Sample 96-point animated signal wave
+            const SAMPLES: usize = 96;
+            let amp = plot_h * 0.44;
+            let mut wave_pb = PathBuilder::new();
+            let mut area_pb = PathBuilder::new();
+            let mut peak_pt = Vec2::new(plot_x, mid_y);
+            let mut peak_abs = 0.0f32;
+            for i in 0..=SAMPLES {
+                let u = i as f32 / SAMPLES as f32;
+                let s =
+                    evaluate_waveform_sample_multi(u, timing.real_time, *freq_hz, &merged_spikes);
+                let px = plot_x + u * plot_w;
+                let py = mid_y - s * amp;
+                if s.abs() > peak_abs {
+                    peak_abs = s.abs();
+                    peak_pt = Vec2::new(px, py);
+                }
+                if i == 0 {
+                    wave_pb.move_to(px, py);
+                    area_pb.move_to(px, mid_y);
+                    area_pb.line_to(px, py);
+                } else {
+                    wave_pb.line_to(px, py);
+                    area_pb.line_to(px, py);
+                }
+            }
+            area_pb.line_to(plot_x + plot_w, mid_y);
+            area_pb.close();
+
+            if let Some(area_path) = area_pb.finish() {
+                let mut ap = Paint::default();
+                let mut ac = accent;
+                ac.set_alpha(ac.alpha() * 0.16);
+                ap.set_color(ac);
+                ap.anti_alias = true;
+                pixmap.fill_path(&area_path, &ap, FillRule::Winding, xform, None);
+            }
+
+            if let Some(wave_path) = wave_pb.finish() {
+                let mut wp = Paint::default();
+                wp.set_color(accent);
+                wp.anti_alias = true;
+                let ws = Stroke {
+                    width: if is_spiking { 3.8 } else { 2.8 },
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(&wave_path, &wp, &ws, xform, None);
+                if let Some(gb) = glow_buf.as_deref_mut() {
+                    let gs = Stroke {
+                        width: if is_spiking { 6.5 } else { 4.8 },
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    };
+                    gb.stroke_path(&wave_path, &wp, &gs, glow_xform, None);
+                }
+            }
+
+            // Highlight peak sample pip (especially vivid during slash impact spike)
+            if is_spiking {
+                if let Some(pk) = PathBuilder::from_circle(peak_pt.x, peak_pt.y, 5.2) {
+                    let mut pkp = Paint::default();
+                    pkp.set_color(Color::from_rgba8(255, 250, 232, 255));
+                    pkp.anti_alias = true;
+                    pixmap.fill_path(&pk, &pkp, FillRule::Winding, xform, None);
+                }
+            }
+        }
+        SchematicNode::Bracket {
+            from,
+            to,
+            offset,
+            label,
+            active_color,
+            ..
+        } => {
+            let a = Vec2::from_arr(*from);
+            let b = Vec2::from_arr(*to);
+            let diff = b.sub(a);
+            let span = diff.len();
+            if span <= 1.0 {
+                return;
+            }
+            let dir = diff.scale(1.0 / span);
+            let perp = dir.perp();
+            let accent = cfg.accent(*active_color);
+
+            let off_sign = if *offset >= 0.0 { 1.0 } else { -1.0 };
+            let gap = 5.0 * off_sign;
+            let over = 7.0 * off_sign;
+            let a_bar = a.add(perp.scale(*offset));
+            let b_bar = b.add(perp.scale(*offset));
+
+            // Extension / witness lines + main dimension bar + end ticks
+            let mut br_pb = PathBuilder::new();
+            br_pb.move_to(a.x + perp.x * gap, a.y + perp.y * gap);
+            br_pb.line_to(a_bar.x + perp.x * over, a_bar.y + perp.y * over);
+            br_pb.move_to(b.x + perp.x * gap, b.y + perp.y * gap);
+            br_pb.line_to(b_bar.x + perp.x * over, b_bar.y + perp.y * over);
+            br_pb.move_to(a_bar.x, a_bar.y);
+            br_pb.line_to(b_bar.x, b_bar.y);
+
+            // Architectural 45° end tick marks
+            let tick = dir.add(perp).norm().scale(8.5);
+            br_pb.move_to(a_bar.x - tick.x, a_bar.y - tick.y);
+            br_pb.line_to(a_bar.x + tick.x, a_bar.y + tick.y);
+            br_pb.move_to(b_bar.x - tick.x, b_bar.y - tick.y);
+            br_pb.line_to(b_bar.x + tick.x, b_bar.y + tick.y);
+
+            if let Some(bp) = br_pb.finish() {
+                let mut paint = Paint::default();
+                paint.set_color(accent);
+                paint.anti_alias = true;
+                let st = Stroke {
+                    width: 2.3,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(&bp, &paint, &st, xform, None);
+                if let Some(gb) = glow_buf.as_deref_mut() {
+                    let gst = Stroke {
+                        width: 4.0,
+                        line_cap: LineCap::Round,
+                        ..Stroke::default()
+                    };
+                    gb.stroke_path(&bp, &paint, &gst, glow_xform, None);
+                }
+            }
+
+            // Centered pill badge + crisp monospace measurement text
+            if let Some(txt) = label.as_deref().filter(|s| !s.trim().is_empty()) {
+                let scale = xform.sx.max(0.05);
+                let px = (15.0 * scale).clamp(8.5, 28.0);
+                let (tw_screen, th_screen) = text.measure_text(FontStyle::Mono, txt, px);
+                let pill_w = tw_screen / scale + 22.0;
+                let pill_h = (th_screen / scale + 10.0).max(24.0);
+                let mid = a_bar.lerp(b_bar, 0.5);
+
+                if let Some(pr) = Rect::from_xywh(
+                    mid.x - pill_w * 0.5,
+                    mid.y - pill_h * 0.5,
+                    pill_w,
+                    pill_h,
+                ) {
+                    let rect_path = PathBuilder::from_rect(pr);
+                    let mut fp = Paint::default();
+                    fp.set_color(cfg.panel_fill);
+                    fp.anti_alias = true;
+                    pixmap.fill_path(&rect_path, &fp, FillRule::Winding, xform, None);
+
+                    let mut sp = Paint::default();
+                    sp.set_color(accent);
+                    sp.anti_alias = true;
+                    let st = Stroke {
+                        width: 1.8,
+                        ..Stroke::default()
+                    };
+                    pixmap.stroke_path(&rect_path, &sp, &st, xform, None);
+                }
+
+                let mc = world_to_screen(mid, xform);
+                text.draw_text_centered(
+                    pixmap,
+                    FontStyle::Mono,
+                    txt,
+                    mc.x,
+                    mc.y,
+                    px,
+                    panel_text_color(cfg),
+                );
+            }
+        }
+    }
+}
+
+fn sample_polyline(pts: &[Vec2], lens: &[f32], mut dist: f32) -> Vec2 {
+    let Some(&last) = pts.last() else {
+        return Vec2::default();
+    };
+    if pts.len() < 2 || lens.is_empty() {
+        return last;
+    }
+    for (i, &l) in lens.iter().enumerate() {
+        if dist <= l || i == lens.len() - 1 {
+            let u = (dist / l.max(1e-4)).clamp(0.0, 1.0);
+            return pts[i].lerp(pts[i + 1], u);
+        }
+        dist -= l;
+    }
+    last
+}
+
+/// Renders `[start_f, end_f)` sequentially (1T) or via bounded-batch `rayon` parallelism (MT),
+/// delivering frames strictly in order `start_f..end_f` to `sink`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_frames<F>(
+    scene: &Scene,
+    clock: &TimelineClock,
+    theme_override: Option<Theme>,
+    start_f: u32,
+    end_f: u32,
+    num_threads: usize,
+    subtitles: Option<&SubtitleTrack>,
+    mut sink: F,
+) -> Result<(), String>
+where
+    F: FnMut(u32, &Pixmap) -> Result<(), String>,
+{
+    let total_frames = end_f.saturating_sub(start_f);
+    if total_frames == 0 {
+        return Ok(());
+    }
+
+    if num_threads <= 1 {
+        let mut ctx = RenderContext::new(scene, scene.width, scene.height, theme_override);
+        for f in start_f..end_f {
+            render_frame_into_with_subtitles(&mut ctx, scene, clock, f, subtitles);
+            sink(f, &ctx.pixmap)?;
+        }
+        return Ok(());
+    }
+
+    let theme = theme_override.unwrap_or(scene.theme);
+    let cfg = ThemeConfig::for_theme(theme);
+    let preset = scene.resolved_depth_preset(theme);
+    let shared_backdrop = Arc::new(BackdropCache::new_with_depth(
+        scene.width,
+        scene.height,
+        &cfg,
+        preset,
+    ));
+    // Bounded batch (`batch_size = num_threads`) keeps Peak RAM tightly bounded on 1080p runs.
+    let batch_size = num_threads.min(total_frames as usize).max(1);
+    let mut batch_pixmaps: Vec<Pixmap> = (0..batch_size)
+        .map(|_| Pixmap::new(scene.width, scene.height).expect("valid batch pixmap dims"))
+        .collect();
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(num_threads)
+        .build()
+        .map_err(|e| format!("Failed to build rayon thread pool: {}", e))?;
+
+    let mut cursor = start_f;
+    while cursor < end_f {
+        let count = ((end_f - cursor) as usize).min(batch_size);
+        let bd = Arc::clone(&shared_backdrop);
+        pool.install(|| {
+            batch_pixmaps[..count]
+                .par_iter_mut()
+                .enumerate()
+                .for_each_init(
+                    || {
+                        WorkerScratch::new(
+                            scene.width,
+                            scene.height,
+                            theme,
+                            Arc::clone(&bd),
+                        )
+                    },
+                    |scratch, (offset, pix)| {
+                        render_frame_into_pixmap(
+                            pix,
+                            scratch,
+                            scene,
+                            clock,
+                            cursor + offset as u32,
+                            subtitles,
+                        );
+                    },
+                );
+        });
+
+        for (offset, pix) in batch_pixmaps[..count].iter().enumerate() {
+            sink(cursor + offset as u32, pix)?;
+        }
+        cursor += count as u32;
+    }
+
+    Ok(())
+}
+
+/// Renders a single full-resolution frame at `time` seconds with optional bilingual subtitles.
+pub fn render_single_frame_with_subtitles(
+    scene: &Scene,
+    time: f32,
+    theme_override: Option<Theme>,
+    subtitles: Option<&SubtitleTrack>,
+) -> Pixmap {
+    let clock = TimelineClock::build(scene);
+    let mut ctx = RenderContext::new(scene, scene.width, scene.height, theme_override);
+    let frame = (time.clamp(0.0, scene.duration) * scene.fps as f32).round() as u32;
+    render_frame_into_with_subtitles(&mut ctx, scene, &clock, frame, subtitles);
+    ctx.pixmap
+}
+
+/// Renders an identical timestamp across all 4 themes into a 2x2 showcase PNG.
+pub fn render_theme_sheet_with_subtitles(
+    scene: &Scene,
+    time: f32,
+    subtitles: Option<&SubtitleTrack>,
+) -> Pixmap {
+    let clock = TimelineClock::build(scene);
+    let tile_w = (scene.width / 2).max(320);
+    let tile_h = (scene.height / 2).max(180);
+    let frame = (time.clamp(0.0, scene.duration) * scene.fps as f32).round() as u32;
+    let mut sheet = Pixmap::new(tile_w * 2, tile_h * 2).expect("valid theme sheet dims");
+    sheet.fill(Color::from_rgba8(18, 18, 22, 255));
+
+    let themes = [
+        Theme::Engraving,
+        Theme::Blueprint,
+        Theme::TintedEngraving,
+        Theme::KurzgesagtVector,
+    ];
+    let paint = PixmapPaint::default();
+    for (i, &t) in themes.iter().enumerate() {
+        let mut ctx = RenderContext::new(scene, tile_w, tile_h, Some(t));
+        render_frame_into_with_subtitles(&mut ctx, scene, &clock, frame, subtitles);
+        let col = (i % 2) as i32;
+        let row = (i / 2) as i32;
+        sheet.draw_pixmap(
+            col * tile_w as i32,
+            row * tile_h as i32,
+            ctx.pixmap.as_ref(),
+            &paint,
+            Transform::identity(),
+            None,
+        );
+    }
+
+    draw_sheet_dividers(&mut sheet, tile_w, tile_h);
+    sheet
+}
+
+fn draw_sheet_dividers_grid(sheet: &mut Pixmap, tile_w: u32, tile_h: u32, cols: u32, rows: u32) {
+    let mut div_paint = Paint::default();
+    div_paint.set_color(Color::from_rgba8(240, 80, 60, 220));
+    let div_stroke = Stroke {
+        width: 4.0,
+        ..Stroke::default()
+    };
+    let mut pb = PathBuilder::new();
+    for c in 1..cols {
+        let x = (tile_w * c) as f32;
+        pb.move_to(x, 0.0);
+        pb.line_to(x, (tile_h * rows) as f32);
+    }
+    for r in 1..rows {
+        let y = (tile_h * r) as f32;
+        pb.move_to(0.0, y);
+        pb.line_to((tile_w * cols) as f32, y);
+    }
+    if let Some(p) = pb.finish() {
+        sheet.stroke_path(&p, &div_paint, &div_stroke, Transform::identity(), None);
+    }
+}
+
+fn draw_sheet_dividers(sheet: &mut Pixmap, tile_w: u32, tile_h: u32) {
+    draw_sheet_dividers_grid(sheet, tile_w, tile_h, 2, 2);
+}
+
+/// Renders up to 4 timestamps into a 2x2 contact sheet, or 5..=6 timestamps into a 3x2 grid.
+pub fn render_contact_sheet_with_subtitles(
+    scene: &Scene,
+    times: &[f32],
+    theme_override: Option<Theme>,
+    subtitles: Option<&SubtitleTrack>,
+) -> Pixmap {
+    let clock = TimelineClock::build(scene);
+    let cols: u32 = if times.len() > 4 { 3 } else { 2 };
+    let rows: u32 = 2;
+    let max_tiles = (cols * rows) as usize;
+    let tile_w = (scene.width / cols).max(320);
+    let tile_h = (scene.height / rows).max(180);
+    let mut ctx = RenderContext::new(scene, tile_w, tile_h, theme_override);
+    let mut sheet = Pixmap::new(tile_w * cols, tile_h * rows).expect("valid contact sheet dims");
+    sheet.fill(Color::from_rgba8(18, 18, 22, 255));
+
+    let paint = PixmapPaint::default();
+    for (i, &t) in times.iter().take(max_tiles).enumerate() {
+        let frame = (t.clamp(0.0, scene.duration) * scene.fps as f32).round() as u32;
+        render_frame_into_with_subtitles(&mut ctx, scene, &clock, frame, subtitles);
+        let col = (i as u32 % cols) as i32;
+        let row = (i as u32 / cols) as i32;
+        sheet.draw_pixmap(
+            col * tile_w as i32,
+            row * tile_h as i32,
+            ctx.pixmap.as_ref(),
+            &paint,
+            Transform::identity(),
+            None,
+        );
+    }
+
+    draw_sheet_dividers_grid(&mut sheet, tile_w, tile_h, cols, rows);
+    sheet
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipe_elbow_maintains_uniform_thickness() {
+        let r = 25.0f32;
+        let pts = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(200.0, 0.0),
+            Vec2::new(200.0, 200.0),
+        ];
+        let (outer, shadow) = build_pipe_geometry(&pts, r);
+        assert!(outer.len() >= 6);
+        assert!(shadow.len() >= 6);
+
+        // Check inner corner lies exactly at (200 - r, +r) = (175, 25) with zero pinch
+        let has_exact_inner = outer
+            .iter()
+            .any(|p| (p.x - 175.0).abs() < 0.05 && (p.y - 25.0).abs() < 0.05);
+        assert!(
+            has_exact_inner,
+            "expected exact inner miter at (175, 25), got {:?}",
+            outer
+        );
+
+        // Check vertical leg width right above endpoint is exactly 2*r = 50
+        let end_pts: Vec<&Vec2> = outer.iter().filter(|p| (p.y - 200.0).abs() < 0.05).collect();
+        assert_eq!(end_pts.len(), 2);
+        let leg_w = (end_pts[0].x - end_pts[1].x).abs();
+        assert!((leg_w - 2.0 * r).abs() < 0.05);
+    }
+
+    #[test]
+    fn all_four_themes_render_without_panic() {
+        let scene = Scene::demo_anime();
+        let clock = TimelineClock::build(&scene);
+        for theme in [
+            Theme::Engraving,
+            Theme::Blueprint,
+            Theme::TintedEngraving,
+            Theme::KurzgesagtVector,
+        ] {
+            let mut ctx = RenderContext::new(&scene, 320, 180, Some(theme));
+            render_frame_into(&mut ctx, &scene, &clock, 60);
+            assert_eq!(ctx.pixmap.data().len(), 320 * 180 * 4);
+        }
+    }
+
+    #[test]
+    fn pipe_shadow_normal_obeys_top_left_lighting() {
+        // Horizontal left->right: shadow on bottom (+y)
+        let r = pipe_shadow_normal(Vec2::new(1.0, 0.0));
+        assert!(r.y > 0.9, "expected bottom shadow for ->, got {:?}", r);
+        // Horizontal right->left: shadow still on bottom (+y)
+        let l = pipe_shadow_normal(Vec2::new(-1.0, 0.0));
+        assert!(l.y > 0.9, "expected bottom shadow for <-, got {:?}", l);
+        // Vertical top->bottom: shadow on right (+x)
+        let d = pipe_shadow_normal(Vec2::new(0.0, 1.0));
+        assert!(d.x > 0.9, "expected right shadow for down, got {:?}", d);
+        // Vertical bottom->top: shadow still on right (+x)
+        let u = pipe_shadow_normal(Vec2::new(0.0, -1.0));
+        assert!(u.x > 0.9, "expected right shadow for up, got {:?}", u);
+    }
+
+    #[test]
+    fn gear_and_flange_geometry_are_valid() {
+        let gpoly = build_gear_polygon(Vec2::new(100.0, 100.0), 30.0, 10, 0.0);
+        assert_eq!(gpoly.len(), 40);
+
+        let gears = compute_chamber_gears(Vec2::new(500.0, 300.0), 120.0, 70.0, 2, 0.5, 1.5);
+        assert_eq!(gears.len(), 2);
+        let dist = gears[1].center.sub(gears[0].center).len();
+        let sum_r = gears[0].pitch_r + gears[1].pitch_r;
+        assert!(
+            (dist - sum_r).abs() < 0.05,
+            "expected meshing pitch circles dist {} == {}",
+            dist,
+            sum_r
+        );
+
+        let pts = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(360.0, 0.0),
+            Vec2::new(360.0, 240.0),
+        ];
+        let flanges = compute_pipe_flanges(&pts, 24.0);
+        assert!(
+            flanges.len() >= 3,
+            "expected bend + straight span flanges, got {}",
+            flanges.len()
+        );
+    }
+
+    #[test]
+    fn waveform_spike_amplifies_and_decays() {
+        let pre = (0..=64)
+            .map(|i| evaluate_waveform_sample(i as f32 / 64.0, 1.0, 3.0, Some(1.86)).abs())
+            .fold(0.0f32, f32::max);
+        let hit = (0..=64)
+            .map(|i| evaluate_waveform_sample(i as f32 / 64.0, 1.90, 3.0, Some(1.86)).abs())
+            .fold(0.0f32, f32::max);
+        let post = (0..=64)
+            .map(|i| evaluate_waveform_sample(i as f32 / 64.0, 3.60, 3.0, Some(1.86)).abs())
+            .fold(0.0f32, f32::max);
+        assert!(hit > pre + 0.3, "expected clear spike hit {} > pre {}", hit, pre);
+        assert!(hit > post + 0.3, "expected decay hit {} > post {}", hit, post);
+    }
+
+    #[test]
+    fn multi_spike_waveform_shows_distinct_peaks() {
+        let spikes = [1.5f32, 4.0f32];
+        let peak_1 = (0..=64)
+            .map(|i| evaluate_waveform_sample_multi(i as f32 / 64.0, 1.54, 3.0, &spikes).abs())
+            .fold(0.0f32, f32::max);
+        let calm = (0..=64)
+            .map(|i| evaluate_waveform_sample_multi(i as f32 / 64.0, 3.00, 3.0, &spikes).abs())
+            .fold(0.0f32, f32::max);
+        let peak_2 = (0..=64)
+            .map(|i| evaluate_waveform_sample_multi(i as f32 / 64.0, 4.04, 3.0, &spikes).abs())
+            .fold(0.0f32, f32::max);
+        assert!(peak_1 > calm + 0.3, "expected spike #1 {} > calm {}", peak_1, calm);
+        assert!(peak_2 > calm + 0.3, "expected spike #2 {} > calm {}", peak_2, calm);
+    }
+
+    #[test]
+    fn callout_wipe_and_post_break_fade() {
+        assert_eq!(evaluate_callout_anim(0.5, Some(1.0), Some(3.0), None), (0.0, 0.0));
+        let (w_mid, a_mid) = evaluate_callout_anim(1.09, Some(1.0), Some(3.0), None);
+        assert!(w_mid > 0.5 && w_mid < 1.0, "expected mid wipe {}", w_mid);
+        assert!(a_mid > 0.5 && a_mid < 1.0, "expected mid alpha {}", a_mid);
+        let (w_full, a_full) = evaluate_callout_anim(1.5, Some(1.0), Some(3.0), None);
+        assert!((w_full - 1.0).abs() < 1e-4 && (a_full - 1.0).abs() < 1e-4);
+
+        // Post-break fade over 0.45s
+        let (_, a_b0) = evaluate_callout_anim(2.0, Some(1.0), Some(4.0), Some(2.0));
+        let (_, a_bh) = evaluate_callout_anim(2.225, Some(1.0), Some(4.0), Some(2.0));
+        let (_, a_be) = evaluate_callout_anim(2.46, Some(1.0), Some(4.0), Some(2.0));
+        assert!((a_b0 - 1.0).abs() < 1e-3);
+        assert!(a_bh > 0.3 && a_bh < 0.7, "expected half post-break fade {}", a_bh);
+        assert_eq!(a_be, 0.0);
+    }
+
+    #[test]
+    fn single_frame_and_rayon_batch_are_byte_identical() {
+        let yaml = r#"
+title: "Determinism Check"
+theme: kurzgesagt_vector
+width: 640
+height: 360
+fps: 30
+environment:
+  - kind: glass_bottle
+    id: vial
+    at: [420, 260]
+    width: 40
+    height: 70
+  - kind: waveform
+    id: wf
+    at: [410, 24]
+    size: [200, 60]
+    label: "TRACE"
+beats:
+  - label: "MOVE"
+    duration: 1.0
+    camera: "follow(@hero)"
+    callout:
+      at: [24, 24]
+      title: "TRACK"
+      lines: ["Lock"]
+      leader_to: "@vial"
+      size: [180, 64]
+    verbs:
+      - verb: enter
+        actor: hero
+        at: [100, 280]
+        to: [340, 280]
+        height: 110
+        style: stylized_ink
+        headgear: hood
+        accent: crimson
+      - verb: spawn_bio
+        id: mac
+        kind: macrophage
+        at: [520, 180]
+        radius: 26
+      - verb: spawn_bio
+        id: ab
+        kind: antibody
+        at: [470, 130]
+        radius: 14
+  - label: "HIT"
+    duration: 0.8
+    camera: impact_shake
+    verbs:
+      - verb: slash
+        actor: hero
+        target: "@vial"
+      - verb: shatter_prop
+        target: vial
+"#;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let target_frame = 24u32;
+        let t = target_frame as f32 / scene.fps as f32;
+
+        let single = render_single_frame_with_subtitles(&scene, t, None, None);
+
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 18, 28, 4, None, |f, pix| {
+            if f == target_frame {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
+    }
+
+    #[test]
+    fn parallax_single_frame_vs_rayon_byte_identical() {
+        let yaml = r#"
+title: "Parallax Determinism"
+theme: kurzgesagt_vector
+depth_preset: industrial
+width: 640
+height: 360
+fps: 30
+beats:
+  - label: "PAN"
+    duration: 1.5
+    camera: "follow(@hero)"
+    verbs:
+      - verb: enter
+        actor: hero
+        at: [120, 280]
+        to: [520, 280]
+        height: 110
+        style: stylized_ink
+        headgear: hood
+"#;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let target_frame = 22u32;
+        let t = target_frame as f32 / scene.fps as f32;
+        let single = render_single_frame_with_subtitles(&scene, t, None, None);
+
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 16, 26, 4, None, |f, pix| {
+            if f == target_frame {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
+    }
+
+    #[test]
+    fn single_and_multi_thread_frames_are_bit_identical() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("showcase")
+            .join("part_7_demo");
+
+        for (file, start_f, end_f) in [
+            ("dsl_bio_explainer.yaml", 40u32, 48u32),
+            ("dsl_anime_clash.yaml", 30u32, 36u32),
+        ] {
+            let scene = crate::dsl::load_scene_or_beatsheet(&base.join(file))
+                .expect("part 7 scene loads");
+            let clock = TimelineClock::build(&scene);
+            let mut frames_1t = Vec::new();
+            render_frames(&scene, &clock, None, start_f, end_f, 1, None, |_f, pix| {
+                frames_1t.push(pix.data().to_vec());
+                Ok(())
+            })
+            .expect("1T render ok");
+
+            let mut frames_4t = Vec::new();
+            render_frames(&scene, &clock, None, start_f, end_f, 4, None, |_f, pix| {
+                frames_4t.push(pix.data().to_vec());
+                Ok(())
+            })
+            .expect("4T render ok");
+
+            assert_eq!(frames_1t.len(), frames_4t.len());
+            for (i, (a, b)) in frames_1t.iter().zip(frames_4t.iter()).enumerate() {
+                assert_eq!(
+                    a,
+                    b,
+                    "1T vs 4T mismatch in {} at frame {}",
+                    file,
+                    start_f + i as u32
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shorts_9_16_neuro_kit_single_vs_rayon_byte_identical() {
+        let yaml = r#"
+title: "Shorts Neuro Determinism"
+theme: kurzgesagt_vector
+aspect: shorts
+environment:
+  - kind: waveform
+    id: wf
+    at: hud_top_right
+    size: [360, 108]
+    label: "NEURAL"
+  - kind: neuron
+    id: n1
+    soma: [200, 620]
+    axon_end: [880, 620]
+    radius: 44
+  - kind: synapse_receptor
+    id: r1
+    at: [540, 1010]
+    width: 280
+    mode: agonist
+  - kind: dna_helix
+    id: d1
+    from: [200, 1320]
+    to: [880, 1320]
+    turns: 3.5
+beats:
+  - label: "FIRE"
+    duration: 1.0
+    verbs:
+      - verb: fire_impulse
+        target: n1
+        duration: 0.7
+  - label: "DOCK"
+    duration: 1.2
+    verbs:
+      - verb: dock_ligand
+        target: r1
+        mode: agonist
+  - label: "UNZIP"
+    duration: 1.2
+    verbs:
+      - verb: unzip_dna
+        target: d1
+        duration: 1.1
+"#;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        assert_eq!((scene.width, scene.height), (1080, 1920));
+        let srt = "1\n00:00:00,000 --> 00:00:03,400\nAction potential triggers ion channel\nনিউরনের সিগন্যাল চ্যানেল খুলছে\n";
+        let track = SubtitleTrack::parse_srt(srt).unwrap();
+        let target_frame = 48u32;
+        let t = target_frame as f32 / scene.fps as f32;
+        let single = render_single_frame_with_subtitles(&scene, t, None, Some(&track));
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 44, 52, 4, Some(&track), |f, pix| {
+            if f == target_frame {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
+    }
+}

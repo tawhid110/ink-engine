@@ -1,0 +1,175 @@
+{
+  "title": "Part 4 Styles Lineup - Minimal Ink, Kurzgesagt & Stylized Ink",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 4.0,
+  "theme": "tinted_engraving",
+  "ground_y": 840.0,
+  "camera": [
+    {
+      "t_start": 0.0,
+      "t_end": 0.9,
+      "target": [420.0, 690.0],
+      "zoom": 1.85,
+      "shake": 0.0,
+      "easing": "linear"
+    },
+    {
+      "t_start": 0.9,
+      "t_end": 1.05,
+      "target": [1620.0, 690.0],
+      "zoom": 1.85,
+      "shake": 0.0,
+      "easing": "linear"
+    },
+    {
+      "t_start": 1.05,
+      "t_end": 1.9,
+      "target": [1620.0, 690.0],
+      "zoom": 1.85,
+      "shake": 0.0,
+      "easing": "linear"
+    },
+    {
+      "t_start": 1.9,
+      "t_end": 2.05,
+      "target": [2820.0, 690.0],
+      "zoom": 1.85,
+      "shake": 0.0,
+      "easing": "linear"
+    },
+    {
+      "t_start": 2.05,
+      "t_end": 2.9,
+      "target": [2820.0, 690.0],
+      "zoom": 1.85,
+      "shake": 0.0,
+      "easing": "linear"
+    },
+    {
+      "t_start": 2.9,
+      "t_end": 3.05,
+      "target": [4060.0, 690.0],
+      "zoom": 1.8,
+      "shake": 0.0,
+      "easing": "linear"
+    },
+    {
+      "t_start": 3.05,
+      "t_end": 4.0,
+      "target": [4060.0, 690.0],
+      "zoom": 1.8,
+      "shake": 0.0,
+      "easing": "linear"
+    }
+  ],
+  "schematics": [
+    {
+      "kind": "callout_box",
+      "id": "lbl_minimal",
+      "rect": [85.0, 480.0, 225.0, 92.0],
+      "title": "MINIMAL INK",
+      "lines": ["LEGACY RIG", "HEADGEAR: NONE"],
+      "active_color": "cyan"
+    },
+    {
+      "kind": "callout_box",
+      "id": "lbl_kurz_eyes",
+      "rect": [1285.0, 480.0, 240.0, 92.0],
+      "title": "KURZGESAGT // EYES",
+      "lines": ["CAPSULE + BOOTS", "MOOD: FOCUSED"],
+      "active_color": "amber"
+    },
+    {
+      "kind": "callout_box",
+      "id": "lbl_kurz_visor",
+      "rect": [2485.0, 480.0, 245.0, 92.0],
+      "title": "KURZGESAGT // VISOR",
+      "lines": ["GLOWING VISOR", "UPGRADED BLADE"],
+      "active_color": "crimson"
+    },
+    {
+      "kind": "callout_box",
+      "id": "lbl_stylized",
+      "rect": [3880.0, 445.0, 360.0, 82.0],
+      "title": "STYLIZED INK // HOOD & HELM",
+      "lines": ["PAULDRONS + HATCHED COAT"],
+      "active_color": "cyan"
+    }
+  ],
+  "actors": [
+    {
+      "id": "actor_minimal",
+      "base_pos": [465.0, 840.0],
+      "height": 280.0,
+      "facing": 1.0,
+      "scarf_len": 195.0,
+      "has_blade": true,
+      "accent": "crimson",
+      "style": "minimal_ink",
+      "headgear": "none",
+      "actions": [
+        { "t_start": 0.0, "t_end": 4.0, "action": "idle" }
+      ]
+    },
+    {
+      "id": "actor_kurz_eyes",
+      "base_pos": [1670.0, 840.0],
+      "height": 280.0,
+      "facing": 1.0,
+      "scarf_len": 195.0,
+      "has_blade": true,
+      "accent": "amber",
+      "style": "kurzgesagt",
+      "headgear": "none",
+      "actions": [
+        { "t_start": 0.0, "t_end": 1.25, "action": "idle" },
+        { "t_start": 1.25, "t_end": 1.9, "action": "crouch", "depth": 0.14 },
+        { "t_start": 1.9, "t_end": 4.0, "action": "idle" }
+      ]
+    },
+    {
+      "id": "actor_kurz_visor",
+      "base_pos": [2870.0, 840.0],
+      "height": 280.0,
+      "facing": 1.0,
+      "scarf_len": 195.0,
+      "has_blade": true,
+      "accent": "crimson",
+      "style": "kurzgesagt",
+      "headgear": "visor",
+      "actions": [
+        { "t_start": 0.0, "t_end": 4.0, "action": "idle" }
+      ]
+    },
+    {
+      "id": "actor_stylized_hood",
+      "base_pos": [3910.0, 840.0],
+      "height": 276.0,
+      "facing": 1.0,
+      "scarf_len": 175.0,
+      "has_blade": true,
+      "accent": "cyan",
+      "style": "stylized_ink",
+      "headgear": "hood",
+      "actions": [
+        { "t_start": 0.0, "t_end": 4.0, "action": "idle" }
+      ]
+    },
+    {
+      "id": "actor_stylized_helm",
+      "base_pos": [4210.0, 840.0],
+      "height": 276.0,
+      "facing": -1.0,
+      "scarf_len": 175.0,
+      "has_blade": true,
+      "accent": "amber",
+      "style": "stylized_ink",
+      "headgear": "helm",
+      "actions": [
+        { "t_start": 0.0, "t_end": 4.0, "action": "idle" }
+      ]
+    }
+  ]
+}

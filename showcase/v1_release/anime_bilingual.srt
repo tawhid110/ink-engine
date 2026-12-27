@@ -1,0 +1,14 @@
+1
+00:00:00,100 --> 00:00:01,100
+দুই যোদ্ধা মুখোমুখি — Fighters Closing In
+High-Velocity Entry · Stylized Ink Rig
+
+2
+00:00:01,100 --> 00:00:02,450
+প্রচণ্ড সংঘর্ষ ও কাঁচ ভেঙে চুরমার!
+Blade Clash · Brittle Fracture & Impact Flash
+
+3
+00:00:02,450 --> 00:00:04,450
+পাল্টা আঘাত ও সমাপ্তি — Counter & Recovery
+Dynamic Facing Flip · Verlet Scarf Flow

@@ -1,0 +1,118 @@
+{
+  "title": "Part 1 Bugfix & Geometry QA (BUG-03, BUG-04, BUG-05)",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 4.0,
+  "theme": "tinted_engraving",
+  "ground_y": 820.0,
+  "camera": [
+    {
+      "t_start": 0.0,
+      "t_end": 0.9,
+      "target": [960.0, 560.0],
+      "zoom": 1.0,
+      "shake": 0.0,
+      "easing": "linear"
+    },
+    {
+      "t_start": 0.9,
+      "t_end": 1.9,
+      "target": [960.0, 540.0],
+      "zoom": 0.55,
+      "shake": 0.0,
+      "easing": "ease_out"
+    },
+    {
+      "t_start": 1.9,
+      "t_end": 2.9,
+      "target": [860.0, 390.0],
+      "zoom": 1.75,
+      "shake": 0.0,
+      "easing": "ease_in_out"
+    },
+    {
+      "t_start": 2.9,
+      "t_end": 4.0,
+      "target": [1180.0, 540.0],
+      "zoom": 1.15,
+      "shake": 22.0,
+      "easing": "overshoot"
+    }
+  ],
+  "schematics": [
+    {
+      "kind": "pipe",
+      "id": "elbow_90_test",
+      "points": [
+        [-120.0, 260.0],
+        [620.0, 260.0],
+        [620.0, 480.0],
+        [1140.0, 480.0],
+        [1140.0, 280.0],
+        [2040.0, 280.0]
+      ],
+      "radius": 28.0,
+      "flow_speed": 260.0,
+      "active_color": "amber",
+      "hatch": true
+    },
+    {
+      "kind": "pipe",
+      "id": "elbow_45_test",
+      "points": [
+        [-100.0, 600.0],
+        [520.0, 600.0],
+        [720.0, 390.0],
+        [1360.0, 390.0],
+        [1560.0, 590.0],
+        [2040.0, 590.0]
+      ],
+      "radius": 22.0,
+      "flow_speed": 210.0,
+      "active_color": "cyan",
+      "hatch": true
+    },
+    {
+      "kind": "chamber",
+      "id": "qa_core",
+      "center": [880.0, 390.0],
+      "width": 230.0,
+      "height": 145.0,
+      "pulse_hz": 1.4,
+      "active_color": "crimson"
+    },
+    {
+      "kind": "arrow",
+      "id": "qa_dir",
+      "from": [240.0, 195.0],
+      "to": [490.0, 195.0],
+      "pulse": true,
+      "active_color": "amber"
+    },
+    {
+      "kind": "callout_box",
+      "id": "qa_box",
+      "rect": [1400.0, 110.0, 360.0, 115.0],
+      "leader_to": [995.0, 355.0],
+      "active_color": "cyan"
+    }
+  ],
+  "actors": [
+    {
+      "id": "qa_hero",
+      "base_pos": [440.0, 820.0],
+      "height": 280.0,
+      "facing": 1.0,
+      "scarf_len": 210.0,
+      "has_blade": true,
+      "accent": "crimson",
+      "actions": [
+        { "t_start": 0.0, "t_end": 1.2, "action": "idle" },
+        { "t_start": 1.2, "t_end": 2.1, "action": "crouch", "depth": 0.42 },
+        { "t_start": 2.1, "t_end": 3.1, "action": "jump_arc", "to": [1180.0, 560.0], "apex_height": 240.0, "squash": 0.34 },
+        { "t_start": 3.1, "t_end": 4.0, "action": "slash", "angle_deg": -28.0, "radius": 265.0, "hitstop_frames": 4, "impact_flash_frames": 0 }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,2908 @@
+use crate::bio;
+use crate::physics::{self, Vec2};
+use crate::schema::{
+    AccentColor, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset, BioAction,
+    BioAgent, BioKind, BreakEvent, BreakMode, CameraBeat, DepthPreset, Easing, GaitMode, Headgear,
+    ReceptorMode, Scene, SchematicNode, Theme,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+fn default_theme() -> Theme {
+    Theme::KurzgesagtVector
+}
+fn default_fps() -> u32 {
+    30
+}
+fn default_42() -> f32 {
+    42.0
+}
+fn default_5_u32() -> u32 {
+    5
+}
+fn default_0_65() -> f32 {
+    0.65
+}
+fn default_220() -> f32 {
+    220.0
+}
+fn default_1_2() -> f32 {
+    1.2
+}
+fn default_68() -> f32 {
+    68.0
+}
+fn default_3_5() -> f32 {
+    3.5
+}
+fn default_0_6() -> f32 {
+    0.6
+}
+fn default_1_4() -> f32 {
+    1.4
+}
+fn default_cyan_str() -> String {
+    "cyan".to_string()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_actor_height() -> f32 {
+    250.0
+}
+fn default_facing() -> f32 {
+    1.0
+}
+fn default_scarf_len() -> f32 {
+    160.0
+}
+fn default_bio_radius() -> f32 {
+    34.0
+}
+fn default_vessel_radius() -> f32 {
+    95.0
+}
+fn default_vessel_color() -> String {
+    "crimson".to_string()
+}
+fn default_tissue_rows() -> u32 {
+    3
+}
+fn default_tissue_color() -> String {
+    "coral".to_string()
+}
+fn default_lens_color() -> String {
+    "cyan".to_string()
+}
+fn default_lens_radius() -> f32 {
+    250.0
+}
+fn default_fill_level() -> f32 {
+    0.65
+}
+fn default_wobble_hz() -> f32 {
+    1.4
+}
+fn default_waveform_freq() -> f32 {
+    3.5
+}
+fn default_bracket_offset() -> f32 {
+    28.0
+}
+fn default_callout_size() -> [f32; 2] {
+    [340.0, 126.0]
+}
+fn default_slash_radius() -> f32 {
+    220.0
+}
+fn default_hitstop() -> u32 {
+    3
+}
+fn default_flash() -> u32 {
+    2
+}
+fn default_force() -> f32 {
+    1.0
+}
+
+/// Spatial anchor reference accepted anywhere a position is expected in a Beat-Sheet.
+/// Supports:
+/// - raw `[x, y]` coordinates
+/// - named anchor string `"ground_center"`, `"breach_site"`, `"@hero"`
+/// - inline offset string `"@hero + [120, -40]"` or `"center - [180, 0]"`
+/// - structured `{ anchor: "@hero", offset: [120, -40] }`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AnchorRef {
+    Point([f32; 2]),
+    Named(String),
+    Offset {
+        anchor: String,
+        #[serde(default)]
+        offset: [f32; 2],
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BeatSheet {
+    pub title: String,
+    #[serde(default = "default_theme")]
+    pub theme: Theme,
+    #[serde(default)]
+    pub aspect: Option<AspectPreset>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default = "default_fps")]
+    pub fps: u32,
+    #[serde(default)]
+    pub ground_y: Option<f32>,
+    #[serde(default = "default_true")]
+    pub parallax: bool,
+    #[serde(default)]
+    pub depth_preset: DepthPreset,
+    #[serde(default)]
+    pub environment: Vec<EnvProp>,
+    #[serde(default)]
+    pub cast: Vec<CastMember>,
+    #[serde(default)]
+    pub beats: Vec<Beat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EnvProp {
+    Vessel {
+        id: String,
+        #[serde(default)]
+        points: Vec<AnchorRef>,
+        #[serde(default = "default_vessel_radius")]
+        radius: f32,
+        #[serde(default = "default_vessel_color", alias = "color")]
+        active_color: String,
+        #[serde(default)]
+        flow_speed: f32,
+    },
+    TissueLayer {
+        id: String,
+        #[serde(default)]
+        rect: Option<[f32; 4]>,
+        #[serde(default)]
+        at: Option<AnchorRef>,
+        #[serde(default)]
+        width: Option<f32>,
+        #[serde(default)]
+        height: Option<f32>,
+        #[serde(default = "default_tissue_rows")]
+        rows: u32,
+        #[serde(default = "default_tissue_color", alias = "color")]
+        active_color: String,
+        #[serde(default)]
+        breach_x: Option<f32>,
+        #[serde(default)]
+        breach_width: f32,
+    },
+    CutawayLens {
+        id: String,
+        at: AnchorRef,
+        #[serde(default = "default_lens_radius")]
+        radius: f32,
+        #[serde(default)]
+        label: String,
+        #[serde(default = "default_lens_color", alias = "color")]
+        active_color: String,
+    },
+    Neuron {
+        id: String,
+        soma: AnchorRef,
+        axon_end: AnchorRef,
+        #[serde(default = "default_42")]
+        radius: f32,
+        #[serde(default = "default_5_u32")]
+        myelin_segments: u32,
+        #[serde(default = "default_cyan_str", alias = "color")]
+        active_color: String,
+        #[serde(default)]
+        impulse_times: Vec<f32>,
+        #[serde(default = "default_0_65")]
+        impulse_duration: f32,
+    },
+    SynapseReceptor {
+        id: String,
+        at: AnchorRef,
+        #[serde(default = "default_220")]
+        width: f32,
+        #[serde(default = "default_cyan_str", alias = "color")]
+        active_color: String,
+        #[serde(default)]
+        ligand_color: Option<String>,
+        #[serde(default)]
+        mode: ReceptorMode,
+        #[serde(default)]
+        dock_at: Option<f32>,
+        #[serde(default = "default_1_2")]
+        open_duration: f32,
+    },
+    DnaHelix {
+        id: String,
+        from: AnchorRef,
+        to: AnchorRef,
+        #[serde(default = "default_68")]
+        width: f32,
+        #[serde(default = "default_3_5")]
+        turns: f32,
+        #[serde(default = "default_cyan_str", alias = "color")]
+        active_color: String,
+        #[serde(default = "default_0_6")]
+        spin_hz: f32,
+        #[serde(default)]
+        unzip_at: Option<f32>,
+        #[serde(default = "default_1_4")]
+        unzip_duration: f32,
+    },
+    Pipe {
+        id: String,
+        points: Vec<AnchorRef>,
+        radius: f32,
+        #[serde(default)]
+        flow_speed: f32,
+        #[serde(default, alias = "color")]
+        active_color: AccentColor,
+        #[serde(default = "default_true")]
+        hatch: bool,
+    },
+    Chamber {
+        id: String,
+        at: AnchorRef,
+        width: f32,
+        height: f32,
+        #[serde(default)]
+        pulse_hz: f32,
+        #[serde(default)]
+        gears: u8,
+        #[serde(default, alias = "color")]
+        active_color: AccentColor,
+    },
+    GlassBottle {
+        id: String,
+        at: AnchorRef,
+        width: f32,
+        height: f32,
+        #[serde(default, alias = "color")]
+        active_color: AccentColor,
+        #[serde(default = "default_fill_level")]
+        fill_level: f32,
+    },
+    MembraneOrb {
+        id: String,
+        at: AnchorRef,
+        radius: f32,
+        #[serde(default, alias = "color")]
+        active_color: AccentColor,
+        #[serde(default = "default_wobble_hz")]
+        wobble_hz: f32,
+    },
+    Waveform {
+        id: String,
+        #[serde(default)]
+        rect: Option<[f32; 4]>,
+        #[serde(default)]
+        at: Option<AnchorRef>,
+        #[serde(default)]
+        size: Option<[f32; 2]>,
+        #[serde(default = "default_waveform_freq")]
+        freq_hz: f32,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default, alias = "color")]
+        active_color: AccentColor,
+        #[serde(default)]
+        spike_at: Option<f32>,
+        #[serde(default)]
+        spikes: Vec<f32>,
+    },
+    Bracket {
+        id: String,
+        from: AnchorRef,
+        to: AnchorRef,
+        #[serde(default = "default_bracket_offset")]
+        offset: f32,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default, alias = "color")]
+        active_color: AccentColor,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CastMember {
+    Actor {
+        id: String,
+        at: AnchorRef,
+        #[serde(default = "default_actor_height")]
+        height: f32,
+        #[serde(default = "default_facing")]
+        facing: f32,
+        #[serde(default = "default_scarf_len")]
+        scarf_len: f32,
+        #[serde(default = "default_true")]
+        has_blade: bool,
+        #[serde(default)]
+        accent: AccentColor,
+        #[serde(default)]
+        style: Option<ActorStyle>,
+        #[serde(default)]
+        headgear: Option<Headgear>,
+    },
+    Bio {
+        id: String,
+        kind: BioKind,
+        at: AnchorRef,
+        #[serde(default = "default_bio_radius")]
+        radius: f32,
+        #[serde(default, alias = "active_color")]
+        color: Option<String>,
+        #[serde(default)]
+        expressive: bool,
+        #[serde(default)]
+        seed: u64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CameraDirective {
+    Preset(String),
+    Detailed {
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        target: Option<AnchorRef>,
+        #[serde(default)]
+        zoom: Option<f32>,
+        #[serde(default)]
+        shake: Option<f32>,
+        #[serde(default)]
+        easing: Option<Easing>,
+        #[serde(default)]
+        transition: Option<f32>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalloutDirective {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub at: AnchorRef,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub lines: Vec<String>,
+    #[serde(default)]
+    pub leader_to: Option<AnchorRef>,
+    #[serde(default = "default_callout_size")]
+    pub size: [f32; 2],
+    #[serde(default, alias = "active_color")]
+    pub color: AccentColor,
+    #[serde(default)]
+    pub target_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Beat {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub at: Option<f32>,
+    pub duration: f32,
+    #[serde(default)]
+    pub camera: Option<CameraDirective>,
+    #[serde(default)]
+    pub caption: Option<String>,
+    #[serde(default)]
+    pub callout: Option<CalloutDirective>,
+    #[serde(default, alias = "actions")]
+    pub verbs: Vec<BeatVerb>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case")]
+pub enum BeatVerb {
+    // --- Anime Action Verbs ---
+    Enter {
+        actor: String,
+        at: AnchorRef,
+        #[serde(default)]
+        to: Option<AnchorRef>,
+        #[serde(default = "default_actor_height")]
+        height: f32,
+        #[serde(default = "default_facing")]
+        facing: f32,
+        #[serde(default = "default_scarf_len")]
+        scarf_len: f32,
+        #[serde(default = "default_true")]
+        has_blade: bool,
+        #[serde(default)]
+        accent: AccentColor,
+        #[serde(default)]
+        style: Option<ActorStyle>,
+        #[serde(default)]
+        headgear: Option<Headgear>,
+        #[serde(default)]
+        gait: GaitMode,
+    },
+    DashTo {
+        actor: String,
+        to: AnchorRef,
+        #[serde(default)]
+        lean: Option<f32>,
+        #[serde(default)]
+        gait: GaitMode,
+    },
+    Slash {
+        actor: String,
+        #[serde(default)]
+        target: Option<AnchorRef>,
+        #[serde(default)]
+        angle_deg: Option<f32>,
+        #[serde(default = "default_slash_radius")]
+        radius: f32,
+        #[serde(default = "default_hitstop")]
+        hitstop_frames: u32,
+        #[serde(default = "default_flash")]
+        impact_flash_frames: u32,
+    },
+    Clash {
+        a: String,
+        b: String,
+        #[serde(default)]
+        at: Option<AnchorRef>,
+        #[serde(default = "default_slash_radius")]
+        radius: f32,
+        #[serde(default = "default_hitstop")]
+        hitstop_frames: u32,
+        #[serde(default = "default_flash")]
+        impact_flash_frames: u32,
+    },
+    Block {
+        actor: String,
+        #[serde(default)]
+        target: Option<AnchorRef>,
+        #[serde(default)]
+        depth: Option<f32>,
+    },
+    Knockback {
+        actor: String,
+        to: AnchorRef,
+        #[serde(default)]
+        apex_height: Option<f32>,
+    },
+    ShatterProp {
+        target: String,
+        #[serde(default)]
+        crack_lead: f32,
+        #[serde(default = "default_force")]
+        force: f32,
+        #[serde(default)]
+        shard_count: Option<u8>,
+        #[serde(default)]
+        seed: Option<u64>,
+    },
+
+    // --- Bio Explainer Verbs ---
+    SpawnBio {
+        id: String,
+        kind: BioKind,
+        at: AnchorRef,
+        #[serde(default = "default_bio_radius")]
+        radius: f32,
+        #[serde(default, alias = "active_color")]
+        color: Option<String>,
+        #[serde(default)]
+        expressive: bool,
+        #[serde(default)]
+        seed: u64,
+    },
+    #[serde(alias = "flow_along")]
+    FlowVessel {
+        agent: String,
+        #[serde(default)]
+        points: Vec<AnchorRef>,
+        #[serde(default)]
+        y_offset: f32,
+        #[serde(default)]
+        spin_deg_s: f32,
+        #[serde(default)]
+        continuous: Option<bool>,
+        #[serde(default)]
+        speed: Option<f32>,
+    },
+    CrawlTo {
+        agent: String,
+        to: AnchorRef,
+        #[serde(default)]
+        wobble: f32,
+    },
+    Bind {
+        agent: String,
+        target: AnchorRef,
+    },
+    Degranulate {
+        agent: String,
+        target: AnchorRef,
+        #[serde(default)]
+        count: u32,
+    },
+    Engulf {
+        agent: String,
+        target: AnchorRef,
+        #[serde(default)]
+        reach: f32,
+    },
+    Divide {
+        agent: String,
+        split_offset: [f32; 2],
+    },
+    Lyse {
+        target: String,
+        #[serde(default)]
+        crack_lead: f32,
+        #[serde(default = "default_force")]
+        force: f32,
+        #[serde(default)]
+        shard_count: Option<u8>,
+        #[serde(default)]
+        seed: Option<u64>,
+    },
+
+    // --- Neuro / Pharmacology / Genetics Verbs ---
+    FireImpulse {
+        target: String,
+        #[serde(default)]
+        duration: Option<f32>,
+    },
+    DockLigand {
+        target: String,
+        #[serde(default)]
+        mode: Option<ReceptorMode>,
+        #[serde(default)]
+        open_duration: Option<f32>,
+    },
+    UnzipDna {
+        target: String,
+        #[serde(default)]
+        duration: Option<f32>,
+    },
+}
+
+#[inline]
+fn snap_t(t: f32) -> f32 {
+    (t * 10000.0).round() / 10000.0
+}
+
+#[inline]
+fn id_key(s: &str) -> &str {
+    s.trim().trim_start_matches('@')
+}
+
+fn verb_name(verb: &BeatVerb) -> &'static str {
+    match verb {
+        BeatVerb::Enter { .. } => "enter",
+        BeatVerb::DashTo { .. } => "dash_to",
+        BeatVerb::Slash { .. } => "slash",
+        BeatVerb::Clash { .. } => "clash",
+        BeatVerb::Block { .. } => "block",
+        BeatVerb::Knockback { .. } => "knockback",
+        BeatVerb::ShatterProp { .. } => "shatter_prop",
+        BeatVerb::SpawnBio { .. } => "spawn_bio",
+        BeatVerb::FlowVessel { .. } => "flow_vessel",
+        BeatVerb::CrawlTo { .. } => "crawl_to",
+        BeatVerb::Bind { .. } => "bind",
+        BeatVerb::Degranulate { .. } => "degranulate",
+        BeatVerb::Engulf { .. } => "engulf",
+        BeatVerb::Divide { .. } => "divide",
+        BeatVerb::Lyse { .. } => "lyse",
+        BeatVerb::FireImpulse { .. } => "fire_impulse",
+        BeatVerb::DockLigand { .. } => "dock_ligand",
+        BeatVerb::UnzipDna { .. } => "unzip_dna",
+    }
+}
+
+fn anchor_base_entity(aref: &AnchorRef) -> Option<&str> {
+    match aref {
+        AnchorRef::Point(_) => None,
+        AnchorRef::Offset { anchor, .. } => Some(id_key(anchor)),
+        AnchorRef::Named(s) => {
+            let base = if let Some(idx) = s.find('+') {
+                &s[..idx]
+            } else if let Some(idx) = s.rfind(" - ") {
+                &s[..idx]
+            } else {
+                s.as_str()
+            };
+            let key = id_key(base);
+            if key.is_empty() {
+                None
+            } else {
+                Some(key)
+            }
+        }
+    }
+}
+
+struct SpatialContext {
+    w: f32,
+    h: f32,
+    named_anchors: HashMap<String, [f32; 2]>,
+    entity_pos: HashMap<String, [f32; 2]>,
+}
+
+impl SpatialContext {
+    fn new(w: u32, h: u32, ground_y: f32) -> Self {
+        let sx = w as f32 / 1920.0;
+        let sy = h as f32 / 1080.0;
+        let mut named_anchors = HashMap::new();
+        // Stage anchors
+        named_anchors.insert("center".into(), [960.0 * sx, 540.0 * sy]);
+        named_anchors.insert("stage_left".into(), [420.0 * sx, 540.0 * sy]);
+        named_anchors.insert("stage_right".into(), [1500.0 * sx, 540.0 * sy]);
+        named_anchors.insert("ground_left".into(), [420.0 * sx, ground_y]);
+        named_anchors.insert("ground_center".into(), [960.0 * sx, ground_y]);
+        named_anchors.insert("ground_right".into(), [1500.0 * sx, ground_y]);
+        if w <= 1200 {
+            let wf = w as f32;
+            let hf = h as f32;
+            let margin_x = 52.0;
+            let margin_y = if h > w { 68.0 } else { 54.0 };
+            named_anchors.insert("top_banner".into(), [wf * 0.5, margin_y + 50.0]);
+            named_anchors.insert("hud_top_left".into(), [margin_x, margin_y]);
+            named_anchors.insert(
+                "hud_top_right".into(),
+                [(wf - margin_x - 360.0).max(margin_x), margin_y],
+            );
+            named_anchors.insert(
+                "hud_bottom_right".into(),
+                [
+                    (wf - margin_x - 360.0).max(margin_x),
+                    (ground_y - 140.0).max(hf * 0.62),
+                ],
+            );
+        } else {
+            named_anchors.insert("top_banner".into(), [960.0 * sx, 120.0 * sy]);
+            named_anchors.insert("hud_top_left".into(), [90.0 * sx, 80.0 * sy]);
+            named_anchors.insert("hud_top_right".into(), [1450.0 * sx, 80.0 * sy]);
+            named_anchors.insert("hud_bottom_right".into(), [1450.0 * sx, 740.0 * sy]);
+        }
+
+        // Bio / anatomical defaults
+        named_anchors.insert("vessel_top".into(), [960.0 * sx, 260.0 * sy]);
+        named_anchors.insert("vessel_left".into(), [260.0 * sx, 260.0 * sy]);
+        named_anchors.insert("vessel_right".into(), [1660.0 * sx, 260.0 * sy]);
+        named_anchors.insert("tissue_bottom".into(), [960.0 * sx, 760.0 * sy]);
+        named_anchors.insert("breach_site".into(), [960.0 * sx, 690.0 * sy]);
+        named_anchors.insert("lens_center".into(), [960.0 * sx, 500.0 * sy]);
+        named_anchors.insert("lens_left".into(), [700.0 * sx, 500.0 * sy]);
+        named_anchors.insert("lens_right".into(), [1220.0 * sx, 500.0 * sy]);
+
+        Self {
+            w: w as f32,
+            h: h as f32,
+            named_anchors,
+            entity_pos: HashMap::new(),
+        }
+    }
+
+    fn parse_offset_pair(raw: &str) -> Result<[f32; 2], String> {
+        let inner = raw.trim().trim_start_matches('[').trim_end_matches(']');
+        let parts: Vec<&str> = inner.split(',').collect();
+        if parts.len() != 2 {
+            return Err(format!("Invalid anchor offset '[{}]'", inner));
+        }
+        let dx: f32 = parts[0]
+            .trim()
+            .parse()
+            .map_err(|_| format!("Invalid dx in anchor offset '{}'", raw))?;
+        let dy: f32 = parts[1]
+            .trim()
+            .parse()
+            .map_err(|_| format!("Invalid dy in anchor offset '{}'", raw))?;
+        Ok([dx, dy])
+    }
+
+    fn resolve_token(&self, token: &str) -> Result<[f32; 2], String> {
+        let t = token.trim();
+        if let Some(entity_id) = t.strip_prefix('@') {
+            let key = entity_id.trim();
+            return self.entity_pos.get(key).copied().ok_or_else(|| {
+                let mut entities: Vec<&str> = self.entity_pos.keys().map(String::as_str).collect();
+                entities.sort_unstable();
+                format!(
+                    "Unknown entity anchor '@{}'. Known entities: [{}]",
+                    key,
+                    entities.join(", ")
+                )
+            });
+        }
+        let lower = t.to_ascii_lowercase();
+        if let Some(&pos) = self.named_anchors.get(&lower) {
+            return Ok(pos);
+        }
+        if let Some(&pos) = self.entity_pos.get(t) {
+            return Ok(pos);
+        }
+        let mut anchors: Vec<&str> = self.named_anchors.keys().map(String::as_str).collect();
+        anchors.sort_unstable();
+        let mut entities: Vec<&str> = self.entity_pos.keys().map(String::as_str).collect();
+        entities.sort_unstable();
+        Err(format!(
+            "Unknown anchor '{}'. Valid anchors: [{}]; known entities: [{}]",
+            t,
+            anchors.join(", "),
+            entities.join(", ")
+        ))
+    }
+
+    fn resolve(&self, aref: &AnchorRef) -> Result<[f32; 2], String> {
+        match aref {
+            AnchorRef::Point(p) => Ok(*p),
+            AnchorRef::Offset { anchor, offset } => {
+                let base = self.resolve_token(anchor)?;
+                Ok([base[0] + offset[0], base[1] + offset[1]])
+            }
+            AnchorRef::Named(s) => {
+                if let Some(idx) = s.find('+') {
+                    let base = self.resolve_token(&s[..idx])?;
+                    let off = Self::parse_offset_pair(&s[idx + 1..])?;
+                    Ok([base[0] + off[0], base[1] + off[1]])
+                } else if let Some(idx) = s.rfind(" - ") {
+                    let base = self.resolve_token(&s[..idx])?;
+                    let off = Self::parse_offset_pair(&s[idx + 3..])?;
+                    Ok([base[0] - off[0], base[1] - off[1]])
+                } else {
+                    self.resolve_token(s)
+                }
+            }
+        }
+    }
+}
+
+fn record_waveform_spike(schematics: &mut [SchematicNode], t: f32) {
+    for node in schematics {
+        if let SchematicNode::Waveform {
+            spike_at, spikes, ..
+        } = node
+        {
+            if spike_at.is_none() {
+                *spike_at = Some(t);
+            }
+            if !spikes.iter().any(|&s| (s - t).abs() < 0.15) {
+                spikes.push(t);
+            }
+        }
+    }
+}
+
+fn push_actor_action(
+    actor: &mut ActorSpec,
+    t_start: f32,
+    t_end: f32,
+    facing: Option<f32>,
+    kind: ActionKind,
+) -> Result<(), String> {
+    if t_end <= t_start {
+        return Err(format!(
+            "Actor '{}' action has invalid window ({:.3}s..{:.3}s)",
+            actor.id, t_start, t_end
+        ));
+    }
+    let start = if let Some(prev) = actor.actions.last() {
+        if t_start < prev.t_end - 1e-4 {
+            return Err(format!(
+                "Actor '{}' action overlap: starts at {:.3}s before previous ends at {:.3}s",
+                actor.id, t_start, prev.t_end
+            ));
+        }
+        t_start.max(prev.t_end)
+    } else {
+        t_start
+    };
+    if t_end <= start + 1e-4 {
+        return Err(format!(
+            "Actor '{}' action collapsed after clamping ({:.3}s..{:.3}s)",
+            actor.id, start, t_end
+        ));
+    }
+    actor.actions.push(ActionEvent {
+        t_start: start,
+        t_end,
+        facing,
+        kind,
+    });
+    Ok(())
+}
+
+/// Compiles a declarative `BeatSheet` into a strictly validated `Scene`.
+pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
+    if sheet.beats.is_empty() {
+        return Err("BeatSheet must contain at least one beat".to_string());
+    }
+    let preset = sheet.aspect.unwrap_or(AspectPreset::Landscape);
+    let (def_w, def_h, def_ground_y) = preset.dimensions();
+    let width = sheet.width.unwrap_or(def_w);
+    let height = sheet.height.unwrap_or(def_h);
+    let ground_y = sheet.ground_y.unwrap_or_else(|| {
+        if sheet.height.is_some() && sheet.aspect.is_none() {
+            840.0 * (height as f32 / 1080.0)
+        } else {
+            def_ground_y * (height as f32 / def_h as f32)
+        }
+    });
+    let mut spatial = SpatialContext::new(width, height, ground_y);
+
+    let mut schematics: Vec<SchematicNode> = Vec::new();
+    let mut primary_vessel_points: Option<Vec<[f32; 2]>> = None;
+    let mut primary_vessel_flow_speed: f32 = 0.0;
+
+    // 1. Compile environment props first so anatomical anchors (`breach_site`, `lens_center`, etc.) update.
+    for prop in &sheet.environment {
+        match prop {
+            EnvProp::Vessel {
+                id,
+                points,
+                radius,
+                active_color,
+                flow_speed,
+            } => {
+                let resolved = if points.is_empty() {
+                    let sx = spatial.w / 1920.0;
+                    let sy = spatial.h / 1080.0;
+                    vec![
+                        [-60.0 * sx, 260.0 * sy],
+                        [640.0 * sx, 240.0 * sy],
+                        [1280.0 * sx, 275.0 * sy],
+                        [1980.0 * sx, 255.0 * sy],
+                    ]
+                } else {
+                    points
+                        .iter()
+                        .map(|p| spatial.resolve(p))
+                        .collect::<Result<Vec<_>, _>>()?
+                };
+                if primary_vessel_points.is_none() && resolved.len() >= 2 {
+                    primary_vessel_points = Some(resolved.clone());
+                    primary_vessel_flow_speed = *flow_speed;
+                    let first = resolved[0];
+                    let last = resolved[resolved.len() - 1];
+                    let mid = resolved[resolved.len() / 2];
+                    spatial.named_anchors.insert("vessel_left".into(), first);
+                    spatial.named_anchors.insert("vessel_right".into(), last);
+                    spatial.named_anchors.insert("vessel_top".into(), mid);
+                }
+                spatial
+                    .entity_pos
+                    .insert(id_key(id).to_string(), resolved[resolved.len() / 2]);
+                schematics.push(SchematicNode::Vessel {
+                    id: id.clone(),
+                    points: resolved,
+                    radius: *radius,
+                    active_color: active_color.clone(),
+                    flow_speed: *flow_speed,
+                });
+            }
+            EnvProp::TissueLayer {
+                id,
+                rect,
+                at,
+                width,
+                height,
+                rows,
+                active_color,
+                breach_x,
+                breach_width,
+            } => {
+                let r = if let Some(explicit) = rect {
+                    *explicit
+                } else {
+                    let center = match at {
+                        Some(a) => spatial.resolve(a)?,
+                        None => spatial.named_anchors["tissue_bottom"],
+                    };
+                    let rw = width.unwrap_or(spatial.w);
+                    let rh = height.unwrap_or(200.0 * (spatial.h / 1080.0));
+                    [center[0] - rw * 0.5, center[1] - rh * 0.5, rw, rh]
+                };
+                let cx = r[0] + r[2] * 0.5;
+                let top_y = r[1];
+                spatial
+                    .named_anchors
+                    .insert("tissue_bottom".into(), [cx, r[1] + r[3] * 0.5]);
+                if let Some(bx) = breach_x {
+                    spatial
+                        .named_anchors
+                        .insert("breach_site".into(), [*bx, top_y - 10.0]);
+                }
+                spatial.entity_pos.insert(id.clone(), [cx, top_y]);
+                schematics.push(SchematicNode::TissueLayer {
+                    id: id.clone(),
+                    rect: r,
+                    rows: *rows,
+                    active_color: active_color.clone(),
+                    breach_x: *breach_x,
+                    breach_width: *breach_width,
+                });
+            }
+            EnvProp::CutawayLens {
+                id,
+                at,
+                radius,
+                label,
+                active_color,
+            } => {
+                let c = spatial.resolve(at)?;
+                spatial.named_anchors.insert("lens_center".into(), c);
+                spatial
+                    .named_anchors
+                    .insert("lens_left".into(), [c[0] - radius * 0.65, c[1]]);
+                spatial
+                    .named_anchors
+                    .insert("lens_right".into(), [c[0] + radius * 0.65, c[1]]);
+                spatial.entity_pos.insert(id.clone(), c);
+                schematics.push(SchematicNode::CutawayLens {
+                    id: id.clone(),
+                    center: c,
+                    radius: *radius,
+                    label: label.clone(),
+                    active_color: active_color.clone(),
+                });
+            }
+            EnvProp::Neuron {
+                id,
+                soma,
+                axon_end,
+                radius,
+                myelin_segments,
+                active_color,
+                impulse_times,
+                impulse_duration,
+            } => {
+                let s_pt = spatial.resolve(soma)?;
+                let e_pt = spatial.resolve(axon_end)?;
+                spatial.entity_pos.insert(
+                    id_key(id).to_string(),
+                    [(s_pt[0] + e_pt[0]) * 0.5, (s_pt[1] + e_pt[1]) * 0.5],
+                );
+                schematics.push(SchematicNode::Neuron {
+                    id: id_key(id).to_string(),
+                    soma: s_pt,
+                    axon_end: e_pt,
+                    radius: *radius,
+                    myelin_segments: *myelin_segments,
+                    active_color: active_color.clone(),
+                    impulse_times: impulse_times.clone(),
+                    impulse_duration: *impulse_duration,
+                });
+            }
+            EnvProp::SynapseReceptor {
+                id,
+                at,
+                width,
+                active_color,
+                ligand_color,
+                mode,
+                dock_at,
+                open_duration,
+            } => {
+                let c = spatial.resolve(at)?;
+                spatial.entity_pos.insert(id_key(id).to_string(), c);
+                schematics.push(SchematicNode::SynapseReceptor {
+                    id: id_key(id).to_string(),
+                    center: c,
+                    width: *width,
+                    active_color: active_color.clone(),
+                    ligand_color: ligand_color.clone(),
+                    mode: *mode,
+                    dock_at: *dock_at,
+                    open_duration: *open_duration,
+                });
+            }
+            EnvProp::DnaHelix {
+                id,
+                from,
+                to,
+                width,
+                turns,
+                active_color,
+                spin_hz,
+                unzip_at,
+                unzip_duration,
+            } => {
+                let p0 = spatial.resolve(from)?;
+                let p1 = spatial.resolve(to)?;
+                spatial.entity_pos.insert(
+                    id_key(id).to_string(),
+                    [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5],
+                );
+                schematics.push(SchematicNode::DnaHelix {
+                    id: id_key(id).to_string(),
+                    from: p0,
+                    to: p1,
+                    width: *width,
+                    turns: *turns,
+                    active_color: active_color.clone(),
+                    spin_hz: *spin_hz,
+                    unzip_at: *unzip_at,
+                    unzip_duration: *unzip_duration,
+                });
+            }
+            EnvProp::Pipe {
+                id,
+                points,
+                radius,
+                flow_speed,
+                active_color,
+                hatch,
+            } => {
+                let resolved = points
+                    .iter()
+                    .map(|p| spatial.resolve(p))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if !resolved.is_empty() {
+                    spatial.entity_pos.insert(id.clone(), resolved[resolved.len() / 2]);
+                }
+                schematics.push(SchematicNode::Pipe {
+                    id: id.clone(),
+                    points: resolved,
+                    radius: *radius,
+                    flow_speed: *flow_speed,
+                    active_color: *active_color,
+                    hatch: *hatch,
+                });
+            }
+            EnvProp::Chamber {
+                id,
+                at,
+                width,
+                height,
+                pulse_hz,
+                gears,
+                active_color,
+            } => {
+                let c = spatial.resolve(at)?;
+                spatial.entity_pos.insert(id.clone(), c);
+                schematics.push(SchematicNode::Chamber {
+                    id: id.clone(),
+                    center: c,
+                    width: *width,
+                    height: *height,
+                    pulse_hz: *pulse_hz,
+                    gears: *gears,
+                    active_color: *active_color,
+                    break_event: None,
+                });
+            }
+            EnvProp::GlassBottle {
+                id,
+                at,
+                width,
+                height,
+                active_color,
+                fill_level,
+            } => {
+                let c = spatial.resolve(at)?;
+                spatial.entity_pos.insert(id.clone(), c);
+                schematics.push(SchematicNode::GlassBottle {
+                    id: id.clone(),
+                    center: c,
+                    width: *width,
+                    height: *height,
+                    active_color: *active_color,
+                    fill_level: *fill_level,
+                    break_event: None,
+                });
+            }
+            EnvProp::MembraneOrb {
+                id,
+                at,
+                radius,
+                active_color,
+                wobble_hz,
+            } => {
+                let c = spatial.resolve(at)?;
+                spatial.entity_pos.insert(id.clone(), c);
+                schematics.push(SchematicNode::MembraneOrb {
+                    id: id.clone(),
+                    center: c,
+                    radius: *radius,
+                    active_color: *active_color,
+                    wobble_hz: *wobble_hz,
+                    break_event: None,
+                });
+            }
+            EnvProp::Waveform {
+                id,
+                rect,
+                at,
+                size,
+                    freq_hz,
+                    label,
+                    active_color,
+                    spike_at,
+                    spikes,
+                } => {
+                    let r = if let Some(explicit) = rect {
+                        *explicit
+                    } else {
+                        let pos = match at {
+                            Some(a) => spatial.resolve(a)?,
+                            None => spatial.named_anchors["hud_top_right"],
+                        };
+                        let sz = size.unwrap_or([360.0, 108.0]);
+                        [pos[0], pos[1], sz[0], sz[1]]
+                    };
+                    spatial
+                        .entity_pos
+                        .insert(id.clone(), [r[0] + r[2] * 0.5, r[1] + r[3] * 0.5]);
+                    schematics.push(SchematicNode::Waveform {
+                        id: id.clone(),
+                        rect: r,
+                        freq_hz: *freq_hz,
+                        label: label.clone(),
+                        active_color: *active_color,
+                        spike_at: *spike_at,
+                        spikes: spikes.clone(),
+                    });
+                }
+            EnvProp::Bracket {
+                id,
+                from,
+                to,
+                offset,
+                label,
+                active_color,
+            } => {
+                let p0 = spatial.resolve(from)?;
+                let p1 = spatial.resolve(to)?;
+                spatial
+                    .entity_pos
+                    .insert(id.clone(), [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5]);
+                schematics.push(SchematicNode::Bracket {
+                    id: id.clone(),
+                    from: p0,
+                    to: p1,
+                    offset: *offset,
+                    label: label.clone(),
+                    active_color: *active_color,
+                });
+            }
+        }
+    }
+
+    // 2. Register upfront cast members
+    let mut actors: Vec<ActorSpec> = Vec::new();
+    let mut actor_idx_map: HashMap<String, usize> = HashMap::new();
+    let mut bio_agents: Vec<BioAgent> = Vec::new();
+    let mut bio_idx_map: HashMap<String, usize> = HashMap::new();
+
+    for member in &sheet.cast {
+        match member {
+            CastMember::Actor {
+                id,
+                at,
+                height,
+                facing,
+                scarf_len,
+                has_blade,
+                accent,
+                style,
+                headgear,
+            } => {
+                let pos = spatial.resolve(at)?;
+                let key = id_key(id).to_string();
+                spatial.entity_pos.insert(key.clone(), pos);
+                let idx = actors.len();
+                actor_idx_map.insert(key.clone(), idx);
+                actors.push(ActorSpec {
+                    id: key,
+                    base_pos: pos,
+                    height: *height,
+                    facing: *facing,
+                    scarf_len: *scarf_len,
+                    has_blade: *has_blade,
+                    accent: *accent,
+                    style: *style,
+                    headgear: *headgear,
+                    actions: Vec::new(),
+                });
+            }
+            CastMember::Bio {
+                id,
+                kind,
+                at,
+                radius,
+                color,
+                expressive,
+                seed,
+            } => {
+                let pos = spatial.resolve(at)?;
+                let key = id_key(id).to_string();
+                spatial.entity_pos.insert(key.clone(), pos);
+                let idx = bio_agents.len();
+                bio_idx_map.insert(key.clone(), idx);
+                bio_agents.push(BioAgent {
+                    id: key,
+                    kind: *kind,
+                    pos,
+                    radius: *radius,
+                    color: color.clone(),
+                    expressive: *expressive,
+                    seed: *seed,
+                    break_event: None,
+                    actions: Vec::new(),
+                });
+            }
+        }
+    }
+
+    // 3. Compile beats sequentially or via explicit `at` timestamps
+    let mut camera_beats: Vec<CameraBeat> = Vec::new();
+    let mut bound_to: HashMap<String, String> = HashMap::new();
+    let mut cursor_t = 0.0f32;
+    let mut total_duration = 0.0f32;
+    let mut callout_counter = 0usize;
+
+    for (beat_idx, beat) in sheet.beats.iter().enumerate() {
+        let beat_label = beat.label.as_deref().unwrap_or("unnamed");
+        if !beat.duration.is_finite() || beat.duration <= 0.0 {
+            return Err(format!(
+                "Beat {} ('{}') must have finite duration > 0.0 (got {})",
+                beat_idx + 1,
+                beat_label,
+                beat.duration
+            ));
+        }
+        let t_start = snap_t(beat.at.unwrap_or(cursor_t));
+        if !t_start.is_finite() || t_start < 0.0 {
+            return Err(format!(
+                "Beat {} ('{}') has invalid start time {}",
+                beat_idx + 1,
+                beat_label,
+                t_start
+            ));
+        }
+        let t_end = snap_t(t_start + beat.duration);
+        cursor_t = cursor_t.max(t_end);
+        total_duration = total_duration.max(t_end);
+
+        // Compile verbs
+        for (v_idx, verb) in beat.verbs.iter().enumerate() {
+            let vname = verb_name(verb);
+            (|| -> Result<(), String> {
+                match verb {
+                BeatVerb::Enter {
+                    actor,
+                    at,
+                    to,
+                    height,
+                    facing,
+                    scarf_len,
+                    has_blade,
+                    accent,
+                    style,
+                    headgear,
+                    gait,
+                } => {
+                    let key = id_key(actor);
+                    let start_pos = spatial.resolve(at)?;
+                    let idx = if let Some(&existing) = actor_idx_map.get(key) {
+                        existing
+                    } else {
+                        let new_idx = actors.len();
+                        actor_idx_map.insert(key.to_string(), new_idx);
+                        actors.push(ActorSpec {
+                            id: key.to_string(),
+                            base_pos: start_pos,
+                            height: *height,
+                            facing: *facing,
+                            scarf_len: *scarf_len,
+                            has_blade: *has_blade,
+                            accent: *accent,
+                            style: *style,
+                            headgear: *headgear,
+                            actions: Vec::new(),
+                        });
+                        new_idx
+                    };
+                    spatial.entity_pos.insert(key.to_string(), start_pos);
+                    if let Some(dest_ref) = to {
+                        let dest = spatial.resolve(dest_ref)?;
+                        let f = if dest[0] >= start_pos[0] { 1.0 } else { -1.0 };
+                        push_actor_action(
+                            &mut actors[idx],
+                            t_start,
+                            t_end,
+                            Some(f),
+                            ActionKind::Dash {
+                                to: dest,
+                                lean: 0.42,
+                                gait: *gait,
+                            },
+                        )?;
+                        spatial.entity_pos.insert(key.to_string(), dest);
+                    }
+                }
+                BeatVerb::DashTo {
+                    actor,
+                    to,
+                    lean,
+                    gait,
+                } => {
+                    let key = id_key(actor);
+                    let idx = *actor_idx_map
+                        .get(key)
+                        .ok_or_else(|| format!("dash_to: unknown actor '{}'", key))?;
+                    let cur = *spatial
+                        .entity_pos
+                        .get(key)
+                        .ok_or_else(|| format!("dash_to: actor '{}' has no position", key))?;
+                    let dest = spatial.resolve(to)?;
+                    let f = if (dest[0] - cur[0]).abs() > 1.0 {
+                        Some(if dest[0] >= cur[0] { 1.0 } else { -1.0 })
+                    } else {
+                        None
+                    };
+                    push_actor_action(
+                        &mut actors[idx],
+                        t_start,
+                        t_end,
+                        f,
+                        ActionKind::Dash {
+                            to: dest,
+                            lean: lean.unwrap_or(0.46),
+                            gait: *gait,
+                        },
+                    )?;
+                    spatial.entity_pos.insert(key.to_string(), dest);
+                }
+                BeatVerb::Slash {
+                    actor,
+                    target,
+                    angle_deg,
+                    radius,
+                    hitstop_frames,
+                    impact_flash_frames,
+                } => {
+                    let key = id_key(actor);
+                    let idx = *actor_idx_map
+                        .get(key)
+                        .ok_or_else(|| format!("slash: unknown actor '{}'", key))?;
+                    let cur = *spatial
+                        .entity_pos
+                        .get(key)
+                        .ok_or_else(|| format!("slash: actor '{}' has no position", key))?;
+                    let (computed_angle, facing) = if let Some(tref) = target {
+                        let tp = spatial.resolve(tref)?;
+                        let dx = tp[0] - cur[0];
+                        let dy = tp[1] - (cur[1] - actors[idx].height * 0.55);
+                        let deg = dy.atan2(dx).to_degrees();
+                        let f = if dx >= 0.0 { 1.0 } else { -1.0 };
+                        (angle_deg.unwrap_or(deg), Some(f))
+                    } else {
+                        let f = actors[idx].facing;
+                        (angle_deg.unwrap_or(if f >= 0.0 { -18.0 } else { 198.0 }), None)
+                    };
+                    push_actor_action(
+                        &mut actors[idx],
+                        t_start,
+                        t_end,
+                        facing,
+                        ActionKind::Slash {
+                            angle_deg: computed_angle,
+                            radius: *radius,
+                            hitstop_frames: *hitstop_frames,
+                            impact_flash_frames: *impact_flash_frames,
+                        },
+                    )?;
+                    // Collect every slash impact into waveform spikes (multi-spike support).
+                    let impact_t = snap_t(t_start + (t_end - t_start) * 0.42);
+                    record_waveform_spike(&mut schematics, impact_t);
+                }
+                BeatVerb::Clash {
+                    a,
+                    b,
+                    at,
+                    radius,
+                    hitstop_frames,
+                    impact_flash_frames,
+                } => {
+                    let key_a = id_key(a);
+                    let key_b = id_key(b);
+                    let idx_a = *actor_idx_map
+                        .get(key_a)
+                        .ok_or_else(|| format!("clash: unknown actor '{}'", key_a))?;
+                    let idx_b = *actor_idx_map
+                        .get(key_b)
+                        .ok_or_else(|| format!("clash: unknown actor '{}'", key_b))?;
+                    let pos_a = *spatial
+                        .entity_pos
+                        .get(key_a)
+                        .ok_or_else(|| format!("clash: actor '{}' has no position", key_a))?;
+                    let pos_b = *spatial
+                        .entity_pos
+                        .get(key_b)
+                        .ok_or_else(|| format!("clash: actor '{}' has no position", key_b))?;
+                    let center = match at {
+                        Some(aref) => spatial.resolve(aref)?,
+                        None => [(pos_a[0] + pos_b[0]) * 0.5, (pos_a[1] + pos_b[1]) * 0.5],
+                    };
+                    let gap = 95.0;
+                    let a_left = pos_a[0] <= pos_b[0];
+                    let dest_a = [
+                        center[0] + if a_left { -gap } else { gap },
+                        center[1],
+                    ];
+                    let dest_b = [
+                        center[0] + if a_left { gap } else { -gap },
+                        center[1],
+                    ];
+                    let split_t = snap_t(t_start + (t_end - t_start) * 0.48);
+                    let fa = if a_left { 1.0 } else { -1.0 };
+                    let fb = -fa;
+                    push_actor_action(
+                        &mut actors[idx_a],
+                        t_start,
+                        split_t,
+                        Some(fa),
+                        ActionKind::Dash {
+                            to: dest_a,
+                            lean: 0.52,
+                            gait: GaitMode::Auto,
+                        },
+                    )?;
+                    push_actor_action(
+                        &mut actors[idx_a],
+                        split_t,
+                        t_end,
+                        Some(fa),
+                        ActionKind::Slash {
+                            angle_deg: if a_left { -16.0 } else { 196.0 },
+                            radius: *radius,
+                            hitstop_frames: *hitstop_frames,
+                            impact_flash_frames: *impact_flash_frames,
+                        },
+                    )?;
+                    push_actor_action(
+                        &mut actors[idx_b],
+                        t_start,
+                        split_t,
+                        Some(fb),
+                        ActionKind::Dash {
+                            to: dest_b,
+                            lean: 0.52,
+                            gait: GaitMode::Auto,
+                        },
+                    )?;
+                    push_actor_action(
+                        &mut actors[idx_b],
+                        split_t,
+                        t_end,
+                        Some(fb),
+                        ActionKind::Slash {
+                            angle_deg: if a_left { 196.0 } else { -16.0 },
+                            radius: *radius,
+                            hitstop_frames: *hitstop_frames,
+                            impact_flash_frames: *impact_flash_frames,
+                        },
+                    )?;
+                    spatial.entity_pos.insert(key_a.to_string(), dest_a);
+                    spatial.entity_pos.insert(key_b.to_string(), dest_b);
+                    let impact_t = snap_t(split_t + (t_end - split_t) * 0.42);
+                    record_waveform_spike(&mut schematics, impact_t);
+                }
+                BeatVerb::Block {
+                    actor,
+                    target,
+                    depth,
+                } => {
+                    let key = id_key(actor);
+                    let idx = *actor_idx_map
+                        .get(key)
+                        .ok_or_else(|| format!("block: unknown actor '{}'", key))?;
+                    let cur = *spatial
+                        .entity_pos
+                        .get(key)
+                        .ok_or_else(|| format!("block: actor '{}' has no position", key))?;
+                    let facing = if let Some(tref) = target {
+                        let tp = spatial.resolve(tref)?;
+                        Some(if tp[0] >= cur[0] { 1.0 } else { -1.0 })
+                    } else {
+                        None
+                    };
+                    push_actor_action(
+                        &mut actors[idx],
+                        t_start,
+                        t_end,
+                        facing,
+                        ActionKind::Crouch {
+                            depth: depth.unwrap_or(0.32),
+                        },
+                    )?;
+                }
+                BeatVerb::Knockback {
+                    actor,
+                    to,
+                    apex_height,
+                } => {
+                    let key = id_key(actor);
+                    let idx = *actor_idx_map
+                        .get(key)
+                        .ok_or_else(|| format!("knockback: unknown actor '{}'", key))?;
+                    let dest = spatial.resolve(to)?;
+                    let split_t = snap_t(t_start + (t_end - t_start) * 0.72);
+                    push_actor_action(
+                        &mut actors[idx],
+                        t_start,
+                        split_t,
+                        None,
+                        ActionKind::JumpArc {
+                            to: dest,
+                            apex_height: apex_height.unwrap_or(110.0),
+                            squash: 0.30,
+                        },
+                    )?;
+                    push_actor_action(
+                        &mut actors[idx],
+                        split_t,
+                        t_end,
+                        None,
+                        ActionKind::LandSlam {
+                            squash: 0.34,
+                            dust_count: 18,
+                        },
+                    )?;
+                    spatial.entity_pos.insert(key.to_string(), dest);
+                }
+                BeatVerb::ShatterProp {
+                    target,
+                    crack_lead,
+                    force,
+                    shard_count,
+                    seed,
+                } => {
+                    let target_key = id_key(target);
+                    let crack_at = snap_t((t_start - (*crack_lead).max(0.0)).max(0.0));
+                    let break_at = snap_t(t_start + (t_end - t_start) * 0.38);
+                    let be = BreakEvent {
+                        mode: BreakMode::Shatter,
+                        crack_at,
+                        break_at,
+                        impact_point: Some([0.0, -0.1]),
+                        shard_count: *shard_count,
+                        force: Some(*force),
+                        seed: *seed,
+                    };
+                    let mut found = false;
+                    for node in &mut schematics {
+                        match node {
+                            SchematicNode::GlassBottle {
+                                id, break_event, ..
+                            }
+                            | SchematicNode::Chamber {
+                                id, break_event, ..
+                            } if id == target_key => {
+                                *break_event = Some(be.clone());
+                                found = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !found {
+                        return Err(format!(
+                            "shatter_prop: unknown shatterable prop '{}' (must be glass_bottle or chamber)",
+                            target_key
+                        ));
+                    }
+                    record_waveform_spike(&mut schematics, break_at);
+                }
+
+                // --- Bio Verbs ---
+                BeatVerb::SpawnBio {
+                    id,
+                    kind,
+                    at,
+                    radius,
+                    color,
+                    expressive,
+                    seed,
+                } => {
+                    let key = id_key(id);
+                    let pos = spatial.resolve(at)?;
+                    spatial.entity_pos.insert(key.to_string(), pos);
+                    if let Some(&existing) = bio_idx_map.get(key) {
+                        bio_agents[existing].pos = pos;
+                    } else {
+                        let idx = bio_agents.len();
+                        bio_idx_map.insert(key.to_string(), idx);
+                        bio_agents.push(BioAgent {
+                            id: key.to_string(),
+                            kind: *kind,
+                            pos,
+                            radius: *radius,
+                            color: color.clone(),
+                            expressive: *expressive,
+                            seed: *seed,
+                            break_event: None,
+                            actions: Vec::new(),
+                        });
+                    }
+                }
+                BeatVerb::FlowVessel {
+                    agent,
+                    points,
+                    y_offset,
+                    spin_deg_s,
+                    continuous,
+                    speed,
+                } => {
+                    let key = id_key(agent);
+                    let idx = *bio_idx_map
+                        .get(key)
+                        .ok_or_else(|| format!("flow_vessel: unknown bio agent '{}'", key))?;
+                    let pts = if !points.is_empty() {
+                        points
+                            .iter()
+                            .map(|p| {
+                                let mut r = spatial.resolve(p)?;
+                                r[1] += y_offset;
+                                Ok::<[f32; 2], String>(r)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?
+                    } else if let Some(ref vpts) = primary_vessel_points {
+                        vpts.iter().map(|p| [p[0], p[1] + y_offset]).collect()
+                    } else {
+                        let sy = spatial.h / 1080.0;
+                        vec![
+                            [0.0, 260.0 * sy + y_offset],
+                            [spatial.w, 260.0 * sy + y_offset],
+                        ]
+                    };
+                    let is_cont = continuous.unwrap_or(true);
+                    if is_cont {
+                        let absorbed_pos = match bio_agents[idx].actions.last() {
+                            Some(BioAction::FlowAlong {
+                                t_start: fts,
+                                points: fpts,
+                                wrap: true,
+                                start_s: fss,
+                                speed: fspd,
+                                ..
+                            }) => {
+                                let dur = (t_end - *fts).max(1e-4);
+                                let (p, _) = bio::flow_sample(fpts, dur, dur, true, *fss, *fspd);
+                                Some([p.x, p.y])
+                            }
+                            _ => None,
+                        };
+                        if let Some(p) = absorbed_pos {
+                            spatial.entity_pos.insert(key.to_string(), p);
+                        } else {
+                            let cur_pos = spatial
+                                .entity_pos
+                                .get(key)
+                                .copied()
+                                .unwrap_or(bio_agents[idx].pos);
+                            let start_s = bio::project_arc_length(&pts, cur_pos);
+                            let base_speed = speed.unwrap_or_else(|| {
+                                if primary_vessel_flow_speed > 0.0 {
+                                    primary_vessel_flow_speed
+                                } else {
+                                    150.0
+                                }
+                            });
+                            let jitter =
+                                1.0 + ((bio_agents[idx].seed % 7) as f32 - 3.0) * 0.03;
+                            let spd = (base_speed * jitter).max(1.0);
+                            let dur = (t_end - t_start).max(1e-4);
+                            let (end_p, _) =
+                                bio::flow_sample(&pts, dur, dur, true, Some(start_s), Some(spd));
+                            spatial.entity_pos.insert(key.to_string(), [end_p.x, end_p.y]);
+                            bio_agents[idx].actions.push(BioAction::FlowAlong {
+                                t_start,
+                                t_end,
+                                points: pts,
+                                spin_deg_s: *spin_deg_s,
+                                wrap: true,
+                                start_s: Some(start_s),
+                                speed: Some(spd),
+                            });
+                        }
+                    } else {
+                        if let Some(last) = pts.last() {
+                            spatial.entity_pos.insert(key.to_string(), *last);
+                        }
+                        bio_agents[idx].actions.push(BioAction::FlowAlong {
+                            t_start,
+                            t_end,
+                            points: pts,
+                            spin_deg_s: *spin_deg_s,
+                            wrap: false,
+                            start_s: None,
+                            speed: None,
+                        });
+                    }
+                }
+                BeatVerb::CrawlTo { agent, to, wobble } => {
+                    let key = id_key(agent);
+                    let idx = *bio_idx_map
+                        .get(key)
+                        .ok_or_else(|| format!("crawl_to: unknown bio agent '{}'", key))?;
+                    let dest = spatial.resolve(to)?;
+                    bio_agents[idx].actions.push(BioAction::CrawlTo {
+                        t_start,
+                        t_end,
+                        to: dest,
+                        wobble: *wobble,
+                    });
+                    spatial.entity_pos.insert(key.to_string(), dest);
+                }
+                BeatVerb::Bind { agent, target } => {
+                    let key = id_key(agent);
+                    let idx = *bio_idx_map
+                        .get(key)
+                        .ok_or_else(|| format!("bind: unknown bio agent '{}'", key))?;
+                    let cur = spatial
+                        .entity_pos
+                        .get(key)
+                        .copied()
+                        .unwrap_or(bio_agents[idx].pos);
+                    let tp = spatial.resolve(target)?;
+                    if let Some(base_id) = anchor_base_entity(target) {
+                        if spatial.entity_pos.contains_key(base_id)
+                            && !spatial.named_anchors.contains_key(&base_id.to_ascii_lowercase())
+                        {
+                            bound_to.insert(key.to_string(), base_id.to_string());
+                        }
+                    }
+                    let cur_v = Vec2::from_arr(cur);
+                    let tgt_v = Vec2::from_arr(tp);
+                    let diff = tgt_v.sub(cur_v);
+                    let dist = diff.len().max(1.0);
+                    let dock_dist = (dist - bio_agents[idx].radius * 1.15).max(0.0);
+                    let docked = cur_v.add(diff.scale(dock_dist / dist));
+                    bio_agents[idx].actions.push(BioAction::Bind {
+                        t_start,
+                        t_end,
+                        target: tp,
+                    });
+                    spatial
+                        .entity_pos
+                        .insert(key.to_string(), [docked.x, docked.y]);
+                }
+                BeatVerb::Degranulate {
+                    agent,
+                    target,
+                    count,
+                } => {
+                    let key = id_key(agent);
+                    let idx = *bio_idx_map
+                        .get(key)
+                        .ok_or_else(|| format!("degranulate: unknown bio agent '{}'", key))?;
+                    let tp = spatial.resolve(target)?;
+                    bio_agents[idx].actions.push(BioAction::Degranulate {
+                        t_start,
+                        t_end,
+                        target: tp,
+                        count: *count,
+                    });
+                }
+                BeatVerb::Engulf {
+                    agent,
+                    target,
+                    reach,
+                } => {
+                    let key = id_key(agent);
+                    let idx = *bio_idx_map
+                        .get(key)
+                        .ok_or_else(|| format!("engulf: unknown bio agent '{}'", key))?;
+                    let cur = spatial
+                        .entity_pos
+                        .get(key)
+                        .copied()
+                        .unwrap_or(bio_agents[idx].pos);
+                    let tp = spatial.resolve(target)?;
+                    let end_p = Vec2::from_arr(cur).lerp(Vec2::from_arr(tp), 0.36);
+                    bio_agents[idx].actions.push(BioAction::Engulf {
+                        t_start,
+                        t_end,
+                        target: tp,
+                        reach: *reach,
+                    });
+                    spatial
+                        .entity_pos
+                        .insert(key.to_string(), [end_p.x, end_p.y]);
+                }
+                BeatVerb::Divide {
+                    agent,
+                    split_offset,
+                } => {
+                    let key = id_key(agent);
+                    let idx = *bio_idx_map
+                        .get(key)
+                        .ok_or_else(|| format!("divide: unknown bio agent '{}'", key))?;
+                    bio_agents[idx].actions.push(BioAction::Divide {
+                        t_start,
+                        t_end,
+                        split_offset: *split_offset,
+                    });
+                }
+                BeatVerb::Lyse {
+                    target,
+                    crack_lead,
+                    force,
+                    shard_count,
+                    seed,
+                } => {
+                    let target_key = id_key(target);
+                    let crack_at = snap_t((t_start - (*crack_lead).max(0.0)).max(0.0));
+                    let break_at = snap_t(t_start + (t_end - t_start) * 0.45);
+                    let be = BreakEvent {
+                        mode: BreakMode::Rupture,
+                        crack_at,
+                        break_at,
+                        impact_point: Some([0.2, -0.2]),
+                        shard_count: *shard_count,
+                        force: Some(*force),
+                        seed: *seed,
+                    };
+                    let mut found = false;
+                    if let Some(&idx) = bio_idx_map.get(target_key) {
+                        bio_agents[idx].break_event = Some(be.clone());
+                        found = true;
+                    }
+                    for node in &mut schematics {
+                        if let SchematicNode::MembraneOrb {
+                            id, break_event, ..
+                        } = node
+                        {
+                            if id == target_key {
+                                *break_event = Some(be.clone());
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
+                        return Err(format!(
+                            "lyse: unknown target '{}' (must be a bio agent or membrane_orb)",
+                            target_key
+                        ));
+                    }
+                    // Bound antibodies/agents drift free slightly after target lysis.
+                    let drift_end = snap_t((break_at + 1.2).min(t_end));
+                    if drift_end - break_at >= 0.1 {
+                        let target_pos = spatial
+                            .entity_pos
+                            .get(target_key)
+                            .copied()
+                            .unwrap_or([0.0, 0.0]);
+                        let mut binders: Vec<String> = bound_to
+                            .iter()
+                            .filter(|(_, bt)| bt.as_str() == target_key)
+                            .map(|(bid, _)| bid.clone())
+                            .collect();
+                        binders.sort();
+                        for binder_id in binders {
+                            if let Some(&b_idx) = bio_idx_map.get(&binder_id) {
+                                let last_end = bio_agents[b_idx]
+                                    .actions
+                                    .last()
+                                    .map(|a| a.time_window().1)
+                                    .unwrap_or(0.0);
+                                if last_end <= break_at + 1e-4 {
+                                    let docked = spatial
+                                        .entity_pos
+                                        .get(&binder_id)
+                                        .copied()
+                                        .unwrap_or(bio_agents[b_idx].pos);
+                                    let dv = Vec2::from_arr(docked).sub(Vec2::from_arr(target_pos));
+                                    let away = if dv.len_sq() > 1e-4 {
+                                        dv.norm()
+                                    } else {
+                                        Vec2::new(0.0, -1.0)
+                                    };
+                                    let drift_to = [
+                                        docked[0] + away.x * 48.0,
+                                        docked[1] + away.y * 48.0 - 18.0,
+                                    ];
+                                    bio_agents[b_idx].actions.push(BioAction::CrawlTo {
+                                        t_start: break_at,
+                                        t_end: drift_end,
+                                        to: drift_to,
+                                        wobble: 0.3,
+                                    });
+                                    spatial.entity_pos.insert(binder_id, drift_to);
+                                }
+                            }
+                        }
+                    }
+                    record_waveform_spike(&mut schematics, break_at);
+                }
+                BeatVerb::FireImpulse { target, duration } => {
+                    let target_key = id_key(target);
+                    let fire_t = snap_t(t_start);
+                    let mut found = false;
+                    for node in &mut schematics {
+                        if let SchematicNode::Neuron {
+                            id,
+                            impulse_times,
+                            impulse_duration,
+                            ..
+                        } = node
+                        {
+                            if id == target_key {
+                                impulse_times.push(fire_t);
+                                impulse_times.sort_by(|a, b| a.total_cmp(b));
+                                if let Some(d) = duration {
+                                    *impulse_duration = *d;
+                                }
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
+                        return Err(format!("fire_impulse: unknown neuron '{}'", target_key));
+                    }
+                    record_waveform_spike(&mut schematics, fire_t);
+                }
+                BeatVerb::DockLigand {
+                    target,
+                    mode,
+                    open_duration,
+                } => {
+                    let target_key = id_key(target);
+                    let dock_t = snap_t(t_start + (t_end - t_start) * 0.35);
+                    let mut found = false;
+                    for node in &mut schematics {
+                        if let SchematicNode::SynapseReceptor {
+                            id,
+                            mode: r_mode,
+                            dock_at,
+                            open_duration: r_open,
+                            ..
+                        } = node
+                        {
+                            if id == target_key {
+                                *dock_at = Some(dock_t);
+                                if let Some(m) = mode {
+                                    *r_mode = *m;
+                                }
+                                if let Some(od) = open_duration {
+                                    *r_open = *od;
+                                }
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
+                        return Err(format!(
+                            "dock_ligand: unknown synapse_receptor '{}'",
+                            target_key
+                        ));
+                    }
+                    record_waveform_spike(&mut schematics, dock_t);
+                }
+                BeatVerb::UnzipDna { target, duration } => {
+                    let target_key = id_key(target);
+                    let mut found = false;
+                    for node in &mut schematics {
+                        if let SchematicNode::DnaHelix {
+                            id,
+                            unzip_at,
+                            unzip_duration,
+                            ..
+                        } = node
+                        {
+                            if id == target_key {
+                                *unzip_at = Some(t_start);
+                                *unzip_duration =
+                                    duration.unwrap_or((t_end - t_start).max(0.4));
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
+                        return Err(format!("unzip_dna: unknown dna_helix '{}'", target_key));
+                    }
+                }
+                }
+                Ok(())
+            })()
+            .map_err(|e| {
+                format!(
+                    "Beat {} ('{}'), verb #{} `{}`: {}",
+                    beat_idx + 1,
+                    beat_label,
+                    v_idx + 1,
+                    vname,
+                    e
+                )
+            })?;
+        }
+
+        // Camera directive
+        if let Some(ref cam_dir) = beat.camera {
+            let center = spatial.named_anchors["center"];
+            let (target, zoom, shake, easing, transition, follow_actor) = (|| -> Result<([f32; 2], f32, f32, Easing, Option<f32>, Option<String>), String> {
+                match cam_dir {
+                    CameraDirective::Preset(s) => {
+                        let raw = s.trim();
+                        let lower = raw.to_ascii_lowercase();
+                        let norm = lower.replace(['-', ' '], "_");
+                        if norm == "wide" {
+                            Ok((center, 0.90, 0.0, Easing::EaseInOut, Some(1.0), None))
+                        } else if norm == "push_in" {
+                            Ok((center, 1.18, 0.0, Easing::EaseOut, Some(1.0), None))
+                        } else if norm == "impact_shake" {
+                            Ok((center, 1.12, 16.0, Easing::EaseOut, Some(0.3), None))
+                        } else if let Some(inner) = lower
+                            .strip_prefix("follow(")
+                            .and_then(|r| r.strip_suffix(')'))
+                            .or_else(|| lower.strip_prefix("follow:"))
+                            .or_else(|| lower.strip_prefix("follow "))
+                        {
+                            let key = id_key(inner);
+                            let tp = spatial.entity_pos.get(key).copied().ok_or_else(|| {
+                                let mut entities: Vec<&str> =
+                                    spatial.entity_pos.keys().map(String::as_str).collect();
+                                entities.sort_unstable();
+                                format!(
+                                    "camera follow({}): unknown entity '{}'. Known: [{}]",
+                                    key,
+                                    key,
+                                    entities.join(", ")
+                                )
+                            })?;
+                            let zoom = 1.14;
+                            if let Some(&a_idx) = actor_idx_map.get(key) {
+                                let ft = physics::smart_follow_camera_target(
+                                    Vec2::from_arr(tp),
+                                    actors[a_idx].height,
+                                    ground_y,
+                                    spatial.h,
+                                    zoom,
+                                );
+                                Ok((
+                                    [ft.x, ft.y],
+                                    zoom,
+                                    0.0,
+                                    Easing::EaseInOut,
+                                    Some(0.55),
+                                    Some(key.to_string()),
+                                ))
+                            } else {
+                                Ok((tp, zoom, 0.0, Easing::EaseInOut, Some(1.0), None))
+                            }
+                        } else {
+                            Err(format!(
+                                "Unknown camera preset '{}' (expected wide, push_in, impact_shake, or follow(@id))",
+                                raw
+                            ))
+                        }
+                    }
+                    CameraDirective::Detailed {
+                        mode,
+                        target,
+                        zoom,
+                        shake,
+                        easing,
+                        transition,
+                    } => {
+                        let norm_mode = mode
+                            .as_deref()
+                            .map(|m| m.trim().to_ascii_lowercase().replace(['-', ' '], "_"));
+                        let (def_zoom, def_shake, def_tr) = match norm_mode.as_deref() {
+                            Some("wide") => (0.90, 0.0, Some(1.0)),
+                            Some("push_in") => (1.18, 0.0, Some(1.0)),
+                            Some("impact_shake") => (1.12, 16.0, Some(0.3)),
+                            Some("follow") => (1.14, 0.0, Some(0.55)),
+                            _ => (1.0, 0.0, Some(1.0)),
+                        };
+                        let z = zoom.unwrap_or(def_zoom);
+                        let (tp, follow_actor) = if norm_mode.as_deref() == Some("follow") {
+                            if let Some(a) = target {
+                                let raw_tp = spatial.resolve(a)?;
+                                if let Some(key) = anchor_base_entity(a) {
+                                    if let Some(&a_idx) = actor_idx_map.get(key) {
+                                        let ft = physics::smart_follow_camera_target(
+                                            Vec2::from_arr(raw_tp),
+                                            actors[a_idx].height,
+                                            ground_y,
+                                            spatial.h,
+                                            z,
+                                        );
+                                        ([ft.x, ft.y], Some(key.to_string()))
+                                    } else {
+                                        (raw_tp, None)
+                                    }
+                                } else {
+                                    (raw_tp, None)
+                                }
+                            } else {
+                                (center, None)
+                            }
+                        } else {
+                            let tp = match target {
+                                Some(a) => spatial.resolve(a)?,
+                                None => center,
+                            };
+                            (tp, None)
+                        };
+                        Ok((
+                            tp,
+                            z,
+                            shake.unwrap_or(def_shake),
+                            easing.unwrap_or(Easing::EaseInOut),
+                            transition.or(def_tr),
+                            follow_actor,
+                        ))
+                    }
+                }
+            })()
+            .map_err(|e| {
+                format!(
+                    "Beat {} ('{}'), camera: {}",
+                    beat_idx + 1,
+                    beat_label,
+                    e
+                )
+            })?;
+            camera_beats.push(CameraBeat {
+                t_start,
+                t_end,
+                target,
+                zoom,
+                shake,
+                easing,
+                transition,
+                follow_actor,
+            });
+        }
+
+        // Optional callout panel
+        if let Some(ref co) = beat.callout {
+            callout_counter += 1;
+            let (pos, leader_to) = (|| -> Result<([f32; 2], Option<[f32; 2]>), String> {
+                let p = spatial.resolve(&co.at)?;
+                let lt = match &co.leader_to {
+                    Some(aref) => Some(spatial.resolve(aref)?),
+                    None => None,
+                };
+                Ok((p, lt))
+            })()
+            .map_err(|e| {
+                format!(
+                    "Beat {} ('{}'), callout: {}",
+                    beat_idx + 1,
+                    beat_label,
+                    e
+                )
+            })?;
+            let target_id = co.target_id.clone().map(|s| id_key(&s).to_string()).or_else(|| {
+                co.leader_to
+                    .as_ref()
+                    .and_then(anchor_base_entity)
+                    .filter(|k| {
+                        spatial.entity_pos.contains_key(*k)
+                            && !spatial.named_anchors.contains_key(&k.to_ascii_lowercase())
+                    })
+                    .map(str::to_string)
+            });
+            schematics.push(SchematicNode::CalloutBox {
+                id: co
+                    .id
+                    .clone()
+                    .unwrap_or_else(|| format!("dsl_callout_{}", callout_counter)),
+                rect: [pos[0], pos[1], co.size[0], co.size[1]],
+                title: co.title.clone(),
+                lines: co.lines.clone(),
+                leader_to,
+                active_color: co.color,
+                t_start: Some(t_start),
+                t_end: Some(t_end),
+                target_id,
+            });
+        }
+
+        // Optional top-banner caption box
+        if let Some(ref cap) = beat.caption {
+            callout_counter += 1;
+            let banner = spatial.named_anchors["top_banner"];
+            let bw = 560.0 * (spatial.w / 1920.0);
+            let bh = 74.0 * (spatial.h / 1080.0);
+            schematics.push(SchematicNode::CalloutBox {
+                id: format!("dsl_caption_{}", callout_counter),
+                rect: [banner[0] - bw * 0.5, banner[1] - bh * 0.5, bw, bh],
+                title: beat.label.clone(),
+                lines: vec![cap.clone()],
+                leader_to: None,
+                active_color: AccentColor::Cyan,
+                t_start: Some(t_start),
+                t_end: Some(t_end),
+                target_id: None,
+            });
+        }
+    }
+
+    // 4. Sort bio actions, extend continuous wrap flows to the next action / scene end, and warn on overlaps.
+    for agent in &mut bio_agents {
+        agent
+            .actions
+            .sort_by(|a, b| a.time_window().0.total_cmp(&b.time_window().0));
+        let len = agent.actions.len();
+        for i in 0..len {
+            let next_start = if i + 1 < len {
+                agent.actions[i + 1].time_window().0
+            } else {
+                total_duration
+            };
+            if let BioAction::FlowAlong {
+                t_start,
+                t_end,
+                wrap: true,
+                ..
+            } = &mut agent.actions[i]
+            {
+                if next_start > *t_start {
+                    *t_end = next_start;
+                }
+            }
+        }
+        for pair in agent.actions.windows(2) {
+            let (_, prev_end) = pair[0].time_window();
+            let (next_start, _) = pair[1].time_window();
+            if prev_end > next_start + 1e-4 {
+                eprintln!(
+                    "Warning: bio agent '{}' has overlapping actions ({:.3}s > {:.3}s)",
+                    agent.id, prev_end, next_start
+                );
+            }
+        }
+    }
+
+    // Narrow-canvas (9:16 / 1:1) HUD anti-collision clamping and stacking
+    if width <= 1200 {
+        let wf = width as f32;
+        let hf = height as f32;
+        let margin_x = 52.0f32;
+        let max_w = (wf - margin_x * 2.0).max(160.0);
+        let mut wf_rects: Vec<[f32; 4]> = Vec::new();
+        for node in &mut schematics {
+            if let SchematicNode::Waveform { rect, .. } = node {
+                rect[2] = rect[2].min(max_w);
+                rect[0] = rect[0].clamp(margin_x, (wf - margin_x - rect[2]).max(margin_x));
+                wf_rects.push(*rect);
+            }
+        }
+        for node in &mut schematics {
+            if let SchematicNode::CalloutBox { rect, .. } = node {
+                rect[2] = rect[2].min(max_w);
+                rect[0] = rect[0].clamp(margin_x, (wf - margin_x - rect[2]).max(margin_x));
+                for wfr in &wf_rects {
+                    let overlap_x = rect[0] < wfr[0] + wfr[2] + 12.0
+                        && rect[0] + rect[2] > wfr[0] - 12.0;
+                    let overlap_y = rect[1] < wfr[1] + wfr[3] + 8.0
+                        && rect[1] + rect[3] > wfr[1] - 8.0;
+                    if overlap_x && overlap_y {
+                        let avail_left = wfr[0] - rect[0] - 18.0;
+                        if rect[0] < wfr[0] && avail_left >= 280.0 {
+                            rect[2] = rect[2].min(avail_left);
+                        } else {
+                            rect[1] = (wfr[1] + wfr[3] + 16.0).min((hf - rect[3] - 24.0).max(0.0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let scene = Scene {
+        title: sheet.title.clone(),
+        width,
+        height,
+        fps: sheet.fps,
+        duration: total_duration,
+        theme: sheet.theme,
+        ground_y,
+        parallax: sheet.parallax,
+        depth_preset: sheet.depth_preset,
+        camera: camera_beats,
+        schematics,
+        actors,
+        bio_agents,
+    };
+
+    if let Err(errs) = scene.validate() {
+        return Err(format!(
+            "Compiled BeatSheet '{}' failed Scene::validate():\n  - {}",
+            scene.title,
+            errs.join("\n  - ")
+        ));
+    }
+
+    Ok(scene)
+}
+
+/// Parses a `.yaml`/`.yml` or `.json` BeatSheet file and compiles it into a validated `Scene`.
+pub fn load_beatsheet(path: &Path) -> Result<Scene, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let sheet: BeatSheet = if ext == "yaml" || ext == "yml" {
+        serde_yaml::from_str(&raw)
+            .map_err(|e| format!("YAML BeatSheet parse error in '{}': {}", path.display(), e))?
+    } else {
+        serde_json::from_str(&raw)
+            .map_err(|e| format!("JSON BeatSheet parse error in '{}': {}", path.display(), e))?
+    };
+    compile_beatsheet(&sheet)
+}
+
+/// Auto-detects raw `Scene` JSON vs BeatSheet YAML/JSON and returns a strictly validated `Scene`.
+pub fn load_scene_or_beatsheet(path: &Path) -> Result<Scene, String> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == "yaml" || ext == "yml" {
+        return load_beatsheet(path);
+    }
+
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
+    let val: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("JSON parse error in '{}': {}", path.display(), e))?;
+    if val.get("beats").is_some() {
+        let sheet: BeatSheet = serde_json::from_value(val)
+            .map_err(|e| format!("JSON BeatSheet parse error in '{}': {}", path.display(), e))?;
+        return compile_beatsheet(&sheet);
+    }
+
+    let scene: Scene = serde_json::from_value(val)
+        .map_err(|e| format!("Scene JSON parse error in '{}': {}", path.display(), e))?;
+    if let Err(errs) = scene.validate() {
+        return Err(format!("Validation failed:\n  - {}", errs.join("\n  - ")));
+    }
+    Ok(scene)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compiles_anime_clash_dsl_with_anchors_and_shatter() {
+        let yaml = r#"
+title: "DSL Anime Clash Test"
+theme: tinted_engraving
+environment:
+  - kind: glass_bottle
+    id: vial
+    at: ground_center + [0, -90]
+    width: 72
+    height: 120
+    active_color: cyan
+  - kind: waveform
+    id: wave
+    at: hud_top_right
+    size: [340, 100]
+    label: "ENERGY"
+beats:
+  - label: "OPENING"
+    duration: 1.0
+    camera: wide
+    verbs:
+      - verb: enter
+        actor: hero
+        at: ground_left
+        to: ground_center + [-220, 0]
+        style: stylized_ink
+        headgear: hood
+        accent: crimson
+      - verb: enter
+        actor: rival
+        at: ground_right
+        to: ground_center + [220, 0]
+        facing: -1.0
+        style: stylized_ink
+        headgear: helm
+        accent: cyan
+  - label: "CLASH"
+    duration: 1.2
+    camera: impact_shake
+    verbs:
+      - verb: clash
+        a: hero
+        b: rival
+        at: ground_center
+      - verb: shatter_prop
+        target: vial
+        crack_lead: 0.25
+        force: 1.3
+  - label: "FINISH"
+    duration: 1.0
+    camera: "follow(@hero)"
+    verbs:
+      - verb: block
+        actor: hero
+        target: "@rival"
+      - verb: knockback
+        actor: rival
+        to: ground_right
+"#;
+        let sheet: BeatSheet = serde_yaml::from_str(yaml).expect("valid anime DSL YAML");
+        let scene = compile_beatsheet(&sheet).expect("compiled anime scene must validate");
+        assert_eq!(scene.actors.len(), 2);
+        assert!((scene.duration - 3.2).abs() < 1e-4);
+        assert_eq!(scene.camera.len(), 3);
+        assert!(scene.schematics.iter().any(|n| matches!(
+            n,
+            SchematicNode::GlassBottle {
+                break_event: Some(_),
+                ..
+            }
+        )));
+        assert!(scene
+            .schematics
+            .iter()
+            .any(|n| matches!(n, SchematicNode::Waveform { spike_at: Some(_), .. })));
+    }
+
+    #[test]
+    fn compiles_bio_explainer_dsl_with_all_bio_verbs() {
+        let yaml = r#"
+title: "DSL Bio Explainer Test"
+theme: kurzgesagt_vector
+environment:
+  - kind: vessel
+    id: main_vessel
+    radius: 90
+    flow_speed: 140
+  - kind: tissue_layer
+    id: epi
+    at: tissue_bottom
+    breach_x: 960
+    breach_width: 240
+  - kind: cutaway_lens
+    id: scope
+    at: center + [0, -20]
+    radius: 260
+    label: "400x"
+beats:
+  - label: "SPAWN"
+    duration: 1.0
+    verbs:
+      - verb: spawn_bio
+        id: rbc1
+        kind: rbc
+        at: vessel_left
+        radius: 28
+      - verb: spawn_bio
+        id: b1
+        kind: bacterium
+        at: breach_site
+        radius: 42
+      - verb: spawn_bio
+        id: n1
+        kind: neutrophil
+        at: lens_left
+        radius: 44
+        expressive: true
+      - verb: spawn_bio
+        id: m1
+        kind: macrophage
+        at: lens_right
+        radius: 50
+      - verb: spawn_bio
+        id: ab1
+        kind: antibody
+        at: lens_center + [0, -90]
+        radius: 24
+  - label: "RESPONSE"
+    duration: 1.5
+    callout:
+      at: hud_top_left
+      title: "IMMUNE ALERT"
+      lines: ["Neutrophil engaging pathogen"]
+      leader_to: "@b1"
+    verbs:
+      - verb: flow_vessel
+        agent: rbc1
+        spin_deg_s: 45
+      - verb: crawl_to
+        agent: n1
+        to: "@b1 + [-90, 0]"
+      - verb: bind
+        agent: ab1
+        target: "@b1"
+      - verb: degranulate
+        agent: n1
+        target: "@b1"
+        count: 14
+  - label: "CLEARANCE"
+    duration: 1.5
+    verbs:
+      - verb: engulf
+        agent: m1
+        target: "@b1"
+      - verb: divide
+        agent: n1
+        split_offset: [60, -20]
+      - verb: lyse
+        target: b1
+        crack_lead: 0.2
+        force: 1.2
+"#;
+        let sheet: BeatSheet = serde_yaml::from_str(yaml).expect("valid bio DSL YAML");
+        let scene = compile_beatsheet(&sheet).expect("compiled bio scene must validate");
+        assert_eq!(scene.bio_agents.len(), 5);
+        assert!((scene.duration - 4.0).abs() < 1e-4);
+        assert!(scene
+            .bio_agents
+            .iter()
+            .any(|b| b.id == "b1" && b.break_event.is_some()));
+    }
+
+    #[test]
+    fn rejects_invalid_anchor_and_unknown_prop() {
+        let bad_anchor = r#"
+title: "Bad Anchor"
+beats:
+  - duration: 1.0
+    verbs:
+      - verb: enter
+        actor: hero
+        at: "@ghost"
+"#;
+        let sheet: BeatSheet = serde_yaml::from_str(bad_anchor).unwrap();
+        assert!(compile_beatsheet(&sheet).is_err());
+
+        let bad_prop = r#"
+title: "Bad Prop"
+beats:
+  - duration: 1.0
+    verbs:
+      - verb: shatter_prop
+        target: nonexistent_bottle
+"#;
+        let sheet: BeatSheet = serde_yaml::from_str(bad_prop).unwrap();
+        assert!(compile_beatsheet(&sheet).is_err());
+    }
+
+    #[test]
+    fn flow_vessel_is_continuous_and_absorbed() {
+        let yaml = r#"
+title: "Continuous Flow Test"
+environment:
+  - kind: vessel
+    id: v1
+    points: [[-80, 200], [2000, 200]]
+    radius: 80
+    flow_speed: 180
+cast:
+  - type: bio
+    id: rbc1
+    kind: rbc
+    at: [300, 200]
+    radius: 26
+beats:
+  - label: "B1"
+    duration: 1.5
+    verbs:
+      - verb: flow_vessel
+        agent: rbc1
+  - label: "B2"
+    duration: 1.5
+    verbs: []
+  - label: "B3"
+    duration: 2.0
+    verbs:
+      - verb: flow_vessel
+        agent: rbc1
+"#;
+        let sheet: BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = compile_beatsheet(&sheet).expect("valid continuous flow");
+        let rbc = scene.bio_agents.iter().find(|b| b.id == "rbc1").unwrap();
+        assert_eq!(rbc.actions.len(), 1, "repeated flow_vessel must be absorbed");
+        match &rbc.actions[0] {
+            BioAction::FlowAlong {
+                t_start,
+                t_end,
+                wrap,
+                start_s,
+                speed,
+                ..
+            } => {
+                assert!(*wrap);
+                assert!((*t_start - 0.0).abs() < 1e-4);
+                assert!((*t_end - 5.0).abs() < 1e-4);
+                assert!(start_s.unwrap() > 300.0);
+                assert!(speed.unwrap() > 100.0);
+            }
+            _ => panic!("expected FlowAlong"),
+        }
+    }
+
+    #[test]
+    fn antibody_drifts_after_lysis() {
+        let yaml = r#"
+title: "Antibody Drift"
+cast:
+  - type: bio
+    id: bac
+    kind: bacterium
+    at: [960, 540]
+    radius: 40
+  - type: bio
+    id: ab
+    kind: antibody
+    at: [900, 420]
+    radius: 22
+beats:
+  - label: "BIND"
+    duration: 1.2
+    verbs:
+      - verb: bind
+        agent: ab
+        target: "@bac"
+  - label: "LYSE"
+    duration: 1.8
+    verbs:
+      - verb: lyse
+        target: bac
+        crack_lead: 0.3
+"#;
+        let sheet: BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = compile_beatsheet(&sheet).expect("valid drift scene");
+        let bac = scene.bio_agents.iter().find(|b| b.id == "bac").unwrap();
+        let break_at = bac.break_event.as_ref().unwrap().break_at;
+        let ab = scene.bio_agents.iter().find(|b| b.id == "ab").unwrap();
+        assert_eq!(ab.actions.len(), 2, "expected Bind + trailing drift CrawlTo");
+        match &ab.actions[1] {
+            BioAction::CrawlTo { t_start, .. } => {
+                assert!((*t_start - break_at).abs() < 1e-3);
+            }
+            _ => panic!("expected trailing CrawlTo drift after lysis"),
+        }
+    }
+
+    #[test]
+    fn aliases_and_at_prefix_tolerated() {
+        let yaml = r#"
+title: "LLM Aliases"
+environment:
+  - kind: vessel
+    id: v1
+    color: crimson
+cast:
+  - type: bio
+    id: rbc1
+    kind: rbc
+    at: vessel_left
+    radius: 25
+  - type: bio
+    id: b1
+    kind: bacterium
+    at: center
+    radius: 36
+beats:
+  - label: "TEST"
+    duration: 2.0
+    camera: "push-in"
+    callout:
+      at: hud_top_left
+      title: "TEST"
+      active_color: amber
+      leader_to: "b1 + [10, 0]"
+    verbs:
+      - verb: flow_along
+        agent: "@rbc1"
+"#;
+        let sheet: BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = compile_beatsheet(&sheet).expect("aliases & @ prefix must compile");
+        assert_eq!(scene.bio_agents.len(), 2);
+        assert_eq!(scene.camera.len(), 1);
+        assert!((scene.camera[0].zoom - 1.18).abs() < 1e-4);
+    }
+
+    #[test]
+    fn error_mentions_beat_and_label() {
+        let yaml = r#"
+title: "Error Context"
+beats:
+  - label: "INTRO"
+    duration: 1.0
+    verbs: []
+  - label: "ENGAGE"
+    duration: 1.0
+    verbs:
+      - verb: crawl_to
+        agent: missing_cell
+        to: center
+"#;
+        let sheet: BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let err = compile_beatsheet(&sheet).expect_err("must fail for missing_cell");
+        assert!(err.contains("Beat 2"), "error missing Beat 2: {}", err);
+        assert!(err.contains("ENGAGE"), "error missing ENGAGE: {}", err);
+    }
+
+    #[test]
+    fn camera_has_no_snaps() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("showcase")
+            .join("part_7_demo")
+            .join("dsl_bio_explainer.yaml");
+        let scene = load_scene_or_beatsheet(&path).expect("part 7 bio yaml compiles");
+        let total_f = (scene.duration * 30.0).ceil() as u32;
+        let mut prev = crate::physics::evaluate_camera(&scene, 0.0, 0, false);
+        for f in 1..total_f {
+            let t = f as f32 / 30.0;
+            let cur = crate::physics::evaluate_camera(&scene, t, f, false);
+            let dz = (cur.zoom - prev.zoom).abs();
+            let dt = cur.target.sub(prev.target).len();
+            assert!(dz < 0.03, "camera zoom snap dz={} at f={} (t={})", dz, f, t);
+            assert!(dt < 40.0, "camera target snap dt={} at f={} (t={})", dt, f, t);
+            prev = cur;
+        }
+    }
+
+    #[test]
+    fn aspect_presets_resolve_dimensions_and_exact_1080p_anchors() {
+        // Exact v1.0.0 1080p anchor equivalence
+        let ctx1080 = SpatialContext::new(1920, 1080, 840.0);
+        assert_eq!(ctx1080.named_anchors["center"], [960.0, 540.0]);
+        assert_eq!(ctx1080.named_anchors["hud_top_left"], [90.0, 80.0]);
+        assert_eq!(ctx1080.named_anchors["hud_top_right"], [1450.0, 80.0]);
+        assert_eq!(ctx1080.named_anchors["hud_bottom_right"], [1450.0, 740.0]);
+        assert_eq!(ctx1080.named_anchors["top_banner"], [960.0, 120.0]);
+        assert_eq!(ctx1080.named_anchors["ground_center"], [960.0, 840.0]);
+
+        // Shorts 9:16 preset
+        let shorts_yaml = r#"
+title: "Shorts Layout"
+aspect: "9:16"
+environment:
+  - kind: waveform
+    id: wf
+    at: hud_top_right
+    size: [360, 108]
+beats:
+  - label: "HOOK"
+    duration: 2.0
+    callout:
+      at: hud_top_left
+      title: "TEST"
+      lines: ["Line 1"]
+      size: [560, 120]
+    verbs: []
+"#;
+        let ss: BeatSheet = serde_yaml::from_str(shorts_yaml).unwrap();
+        let sc = compile_beatsheet(&ss).unwrap();
+        assert_eq!((sc.width, sc.height), (1080, 1920));
+        assert!((sc.ground_y - 1380.0).abs() < 1e-3);
+        let wf_r = sc
+            .schematics
+            .iter()
+            .find_map(|n| match n {
+                SchematicNode::Waveform { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .unwrap();
+        let co_r = sc
+            .schematics
+            .iter()
+            .find_map(|n| match n {
+                SchematicNode::CalloutBox { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .unwrap();
+        assert!(wf_r[0] >= 52.0 && wf_r[0] + wf_r[2] <= 1028.0);
+        assert!(co_r[0] >= 52.0 && co_r[0] + co_r[2] <= 1028.0);
+        let overlaps = co_r[0] < wf_r[0] + wf_r[2]
+            && co_r[0] + co_r[2] > wf_r[0]
+            && co_r[1] < wf_r[1] + wf_r[3]
+            && co_r[1] + co_r[3] > wf_r[1];
+        assert!(!overlaps, "narrow HUD callout {:?} overlapped waveform {:?}", co_r, wf_r);
+
+        // Square 1:1 preset alias
+        let sq_yaml = r#"
+title: "Square Layout"
+aspect: square
+beats:
+  - duration: 1.5
+    verbs: []
+"#;
+        let sqs: BeatSheet = serde_yaml::from_str(sq_yaml).unwrap();
+        let sq = compile_beatsheet(&sqs).unwrap();
+        assert_eq!((sq.width, sq.height), (1080, 1080));
+        assert!((sq.ground_y - 840.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn compiles_neuro_pharma_genetics_verbs() {
+        let yaml = r#"
+title: "Neuro Kit Compile"
+aspect: shorts
+environment:
+  - kind: waveform
+    id: wf
+    at: hud_top_right
+    size: [360, 104]
+  - kind: neuron
+    id: n1
+    soma: [200, 620]
+    axon_end: [880, 620]
+    radius: 44
+    myelin_segments: 5
+  - kind: synapse_receptor
+    id: r1
+    at: [540, 960]
+    width: 240
+    mode: agonist
+  - kind: dna_helix
+    id: d1
+    from: [220, 1260]
+    to: [860, 1260]
+    turns: 4.0
+beats:
+  - label: "FIRE"
+    duration: 1.2
+    verbs:
+      - verb: fire_impulse
+        target: n1
+        duration: 0.7
+  - label: "DOCK"
+    duration: 1.4
+    verbs:
+      - verb: dock_ligand
+        target: r1
+        mode: antagonist
+        open_duration: 1.0
+  - label: "UNZIP"
+    duration: 1.5
+    verbs:
+      - verb: unzip_dna
+        target: d1
+        duration: 1.3
+"#;
+        let sheet: BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = compile_beatsheet(&sheet).unwrap();
+        assert_eq!(scene.resolved_depth_preset(scene.theme), DepthPreset::Microscopic);
+        assert!(scene.schematics.iter().any(|n| matches!(
+            n,
+            SchematicNode::Neuron { impulse_times, .. } if impulse_times.len() == 1
+        )));
+        assert!(scene.schematics.iter().any(|n| matches!(
+            n,
+            SchematicNode::SynapseReceptor {
+                mode: ReceptorMode::Antagonist,
+                dock_at: Some(_),
+                ..
+            }
+        )));
+        assert!(scene.schematics.iter().any(|n| matches!(
+            n,
+            SchematicNode::DnaHelix { unzip_at: Some(_), .. }
+        )));
+        assert!(scene.schematics.iter().any(|n| matches!(
+            n,
+            SchematicNode::Waveform { spikes, .. } if spikes.len() >= 2
+        )));
+    }
+}

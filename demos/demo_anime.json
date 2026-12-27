@@ -1,0 +1,201 @@
+{
+  "title": "Sakuga Ink & Blueprint Stress Test",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 4.0,
+  "theme": "engraving",
+  "ground_y": 840.0,
+  "camera": [
+    {
+      "t_start": 0.0,
+      "t_end": 0.9,
+      "target": [
+        620.0,
+        620.0
+      ],
+      "zoom": 1.05,
+      "shake": 0.0,
+      "easing": "ease_in_out"
+    },
+    {
+      "t_start": 0.9,
+      "t_end": 1.75,
+      "target": [
+        980.0,
+        500.0
+      ],
+      "zoom": 1.2,
+      "shake": 4.0,
+      "easing": "ease_out"
+    },
+    {
+      "t_start": 1.75,
+      "t_end": 2.35,
+      "target": [
+        1220.0,
+        490.0
+      ],
+      "zoom": 1.48,
+      "shake": 22.0,
+      "easing": "overshoot"
+    },
+    {
+      "t_start": 2.35,
+      "t_end": 4.0,
+      "target": [
+        1180.0,
+        630.0
+      ],
+      "zoom": 1.12,
+      "shake": 14.0,
+      "easing": "ease_out"
+    }
+  ],
+  "schematics": [
+    {
+      "kind": "pipe",
+      "id": "main_conduit",
+      "points": [
+        [
+          140.0,
+          290.0
+        ],
+        [
+          520.0,
+          290.0
+        ],
+        [
+          690.0,
+          430.0
+        ],
+        [
+          1360.0,
+          430.0
+        ],
+        [
+          1580.0,
+          270.0
+        ],
+        [
+          1820.0,
+          270.0
+        ]
+      ],
+      "radius": 28.0,
+      "flow_speed": 260.0,
+      "active_color": "cyan",
+      "hatch": true
+    },
+    {
+      "kind": "chamber",
+      "id": "pressure_core",
+      "center": [
+        980.0,
+        430.0
+      ],
+      "width": 240.0,
+      "height": 150.0,
+      "pulse_hz": 1.8,
+      "active_color": "amber"
+    },
+    {
+      "kind": "arrow",
+      "id": "surge_dir",
+      "from": [
+        260.0,
+        225.0
+      ],
+      "to": [
+        490.0,
+        225.0
+      ],
+      "pulse": true,
+      "active_color": "amber"
+    },
+    {
+      "kind": "callout_box",
+      "id": "telemetry_panel",
+      "rect": [
+        1430.0,
+        120.0,
+        350.0,
+        110.0
+      ],
+      "leader_to": [
+        1100.0,
+        390.0
+      ],
+      "active_color": "cyan"
+    }
+  ],
+  "actors": [
+    {
+      "id": "ronin_ink",
+      "base_pos": [
+        460.0,
+        840.0
+      ],
+      "height": 290.0,
+      "facing": 1.0,
+      "scarf_len": 210.0,
+      "has_blade": true,
+      "accent": "crimson",
+      "actions": [
+        {
+          "t_start": 0.0,
+          "t_end": 0.25,
+          "action": "idle"
+        },
+        {
+          "t_start": 0.25,
+          "t_end": 0.85,
+          "action": "crouch",
+          "depth": 0.44
+        },
+        {
+          "t_start": 0.85,
+          "t_end": 1.65,
+          "action": "jump_arc",
+          "to": [
+            1060.0,
+            520.0
+          ],
+          "apex_height": 260.0,
+          "squash": 0.36
+        },
+        {
+          "t_start": 1.65,
+          "t_end": 2.15,
+          "action": "slash",
+          "angle_deg": -32.0,
+          "radius": 255.0,
+          "hitstop_frames": 4,
+          "impact_flash_frames": 2
+        },
+        {
+          "t_start": 2.15,
+          "t_end": 2.6,
+          "action": "dash",
+          "to": [
+            1340.0,
+            840.0
+          ],
+          "lean": 0.55
+        },
+        {
+          "t_start": 2.6,
+          "t_end": 3.35,
+          "action": "land_slam",
+          "squash": 0.42,
+          "dust_count": 24
+        },
+        {
+          "t_start": 3.35,
+          "t_end": 4.0,
+          "action": "idle"
+        }
+      ]
+    }
+  ]
+}

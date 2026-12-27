@@ -1,0 +1,170 @@
+title: "v1.0 — Bilingual Immune Response Explainer (DSL)"
+theme: kurzgesagt_vector
+width: 1920
+height: 1080
+fps: 30
+environment:
+  - kind: vessel
+    id: blood_vessel
+    points:
+      - [-80, 210]
+      - [640, 185]
+      - [1280, 230]
+      - [2000, 200]
+    radius: 86
+    active_color: crimson
+    flow_speed: 170
+  - kind: tissue_layer
+    id: epithelium
+    rect: [0, 740, 1920, 260]
+    rows: 3
+    active_color: coral
+    breach_x: 960
+    breach_width: 280
+  - kind: cutaway_lens
+    id: scope_lens
+    at: center + [0, -15]
+    radius: 300
+    label: "400x"
+    active_color: cyan
+  - kind: waveform
+    id: immune_wave
+    at: hud_top_right
+    size: [370, 108]
+    freq_hz: 3.4
+    label: "CYTOKINE SIGNAL"
+    active_color: cyan
+cast:
+  - type: bio
+    id: rbc_1
+    kind: rbc
+    at: vessel_left + [380, -16]
+    radius: 28
+    seed: 11
+  - type: bio
+    id: rbc_2
+    kind: rbc
+    at: vessel_left + [1000, 18]
+    radius: 26
+    seed: 22
+  - type: bio
+    id: platelet_1
+    kind: platelet
+    at: vessel_left + [1550, 6]
+    radius: 19
+    seed: 33
+  - type: bio
+    id: rbc_3
+    kind: rbc
+    at: vessel_left + [1800, -4]
+    radius: 27
+    seed: 17
+  - type: bio
+    id: bac_invader
+    kind: bacterium
+    at: breach_site + [0, -120]
+    radius: 44
+    expressive: true
+    seed: 44
+  - type: bio
+    id: virus_1
+    kind: virus
+    at: lens_center + [160, -110]
+    radius: 32
+    expressive: false
+    seed: 55
+  - type: bio
+    id: neutro_1
+    kind: neutrophil
+    at: lens_left + [-110, -10]
+    radius: 48
+    expressive: true
+    seed: 66
+  - type: bio
+    id: macro_1
+    kind: macrophage
+    at: lens_right + [120, 40]
+    radius: 56
+    expressive: true
+    seed: 77
+  - type: bio
+    id: ab_1
+    kind: antibody
+    at: lens_center + [-60, -155]
+    radius: 25
+    seed: 88
+  - type: bio
+    id: lymph_1
+    kind: lymphocyte
+    at: lens_left + [-220, -120]
+    radius: 34
+    seed: 99
+beats:
+  - label: "PATROL"
+    at: 0.0
+    duration: 1.4
+    camera: wide
+    callout:
+      at: hud_top_left
+      title: "IMMUNE ALERT"
+      lines:
+        - "Tissue breach detected"
+        - "রোগ প্রতিরোধ সক্রিয়"
+      leader_to: "@bac_invader"
+      size: [360, 126]
+      color: cyan
+    verbs:
+      - verb: flow_vessel
+        agent: rbc_1
+        y_offset: -16
+        spin_deg_s: 42
+      - verb: flow_vessel
+        agent: rbc_2
+        y_offset: 18
+        spin_deg_s: -36
+      - verb: flow_vessel
+        agent: platelet_1
+        y_offset: 6
+        spin_deg_s: 65
+      - verb: flow_vessel
+        agent: rbc_3
+        y_offset: -4
+        spin_deg_s: 34
+      - verb: crawl_to
+        agent: neutro_1
+        to: "@bac_invader + [-135, 0]"
+        wobble: 0.85
+  - label: "ENGAGE"
+    at: 1.4
+    duration: 1.8
+    camera: push_in
+    verbs:
+      - verb: bind
+        agent: ab_1
+        target: "@bac_invader + [-12, -32]"
+      - verb: degranulate
+        agent: neutro_1
+        target: "@bac_invader"
+        count: 16
+      - verb: divide
+        agent: lymph_1
+        split_offset: [68, -18]
+  - label: "LYSIS & CLEARANCE"
+    at: 3.2
+    duration: 1.8
+    camera:
+      mode: impact_shake
+      target: "@bac_invader"
+      zoom: 1.12
+      shake: 10.0
+    verbs:
+      - verb: engulf
+        agent: macro_1
+        target: "@bac_invader + [38, 12]"
+        reach: 44
+      - verb: lyse
+        target: bac_invader
+        crack_lead: 0.55
+        force: 1.25
+        shard_count: 18
+        seed: 707

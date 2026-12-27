@@ -1,0 +1,37 @@
+title: "Golden Bio Explainer"
+theme: kurzgesagt_vector
+environment:
+  - { kind: vessel, id: v1, radius: 84, color: crimson, flow_speed: 170 }
+  - { kind: tissue_layer, id: epi, rect: [0, 760, 1920, 240], rows: 3, breach_x: 960, breach_width: 260 }
+  - { kind: cutaway_lens, id: lens, at: center, radius: 280, label: "400x", color: cyan }
+cast:
+  - { type: bio, id: rbc1, kind: rbc, at: "vessel_left + [300, 0]", radius: 26, seed: 1 }
+  - { type: bio, id: bac, kind: bacterium, at: "breach_site + [0, -130]", radius: 42, expressive: true }
+  - { type: bio, id: neutro, kind: neutrophil, at: "lens_left + [-80, 0]", radius: 46, expressive: true }
+  - { type: bio, id: ab1, kind: antibody, at: "lens_center + [-40, -140]", radius: 24 }
+  - { type: bio, id: lymph, kind: lymphocyte, at: "lens_left + [-180, -120]", radius: 34 }
+beats:
+  - label: "PATROL"
+    duration: 1.4
+    camera: wide
+    callout:
+      at: hud_top_left
+      title: "IMMUNE ALERT"
+      lines: ["Breach detected", "রোগ প্রতিরোধ সক্রিয়"]
+      leader_to: "@bac"
+      color: cyan
+    verbs:
+      - { verb: flow_vessel, agent: rbc1, spin_deg_s: 40 }
+      - { verb: crawl_to, agent: neutro, to: "@bac + [-130, 0]" }
+  - label: "ENGAGE"
+    duration: 1.6
+    camera: push_in
+    verbs:
+      - { verb: bind, agent: ab1, target: "@bac + [-10, -30]" }
+      - { verb: degranulate, agent: neutro, target: "@bac", count: 14 }
+      - { verb: divide, agent: lymph, split_offset: [64, -18] }
+  - label: "LYSIS"
+    duration: 1.6
+    camera: { mode: impact_shake, target: "@bac", zoom: 1.12, shake: 10.0 }
+    verbs:
+      - { verb: lyse, target: bac, crack_lead: 0.4, force: 1.2 }

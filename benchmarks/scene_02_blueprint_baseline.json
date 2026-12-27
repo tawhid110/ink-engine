@@ -1,0 +1,51 @@
+{
+  "title": "Tier 2 - Blueprint Baseline + Glow",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 10.0,
+  "theme": "blueprint",
+  "ground_y": 840.0,
+  "camera": [
+    {
+      "t_start": 0.0,
+      "t_end": 5.0,
+      "target": [960.0, 540.0],
+      "zoom": 1.0,
+      "shake": 0.0,
+      "easing": "ease_in_out"
+    },
+    {
+      "t_start": 5.0,
+      "t_end": 10.0,
+      "target": [1020.0, 520.0],
+      "zoom": 1.08,
+      "shake": 0.0,
+      "easing": "ease_in_out"
+    }
+  ],
+  "schematics": [
+    {
+      "kind": "pipe",
+      "id": "base_conduit",
+      "points": [
+        [220.0, 420.0],
+        [960.0, 420.0],
+        [1700.0, 340.0]
+      ],
+      "radius": 22.0,
+      "flow_speed": 220.0,
+      "active_color": "cyan",
+      "hatch": false
+    },
+    {
+      "kind": "arrow",
+      "id": "base_dir",
+      "from": [300.0, 340.0],
+      "to": [620.0, 340.0],
+      "pulse": true,
+      "active_color": "amber"
+    }
+  ],
+  "actors": []
+}

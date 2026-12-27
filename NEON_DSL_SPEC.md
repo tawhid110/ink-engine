@@ -1,0 +1,194 @@
+# `NEON_DSL_SPEC.md` — `ink_engine v1.1.0` Beat-Sheet DSL Reference
+
+Compact system-prompt reference for authoring validated `.yaml` / `.yml` / `.json` Beat-Sheets for **`ink_engine v1.1.0`** (pure-CPU Rust engine, `16:9` / `9:16` / `1:1` responsive layouts, 2.5D parallax, procedural `--auto-sfx`, hardware `h264_qsv + aac`, Bangla + English `.srt` burn-in).
+
+---
+
+## 1. Top-Level Schema
+
+```yaml
+title: string              # required
+theme: kurzgesagt_vector   # default | tinted_engraving | engraving | blueprint
+aspect: landscape          # optional: landscape (16:9) | shorts (9:16) | square (1:1)
+width: 1920                # optional override (min 128, max 7680)
+height: 1080               # optional override (min 128, max 4320)
+fps: 30                    # default (1..=120)
+ground_y: 840              # optional override (default: 840 on 16:9/1:1, 1380 on 9:16)
+parallax: true             # default true; false renders flat backdrop
+depth_preset: auto         # auto | industrial | microscopic | blueprint_cad | none
+environment: []            # optional list of EnvProp (tagged by `kind`)
+cast: []                   # optional upfront entities (`type: actor` | `type: bio`)
+beats: []                  # required (>= 1 beat): { label?, at?, duration, camera?, caption?, callout?, verbs[] }
+```
+
+- **`aspect` aliases:**
+  - `landscape` (`"16:9"`, `"16x9"`, `"widescreen"`) → `1920×1080`, `ground_y: 840`
+  - `shorts` (`"9:16"`, `"9x16"`, `"portrait"`, `"reels"`) → `1080×1920`, `ground_y: 1380`
+  - `square` (`"1:1"`, `"1x1"`) → `1080×1080`, `ground_y: 840`
+- `verbs` accepts alias `actions`.
+- If `at` is omitted, beats chain sequentially from `0.0`. Timestamps are snapped to `1e-4 s`.
+- `caption: "text"` renders a top-banner callout; `callout:` renders a screen-pinned HUD card:
+  `{ id?, at, title?, lines: [], leader_to?, target_id?, size: [340, 126], color: primary }` (`color` aliases `active_color`).
+  - Animates a crisp `0.18s` ease-out wipe-in and `0.18s` exit fade. If tracking a broken entity (`target_id` or `@entity` in `leader_to`), freezes leader endpoint at `break_at` and fades out over `0.45s`.
+
+---
+
+## 2. Themes & Parallax Depth Presets
+
+| Theme | Style | Glow | Scoped 12 FPS Boil | Best For |
+| :--- | :--- | :---: | :---: | :--- |
+| `kurzgesagt_vector` | Twilight gradient, 2-tone flat cel vector | On | No | Modern biology, neuro, science & Shorts |
+| `tinted_engraving` | Vintage slate-teal paper, ochre/crimson fills, shadow hatching | Off | Foreground ink only | Stylized anime action & documentaries |
+| `engraving` | Warm parchment, charcoal ink, full hatching | Off | Foreground ink only | Classic woodcut / history explainers |
+| `blueprint` | Deep navy grid, cyan/amber chalk lines, clamped glow | On | No | Engineering, physics & CAD schematics |
+
+- `depth_preset: auto` selects:
+  - `microscopic` when any `bio_agents`, `vessel`, `tissue_layer`, `neuron`, `synapse_receptor`, or `dna_helix` exist
+  - `blueprint_cad` in `blueprint` theme
+  - `industrial` otherwise
+
+---
+
+## 3. Anchors & Entity References (`AnchorRef`)
+
+Accepted anywhere a position is expected (`at`, `to`, `target`, `from`, `soma`, `axon_end`, `leader_to`, `points[]`):
+- Coordinates: `[x, y]`
+- Named anchor (case-insensitive): `"ground_center"`, `"breach_site"`
+- Entity reference: `"@hero"` (or bare `"hero"` if it does not collide with a named anchor)
+- Offset string (quote inside YAML `{...}` flow maps!): `"@bac + [-130, 0]"`, `"center - [180, 0]"`
+- Structured offset: `{ anchor: "@bac", offset: [-130, 0] }`
+
+**Stage anchors:** `center`, `stage_left`, `stage_right`, `top_banner`, `ground_left`, `ground_center`, `ground_right`, `hud_top_left`, `hud_top_right`, `hud_bottom_right`.  
+**Bio anchors** *(auto-updated from `vessel`, `tissue_layer`, `cutaway_lens`)*: `vessel_top`, `vessel_left`, `vessel_right`, `tissue_bottom`, `breach_site`, `lens_center`, `lens_left`, `lens_right`.
+- On `1920×1080`, anchors match exact v1.0.0 coordinates. On narrow canvases (`w ≤ 1200`), HUD uses `52 px` side margins and automatically clamps/stacks `CalloutBox` vs `Waveform` to avoid overlap.
+
+ID normalization: verb fields `actor`, `agent`, `target`, `a`, `b`, and cast/spawn `id` automatically strip an optional leading `@`.
+
+---
+
+## 4. Environment Kinds (`environment[]`, tagged by `kind`)
+
+All `EnvProp` entries accept `active_color` **or** alias `color`.
+
+| `kind` | Key Fields & Defaults |
+| :--- | :--- |
+| `vessel` | `id`, `points?`, `radius` (`95`), `active_color` (`"crimson"`), `flow_speed` (`0`) |
+| `tissue_layer` | `id`, `rect?` or (`at?`, `width?`, `height?`), `rows` (`3`), `active_color` (`"coral"`), `breach_x?`, `breach_width` (`0`) |
+| `cutaway_lens` | `id`, `at`, `radius` (`250`), `label` (`""`), `active_color` (`"cyan"`) |
+| `neuron` | `id`, `soma`, `axon_end`, `radius` (`42`), `myelin_segments` (`5`), `active_color` (`"cyan"`), `impulse_times` (`[]`), `impulse_duration` (`0.65`) |
+| `synapse_receptor` | `id`, `at`, `width` (`220`), `active_color` (`"cyan"`), `ligand_color?`, `mode` (`agonist` \| `antagonist`), `dock_at?`, `open_duration` (`1.2`) |
+| `dna_helix` | `id`, `from`, `to`, `width` (`68`), `turns` (`3.5`), `active_color` (`"cyan"`), `spin_hz` (`0.6`), `unzip_at?`, `unzip_duration` (`1.4`) |
+| `pipe` | `id`, `points[]`, `radius`, `flow_speed` (`0`), `active_color` (`primary`), `hatch` (`true`) |
+| `chamber` | `id`, `at`, `width`, `height`, `pulse_hz` (`0`), `gears` (`0`), `active_color` (`primary`) |
+| `glass_bottle` | `id`, `at`, `width`, `height`, `active_color` (`primary`), `fill_level` (`0.65`) |
+| `membrane_orb` | `id`, `at`, `radius`, `active_color` (`primary`), `wobble_hz` (`1.4`) |
+| `waveform` | `id`, `rect?` or (`at?`, `size?` `[360, 108]`), `freq_hz` (`3.5`), `label?`, `active_color` (`primary`), `spike_at?`, `spikes[]` *(auto-collects `slash`/`clash`/`shatter_prop`/`lyse`/`fire_impulse`/`dock_ligand`)* |
+| `bracket` | `id`, `from`, `to`, `offset` (`28`), `label?`, `active_color` (`primary`) |
+
+Semantic color strings: `primary`, `cyan`, `amber`, `crimson`, `teal`, `emerald`, `violet`, `coral`, `rose`, `gold`, `ivory`, or `#RRGGBB`.  
+Enum accents: `primary`, `cyan`, `amber`, `crimson`.
+
+---
+
+## 5. Cast & Entity Options
+
+- **Actor** (`cast[].type: actor` or `verb: enter`):
+  - `style`: `minimal_ink` | `kurzgesagt` | `stylized_ink`
+  - `headgear`: `none` | `visor` | `hood` | `helm`
+  - `accent`: `primary` | `cyan` | `amber` | `crimson`
+  - Defaults: `height: 250`, `facing: 1.0`, `scarf_len: 160`, `has_blade: true`
+- **Bio** (`cast[].type: bio` or `verb: spawn_bio`):
+  - `kind` (**8 `BioKind`s**): `neutrophil`, `macrophage`, `rbc`, `platelet`, `lymphocyte`, `antibody`, `bacterium`, `virus`
+  - Defaults: `radius: 34`, `expressive: false`, `seed: 0`, `color?` (alias `active_color`)
+
+---
+
+## 6. Verbs (`beats[].verbs[]`, tagged by `verb`)
+
+### Anime / Mechanical Verbs
+| `verb` | Fields & Defaults |
+| :--- | :--- |
+| `enter` | `actor`, `at`, `to?`, `height` (`250`), `facing` (`1`), `scarf_len` (`160`), `has_blade` (`true`), `accent`, `style?`, `headgear?`, `gait` (`auto`) |
+| `dash_to` | `actor`, `to`, `lean?` (`0.46`), `gait` (`auto` \| `walk` \| `run` \| `flash_step`) |
+| `slash` | `actor`, `target?`, `angle_deg?`, `radius` (`220`), `hitstop_frames` (`3`), `impact_flash_frames` (`2`) |
+| `clash` | `a`, `b`, `at?`, `radius` (`220`), `hitstop_frames` (`3`), `impact_flash_frames` (`2`) |
+| `block` | `actor`, `target?`, `depth?` (`0.32`) |
+| `knockback` | `actor`, `to`, `apex_height?` (`110`) |
+| `shatter_prop` | `target` (`glass_bottle` or `chamber`), `crack_lead` (`0`), `force` (`1.0`), `shard_count?`, `seed?` |
+
+### Bio / Immunology Verbs
+| `verb` | Fields & Defaults |
+| :--- | :--- |
+| `spawn_bio` | `id`, `kind`, `at`, `radius` (`34`), `color?`, `expressive` (`false`), `seed` (`0`) |
+| `flow_vessel` *(alias `flow_along`)* | `agent`, `points?`, `y_offset` (`0`), `spin_deg_s` (`0`), `continuous?` (`true`), `speed?` |
+| `crawl_to` | `agent`, `to`, `wobble` (`0`) |
+| `bind` | `agent`, `target` *(auto-drifts free after target `lyse`)* |
+| `degranulate` | `agent`, `target`, `count` (`0` → `14`) |
+| `engulf` | `agent`, `target`, `reach` (`0`) |
+| `divide` | `agent`, `split_offset: [dx, dy]` *(persists permanently)* |
+| `lyse` | `target` (`bio_agent` or `membrane_orb`), `crack_lead` (`0`), `force` (`1.0`), `shard_count?`, `seed?` |
+
+### Neuro / Pharmacology / Genetics Verbs
+| `verb` | Fields & Defaults |
+| :--- | :--- |
+| `fire_impulse` | `target` (`neuron` id), `duration?` — appends saltatory impulse timestamp & spikes `waveform` |
+| `dock_ligand` | `target` (`synapse_receptor` id), `mode?` (`agonist` \| `antagonist`), `open_duration?` — docks at `35%` of beat & spikes `waveform` |
+| `unzip_dna` | `target` (`dna_helix` id), `duration?` — starts Y-fork replication unzip from `from` |
+
+**Timing rule:** Give each actor **at most one** movement/combat verb per beat (strictly non-overlapping, enforced by `Scene::validate()`).
+
+---
+
+## 7. Camera Directives (`beat.camera`)
+
+- **Presets** *(case-insensitive, `-`/space normalized to `_`)*:
+  - `wide` → `zoom: 0.90`, `shake: 0`, `ease_in_out`, `transition: 1.0s`
+  - `push_in` → `zoom: 1.18`, `shake: 0`, `ease_out`, `transition: 1.0s`
+  - `impact_shake` → `zoom: 1.12`, FBM trauma `shake: 16`, `ease_out`, `transition: 0.3s`
+  - `follow(@id)` → tracks live entity; for actors uses smart chest/shoulder framing (`base_y - height * 0.62`) keeping floor in lower ~18–22% of frame.
+- **Structured:** `{ mode?, target?, zoom?, shake?, easing?, transition? }`
+  - `easing`: `linear` | `ease_in` | `ease_out` | `ease_in_out` | `overshoot`
+
+---
+
+## 8. CLI Invocation (Auto-SFX + Bilingual `.srt` + Audio)
+
+```powershell
+# 1. Validate / compile Beat-Sheet YAML to Scene JSON
+ink_engine validate scene.yaml
+ink_engine compile scene.yaml --out scene.json
+
+# 2. Fast visual QA (always inspect before final MP4!)
+ink_engine contact-sheet scene.yaml --times 0.6,2.0,3.4,4.5 --srt subs.srt --out qa.png
+ink_engine preview scene.yaml --srt subs.srt --scale 0.5   # live Win32 hot-reload
+
+# 3. Final hardware h264_qsv + AAC render (--auto-sfx solo or mixed with --audio)
+ink_engine render scene.yaml --auto-sfx --srt subs.srt --out final.mp4
+ink_engine render scene.yaml --audio vo.wav --auto-sfx --sfx-gain -14.0 --srt subs.srt --out final_vo.mp4
+```
+
+- Portrait `9:16` captions automatically wrap inside safe margins and sit at `bottom_y = 0.82 * H` (YouTube Shorts / Reels safe zone).
+
+---
+
+## 9. Minimal `9:16` Shorts Neuro/Receptor/DNA Example
+
+See full validated showcase scenes:
+- [scene_v1_1_part3_shorts_neuro.yaml](file:///d:/work/ink%20engine/ink_engine/showcase/v1_1_part3_demo/scene_v1_1_part3_shorts_neuro.yaml)
+- [scene_v1_1_part3_square_pharma.yaml](file:///d:/work/ink%20engine/ink_engine/showcase/v1_1_part3_demo/scene_v1_1_part3_square_pharma.yaml)
+- [scene_v1_1_part3_themes_kit.yaml](file:///d:/work/ink%20engine/ink_engine/showcase/v1_1_part3_demo/scene_v1_1_part3_themes_kit.yaml)
+
+```yaml
+title: "Quick Shorts Neuro Clip"
+theme: kurzgesagt_vector
+aspect: shorts
+environment:
+  - { kind: waveform, id: wf, at: hud_top_right, size: [360, 108], label: "TRACE", color: cyan }
+  - { kind: neuron, id: n1, soma: [215, 495], axon_end: [865, 495], radius: 44 }
+  - { kind: synapse_receptor, id: r1, at: [540, 865], width: 300, mode: agonist }
+  - { kind: dna_helix, id: d1, from: [175, 1185], to: [905, 1185], turns: 4.0 }
+beats:
+  - { label: "IMPULSE", duration: 1.8, verbs: [{ verb: fire_impulse, target: n1, duration: 1.15 }] }
+  - { label: "DOCK", duration: 2.0, verbs: [{ verb: dock_ligand, target: r1, mode: agonist }] }
+  - { label: "UNZIP", duration: 2.2, verbs: [{ verb: unzip_dna, target: d1, duration: 1.85 }] }
+```

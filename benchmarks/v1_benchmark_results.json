@@ -1,0 +1,68 @@
+﻿[
+    {
+        "run":  "bio_t1",
+        "scene":  "bio",
+        "theme":  "kurzgesagt_vector",
+        "threads":  1,
+        "frames":  150,
+        "elapsed_s":  9.507,
+        "fps":  15.78,
+        "ms_per_frame":  63.38,
+        "peak_ram_mb":  87.13
+    },
+    {
+        "run":  "bio_t4",
+        "scene":  "bio",
+        "theme":  "kurzgesagt_vector",
+        "threads":  4,
+        "frames":  150,
+        "elapsed_s":  5.975,
+        "fps":  25.1,
+        "ms_per_frame":  39.84,
+        "peak_ram_mb":  117.69
+    },
+    {
+        "run":  "bio_t8",
+        "scene":  "bio",
+        "theme":  "kurzgesagt_vector",
+        "threads":  8,
+        "frames":  150,
+        "elapsed_s":  4.698,
+        "fps":  31.93,
+        "ms_per_frame":  31.32,
+        "peak_ram_mb":  158.48
+    },
+    {
+        "run":  "anime_t1",
+        "scene":  "anime",
+        "theme":  "tinted_engraving",
+        "threads":  1,
+        "frames":  135,
+        "elapsed_s":  9.644,
+        "fps":  14,
+        "ms_per_frame":  71.44,
+        "peak_ram_mb":  87.26
+    },
+    {
+        "run":  "anime_t4",
+        "scene":  "anime",
+        "theme":  "tinted_engraving",
+        "threads":  4,
+        "frames":  135,
+        "elapsed_s":  5.66,
+        "fps":  23.85,
+        "ms_per_frame":  41.92,
+        "peak_ram_mb":  118.07
+    },
+    {
+        "run":  "anime_t8",
+        "scene":  "anime",
+        "theme":  "tinted_engraving",
+        "threads":  8,
+        "frames":  135,
+        "elapsed_s":  4.45,
+        "fps":  30.33,
+        "ms_per_frame":  32.97,
+        "peak_ram_mb":  158.28
+    }
+]
