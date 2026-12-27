@@ -84,6 +84,7 @@ Installed binary: **`C:\Users\hp\.cargo\bin\ink_engine.exe`** (`ink_engine 1.1.0
 - `depth_preset`: `auto` (default) | `industrial` | `microscopic` | `blueprint_cad` | `none`
   - When `auto`: infers `microscopic` if any bio agents / `vessel` / `tissue_layer` / `neuron` / `synapse_receptor` / `dna_helix` exist, `blueprint_cad` in `blueprint` theme, else `industrial`.
 - `environment`: list of tagged props (`kind`):
+  - **General 2D / Sprites:** `sprite` (`src` relative to YAML dir or `mem://` key, `at`, `size?`, `pivot`, `flip_x`, `flip_y`, `rot_deg`, `tint?`, `tint_amount`, `shadow?`, `ken_burns?`, `filter_quality`: `nearest|bilinear|bicubic`, plus all `LayerMeta` fields)
   - **Bio / Neuro / Pharma / Genetics:** `vessel`, `tissue_layer`, `cutaway_lens`, `neuron`, `synapse_receptor` (`mode: agonist | antagonist`), `dna_helix`
   - **Mechanical / Breakable:** `pipe`, `chamber`, `glass_bottle`, `membrane_orb`
   - **HUD Widgets:** `waveform` (`spikes: Vec<f32>` + legacy `spike_at`; auto-collects `slash`, `clash`, `shatter_prop`, `lyse`, `fire_impulse`, `dock_ligand`), `bracket`
@@ -108,7 +109,7 @@ Any position field accepts `[x, y]`, `"anchor_name"`, `"anchor_name + [dx, dy]"`
 - **v2 Layer Lifecycle & Keyframes (accepted on every `environment[]`, `cast[]`, `enter`, `spawn_bio`):**
   - `LayerMeta` fields: `t_in?`, `t_out?`, `fade_in`, `fade_out`, `z_index` (default `0`, higher draws on top), `opacity` (`0..=1`), `blend_mode` (`normal` | `add` | `screen` | `multiply` | `overlay` | `soft_light` | `darken` | `lighten`), `emissive` (`0..=2`), `keyframes: { pos?, scale?, rot_deg?, opacity?, emissive? }`.
   - Curves (`CurveKind`): `linear`, `ease_in`, `ease_out`, `ease_in_out`, `overshoot`, `hold`, `{ cubic_bezier: { x1, y1, x2, y2 } }`, `{ spring: { stiffness, damping } }`.
-  - Verbs: `show { target, fade? }`, `hide { target, fade? }`, `fade { target, to, from?, curve? }`, `animate { target, prop: pos|scale|rot_deg|opacity|emissive|zoom|shake, to, from?, curve? }` (`target: "camera"` supports `pos`, `zoom`, `shake`).
+  - Verbs: `show { target, fade? }`, `hide { target, fade? }`, `fade { target, to, from?, curve? }`, `animate { target, prop: pos|scale|rot_deg|opacity|emissive|tint_amount|zoom|shake, to, from?, curve? }` (`target: "camera"` supports `pos`, `zoom`, `shake`).
 - **Anime / Mechanical:** `enter` (`gait?`), `dash_to` (`gait?`), `slash`, `clash`, `block`, `knockback`, `shatter_prop`
   - `gait`: `auto` (default: `walk <180 px/s`, `run 180..=520 px/s`, `flash_step >520 px/s`) | `walk` | `run` | `flash_step`
 - **Bio / Immunology:** `spawn_bio`, `flow_vessel` *(alias `flow_along`)*, `crawl_to`, `bind`, `degranulate`, `engulf`, `divide`, `lyse`

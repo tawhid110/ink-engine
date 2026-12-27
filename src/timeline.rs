@@ -329,6 +329,8 @@ pub struct TransformTrack {
     pub opacity: Track<f32>,
     #[serde(default, skip_serializing_if = "Track::is_empty")]
     pub emissive: Track<f32>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub tint_amount: Track<f32>,
 }
 
 impl TransformTrack {
@@ -338,6 +340,7 @@ impl TransformTrack {
             && self.rot_deg.is_empty()
             && self.opacity.is_empty()
             && self.emissive.is_empty()
+            && self.tint_amount.is_empty()
     }
 
     pub fn has_spatial_transform(&self) -> bool {
@@ -361,6 +364,11 @@ impl TransformTrack {
             .validate_finite(&format!("{}.keyframes.opacity", label), |v| v.is_finite(), errs);
         self.emissive
             .validate_finite(&format!("{}.keyframes.emissive", label), |v| v.is_finite(), errs);
+        self.tint_amount.validate_finite(
+            &format!("{}.keyframes.tint_amount", label),
+            |v| v.is_finite() && (0.0..=1.0).contains(v),
+            errs,
+        );
     }
 }
 

@@ -74,6 +74,7 @@ All `EnvProp` entries accept `active_color` **or** alias `color`.
 
 | `kind` | Key Fields & Defaults |
 | :--- | :--- |
+| `sprite` | `id`, `src` (relative PNG path or `mem://` key), `at`, `size?` (`[w, h]`; `0` preserves aspect), `pivot` (`[0.5, 0.5]`), `flip_x` (`false`), `flip_y` (`false`), `rot_deg` (`0`), `tint?`, `tint_amount` (`0`), `shadow?` (`{ offset, color, blur }`), `ken_burns?` (`{ start_scale, end_scale, start_offset, end_offset, t_start?, t_end? }`), `filter_quality` (`nearest` \| `bilinear` \| `bicubic`) |
 | `vessel` | `id`, `points?`, `radius` (`95`), `active_color` (`"crimson"`), `flow_speed` (`0`) |
 | `tissue_layer` | `id`, `rect?` or (`at?`, `width?`, `height?`), `rows` (`3`), `active_color` (`"coral"`), `breach_x?`, `breach_width` (`0`) |
 | `cutaway_lens` | `id`, `at`, `radius` (`250`), `label` (`""`), `active_color` (`"cyan"`) |
@@ -121,7 +122,7 @@ Every `environment[]` prop, `cast[]` member, `enter`, and `spawn_bio` accepts op
 | `show` | `target`, `fade` (`0.0`) — sets `t_in`/`fade_in` (or fades opacity up) |
 | `hide` | `target`, `fade` (`0.0`) — sets `t_out = t_start + fade` and `fade_out = fade` |
 | `fade` | `target`, `to`, `from?`, `curve?` (`ease_in_out`) |
-| `animate` | `target` (entity id or `"camera"`), `prop` (`pos` \| `scale` \| `rot_deg` \| `opacity` \| `emissive` \| `zoom` \| `shake`), `to`, `from?`, `curve?` |
+| `animate` | `target` (entity id or `"camera"`), `prop` (`pos` \| `scale` \| `rot_deg` \| `opacity` \| `emissive` \| `tint_amount` \| `zoom` \| `shake`), `to`, `from?`, `curve?` |
 
 ### Anime / Mechanical Verbs
 | `verb` | Fields & Defaults |

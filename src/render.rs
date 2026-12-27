@@ -1,3 +1,4 @@
+use crate::assets::{self, AssetCache};
 use crate::backdrop;
 use crate::bio;
 use crate::character;
@@ -28,9 +29,11 @@ use tiny_skia::{
 pub struct WorkerScratch {
     pub cfg: ThemeConfig,
     pub backdrop: Arc<BackdropCache>,
+    pub assets: Arc<AssetCache>,
     pub hatch_mask: Mask,
     pub glow: Option<GlowScratch>,
     pub layer_scratch: Option<Pixmap>,
+    pub sprite_scratch: Option<Pixmap>,
     pub text: TextRenderer,
 }
 
@@ -40,6 +43,7 @@ impl WorkerScratch {
         out_h: u32,
         theme: Theme,
         backdrop: Arc<BackdropCache>,
+        assets: Arc<AssetCache>,
     ) -> Self {
         let cfg = ThemeConfig::for_theme(theme);
         let hatch_mask = Mask::new(out_w, out_h).expect("valid hatch mask resolution");
@@ -50,9 +54,11 @@ impl WorkerScratch {
         Self {
             cfg,
             backdrop,
+            assets,
             hatch_mask,
             glow,
             layer_scratch: None,
+            sprite_scratch: None,
             text,
         }
     }
@@ -138,11 +144,25 @@ pub struct RenderContext {
 
 impl RenderContext {
     pub fn new(scene: &Scene, out_w: u32, out_h: u32, theme_override: Option<Theme>) -> Self {
+        let assets = Arc::new(AssetCache::preload_for_scene(scene).unwrap_or_else(|e| {
+            eprintln!("Warning: sprite preload failed: {}", e);
+            AssetCache::new()
+        }));
+        Self::new_with_assets(scene, out_w, out_h, theme_override, assets)
+    }
+
+    pub fn new_with_assets(
+        scene: &Scene,
+        out_w: u32,
+        out_h: u32,
+        theme_override: Option<Theme>,
+        assets: Arc<AssetCache>,
+    ) -> Self {
         let theme = theme_override.unwrap_or(scene.theme);
         let cfg = ThemeConfig::for_theme(theme);
         let preset = scene.resolved_depth_preset(theme);
         let backdrop = Arc::new(BackdropCache::new_with_depth(out_w, out_h, &cfg, preset));
-        let scratch = WorkerScratch::new(out_w, out_h, theme, backdrop);
+        let scratch = WorkerScratch::new(out_w, out_h, theme, backdrop, assets);
         let pixmap = Pixmap::new(out_w, out_h).expect("valid output resolution");
         Self { scratch, pixmap }
     }
@@ -319,6 +339,8 @@ pub fn render_frame_into_pixmap(
     world_items.sort_by_key(|it| (it.z_index, it.stage, it.order));
 
     let ground_y = scene.ground_y;
+    let scene_duration = scene.duration;
+    let shared_assets = Arc::clone(&scratch.assets);
     for item in world_items {
         match item.kind {
             WorldDrawKind::Schematic(idx) => {
@@ -338,10 +360,13 @@ pub fn render_frame_into_pixmap(
                             None
                         },
                         &mut sc.text,
+                        &shared_assets,
+                        &mut sc.sprite_scratch,
                         node,
                         idx as u32,
                         timing,
                         ground_y,
+                        scene_duration,
                         &sc.cfg,
                         boil_step,
                         ixf,
@@ -626,10 +651,13 @@ pub fn render_frame_into_pixmap(
                         None
                     },
                     &mut sc.text,
+                    &shared_assets,
+                    &mut sc.sprite_scratch,
                     node,
                     idx as u32,
                     timing,
                     ground_y,
+                    scene_duration,
                     &sc.cfg,
                     boil_step,
                     ixf,
@@ -1709,10 +1737,13 @@ fn draw_schematic_node(
     scratch_mask: &mut Mask,
     mut glow_buf: Option<&mut Pixmap>,
     text: &mut TextRenderer,
+    assets: &AssetCache,
+    sprite_scratch: &mut Option<Pixmap>,
     node: &SchematicNode,
     idx: u32,
     timing: FrameTiming,
     ground_y: f32,
+    scene_duration: f32,
     cfg: &ThemeConfig,
     boil_step: u32,
     xform: Transform,
@@ -2810,6 +2841,131 @@ fn draw_schematic_node(
                 );
             }
         }
+        SchematicNode::Sprite {
+            src,
+            center,
+            size,
+            pivot,
+            flip_x,
+            flip_y,
+            rot_deg,
+            tint,
+            tint_amount,
+            shadow,
+            ken_burns,
+            filter_quality,
+            meta,
+            ..
+        } => {
+            let Some(src_pix) = assets.get(src) else {
+                return;
+            };
+            let sw = src_pix.width();
+            let sh = src_pix.height();
+            let sprite_xf = assets::compute_sprite_transform(
+                sw as f32,
+                sh as f32,
+                *center,
+                *size,
+                *pivot,
+                *flip_x,
+                *flip_y,
+                *rot_deg,
+                ken_burns.as_ref(),
+                meta,
+                timing.real_time,
+                scene_duration,
+            );
+            let draw_xf = xform.pre_concat(sprite_xf);
+            let fq = filter_quality.to_skia();
+
+            // Optional drop shadow silhouette pass
+            if let Some(sh_spec) = shadow {
+                if let Ok(sh_col) = crate::subtitles::parse_subtitle_color(&sh_spec.color) {
+                    if sh_col.alpha() > 0.01 {
+                        let buf = match &mut *sprite_scratch {
+                            Some(p) if p.width() == sw && p.height() == sh => p,
+                            slot => {
+                                *slot = Pixmap::new(sw, sh);
+                                slot.as_mut().unwrap()
+                            }
+                        };
+                        assets::build_shadow_silhouette(src_pix, sh_col, buf);
+                        let sh_base = xform
+                            .pre_concat(Transform::from_translate(
+                                sh_spec.offset[0],
+                                sh_spec.offset[1],
+                            ))
+                            .pre_concat(sprite_xf);
+                        if sh_spec.blur > 0.5 {
+                            let tap_paint = PixmapPaint {
+                                opacity: 0.14,
+                                blend_mode: tiny_skia::BlendMode::SourceOver,
+                                quality: fq,
+                            };
+                            for r in [sh_spec.blur * 0.5, sh_spec.blur] {
+                                for k in 0..8 {
+                                    let ang = k as f32 * (std::f32::consts::TAU / 8.0);
+                                    let tx = ang.cos() * r;
+                                    let ty = ang.sin() * r;
+                                    let txf = Transform::from_translate(tx, ty).pre_concat(sh_base);
+                                    pixmap.draw_pixmap(0, 0, buf.as_ref(), &tap_paint, txf, None);
+                                }
+                            }
+                        }
+                        let center_paint = PixmapPaint {
+                            opacity: if sh_spec.blur > 0.5 { 0.45 } else { 1.0 },
+                            blend_mode: tiny_skia::BlendMode::SourceOver,
+                            quality: fq,
+                        };
+                        pixmap.draw_pixmap(0, 0, buf.as_ref(), &center_paint, sh_base, None);
+                    }
+                }
+            }
+
+            // Main sprite pass (zero-copy when untinted)
+            let eff_tint = meta
+                .keyframes
+                .tint_amount
+                .eval(timing.real_time, *tint_amount)
+                .clamp(0.0, 1.0);
+            let main_paint = PixmapPaint {
+                opacity: 1.0,
+                blend_mode: tiny_skia::BlendMode::SourceOver,
+                quality: fq,
+            };
+            if eff_tint > 1e-3 {
+                let tint_col = tint
+                    .as_deref()
+                    .and_then(|s| crate::subtitles::parse_subtitle_color(s).ok())
+                    .unwrap_or_else(|| Color::from_rgba8(255, 255, 255, 255));
+                let buf = match &mut *sprite_scratch {
+                    Some(p) if p.width() == sw && p.height() == sh => p,
+                    slot => {
+                        *slot = Pixmap::new(sw, sh);
+                        slot.as_mut().unwrap()
+                    }
+                };
+                assets::apply_tint_premul(src_pix, tint_col, eff_tint, buf);
+                pixmap.draw_pixmap(0, 0, buf.as_ref(), &main_paint, draw_xf, None);
+            } else {
+                pixmap.draw_pixmap(0, 0, (**src_pix).as_ref(), &main_paint, draw_xf, None);
+            }
+
+            // Gentle emissive contribution into half-res glow buffer on glow-enabled themes
+            let eff_emissive = meta.effective_emissive(timing.real_time);
+            if eff_emissive > 0.05 {
+                if let Some(gb) = glow_buf.as_deref_mut() {
+                    let g_paint = PixmapPaint {
+                        opacity: (eff_emissive * 0.45).clamp(0.0, 1.0),
+                        blend_mode: tiny_skia::BlendMode::SourceOver,
+                        quality: tiny_skia::FilterQuality::Bilinear,
+                    };
+                    let g_xf = glow_xform.pre_concat(sprite_xf);
+                    gb.draw_pixmap(0, 0, (**src_pix).as_ref(), &g_paint, g_xf, None);
+                }
+            }
+        }
     }
 }
 
@@ -2841,6 +2997,36 @@ pub fn render_frames<F>(
     end_f: u32,
     num_threads: usize,
     subtitles: Option<&SubtitleTrack>,
+    sink: F,
+) -> Result<(), String>
+where
+    F: FnMut(u32, &Pixmap) -> Result<(), String>,
+{
+    let shared_assets = Arc::new(AssetCache::preload_for_scene(scene)?);
+    render_frames_with_assets(
+        scene,
+        clock,
+        theme_override,
+        start_f,
+        end_f,
+        num_threads,
+        subtitles,
+        shared_assets,
+        sink,
+    )
+}
+
+/// Same as `render_frames`, using a caller-provided `Arc<AssetCache>` (for tests / WASM).
+#[allow(clippy::too_many_arguments)]
+pub fn render_frames_with_assets<F>(
+    scene: &Scene,
+    clock: &TimelineClock,
+    theme_override: Option<Theme>,
+    start_f: u32,
+    end_f: u32,
+    num_threads: usize,
+    subtitles: Option<&SubtitleTrack>,
+    shared_assets: Arc<AssetCache>,
     mut sink: F,
 ) -> Result<(), String>
 where
@@ -2852,7 +3038,13 @@ where
     }
 
     if num_threads <= 1 {
-        let mut ctx = RenderContext::new(scene, scene.width, scene.height, theme_override);
+        let mut ctx = RenderContext::new_with_assets(
+            scene,
+            scene.width,
+            scene.height,
+            theme_override,
+            shared_assets,
+        );
         for f in start_f..end_f {
             render_frame_into_with_subtitles(&mut ctx, scene, clock, f, subtitles);
             sink(f, &ctx.pixmap)?;
@@ -2884,6 +3076,7 @@ where
     while cursor < end_f {
         let count = ((end_f - cursor) as usize).min(batch_size);
         let bd = Arc::clone(&shared_backdrop);
+        let assets = Arc::clone(&shared_assets);
         pool.install(|| {
             batch_pixmaps[..count]
                 .par_iter_mut()
@@ -2895,6 +3088,7 @@ where
                             scene.height,
                             theme,
                             Arc::clone(&bd),
+                            Arc::clone(&assets),
                         )
                     },
                     |scratch, (offset, pix)| {
@@ -2926,8 +3120,26 @@ pub fn render_single_frame_with_subtitles(
     theme_override: Option<Theme>,
     subtitles: Option<&SubtitleTrack>,
 ) -> Pixmap {
+    let assets = Arc::new(AssetCache::preload_for_scene(scene).unwrap_or_default());
+    render_single_frame_with_assets(scene, time, theme_override, subtitles, assets)
+}
+
+/// Renders a single frame using a caller-provided `Arc<AssetCache>`.
+pub fn render_single_frame_with_assets(
+    scene: &Scene,
+    time: f32,
+    theme_override: Option<Theme>,
+    subtitles: Option<&SubtitleTrack>,
+    assets: Arc<AssetCache>,
+) -> Pixmap {
     let clock = TimelineClock::build(scene);
-    let mut ctx = RenderContext::new(scene, scene.width, scene.height, theme_override);
+    let mut ctx = RenderContext::new_with_assets(
+        scene,
+        scene.width,
+        scene.height,
+        theme_override,
+        assets,
+    );
     let frame = (time.clamp(0.0, scene.duration) * scene.fps as f32).round() as u32;
     render_frame_into_with_subtitles(&mut ctx, scene, &clock, frame, subtitles);
     ctx.pixmap
@@ -3462,5 +3674,83 @@ beats:
         })
         .unwrap();
         assert_eq!(f_add_glow.data(), rayon_hit.unwrap().as_slice());
+    }
+
+    #[test]
+    fn sprite_arc_cache_shared_across_rayon_threads_byte_identical() {
+        let mut sprite_pm = Pixmap::new(96, 96).unwrap();
+        let circle = PathBuilder::from_circle(48.0, 48.0, 34.0).unwrap();
+        let mut paint = Paint::default();
+        paint.set_color(Color::from_rgba8(60, 225, 255, 255));
+        paint.anti_alias = true;
+        sprite_pm.fill_path(&circle, &paint, FillRule::Winding, Transform::identity(), None);
+        let png_bytes = sprite_pm.encode_png().unwrap();
+
+        let mut cache = AssetCache::new();
+        let arc_pix = cache
+            .register_png_bytes("mem://qa_sprite", &png_bytes)
+            .unwrap();
+        let shared = Arc::new(cache);
+
+        let yaml = r##"
+title: "Sprite Rayon Determinism"
+version: 2
+theme: kurzgesagt_vector
+width: 640
+height: 360
+fps: 30
+environment:
+  - kind: sprite
+    id: bf
+    src: "mem://qa_sprite"
+    at: [320, 180]
+    size: [140, 140]
+    flip_x: true
+    rot_deg: 15
+    tint: "#FFFFFF"
+    tint_amount: 0.0
+    shadow: { offset: [8, 10], color: "#040610B0", blur: 4.0 }
+    ken_burns: { start_scale: 1.0, end_scale: 1.25 }
+    emissive: 0.6
+beats:
+  - label: "FLASH"
+    duration: 2.0
+    verbs:
+      - { verb: animate, target: bf, prop: tint_amount, from: 0.0, to: 0.9, curve: ease_in_out }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+
+        let target_frame = 30u32; // t = 1.0s
+        let single = render_single_frame_with_assets(&scene, 1.0, None, None, Arc::clone(&shared));
+        let empty_scene = Scene {
+            schematics: vec![],
+            ..scene.clone()
+        };
+        let baseline = render_single_frame_with_assets(&empty_scene, 1.0, None, None, Arc::clone(&shared));
+        assert_ne!(single.data(), baseline.data(), "sprite must render visible pixels");
+
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames_with_assets(
+            &scene,
+            &clock,
+            None,
+            26,
+            34,
+            4,
+            None,
+            Arc::clone(&shared),
+            |f, pix| {
+                if f == target_frame {
+                    rayon_hit = Some(pix.data().to_vec());
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
+        // No leaked extra clones of the sprite Pixmap after workers finish.
+        assert_eq!(Arc::strong_count(&arc_pix), 2);
     }
 }

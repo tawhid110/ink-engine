@@ -2,8 +2,9 @@ use crate::bio;
 use crate::physics::{self, Vec2};
 use crate::schema::{
     AccentColor, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset, BioAction,
-    BioAgent, BioKind, BreakEvent, BreakMode, CameraBeat, CameraTracks, DepthPreset, Easing,
-    GaitMode, Headgear, LayerMeta, ReceptorMode, Scene, SchematicNode, Theme,
+    BioAgent, BioKind, BreakEvent, BreakMode, CameraBeat, CameraTracks, DepthPreset, DropShadow,
+    Easing, GaitMode, Headgear, KenBurns, LayerMeta, ReceptorMode, Scene, SchematicNode,
+    SpriteFilterQuality, Theme,
 };
 use crate::timeline::{CurveKind, Keyframe};
 use serde::{Deserialize, Serialize};
@@ -103,6 +104,9 @@ fn default_hitstop() -> u32 {
 }
 fn default_flash() -> u32 {
     2
+}
+fn default_pivot() -> [f32; 2] {
+    [0.5, 0.5]
 }
 fn default_force() -> f32 {
     1.0
@@ -344,6 +348,33 @@ pub enum EnvProp {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    Sprite {
+        id: String,
+        src: String,
+        at: AnchorRef,
+        #[serde(default)]
+        size: Option<[f32; 2]>,
+        #[serde(default = "default_pivot")]
+        pivot: [f32; 2],
+        #[serde(default)]
+        flip_x: bool,
+        #[serde(default)]
+        flip_y: bool,
+        #[serde(default)]
+        rot_deg: f32,
+        #[serde(default)]
+        tint: Option<String>,
+        #[serde(default)]
+        tint_amount: f32,
+        #[serde(default)]
+        shadow: Option<DropShadow>,
+        #[serde(default)]
+        ken_burns: Option<KenBurns>,
+        #[serde(default)]
+        filter_quality: SpriteFilterQuality,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -417,6 +448,8 @@ pub enum AnimProp {
     RotDeg,
     Opacity,
     Emissive,
+    #[serde(alias = "tint")]
+    TintAmount,
     Zoom,
     Shake,
 }
@@ -967,7 +1000,16 @@ fn anim_value_to_pos(val: &AnimValue, spatial: &SpatialContext, name: &str) -> R
 }
 
 /// Compiles a declarative `BeatSheet` into a strictly validated `Scene`.
+#[allow(dead_code)]
 pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
+    compile_beatsheet_with_base_dir(sheet, None)
+}
+
+/// Compiles a declarative `BeatSheet` resolving relative asset paths against `base_dir`.
+pub fn compile_beatsheet_with_base_dir(
+    sheet: &BeatSheet,
+    base_dir: Option<&Path>,
+) -> Result<Scene, String> {
     if sheet.beats.is_empty() {
         return Err("BeatSheet must contain at least one beat".to_string());
     }
@@ -1341,6 +1383,41 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                     offset: *offset,
                     label: label.clone(),
                     active_color: *active_color,
+                    meta: meta.clone(),
+                });
+            }
+            EnvProp::Sprite {
+                id,
+                src,
+                at,
+                size,
+                pivot,
+                flip_x,
+                flip_y,
+                rot_deg,
+                tint,
+                tint_amount,
+                shadow,
+                ken_burns,
+                filter_quality,
+                meta,
+            } => {
+                let c = spatial.resolve(at)?;
+                spatial.entity_pos.insert(id_key(id).to_string(), c);
+                schematics.push(SchematicNode::Sprite {
+                    id: id_key(id).to_string(),
+                    src: src.clone(),
+                    center: c,
+                    size: *size,
+                    pivot: *pivot,
+                    flip_x: *flip_x,
+                    flip_y: *flip_y,
+                    rot_deg: *rot_deg,
+                    tint: tint.clone(),
+                    tint_amount: *tint_amount,
+                    shadow: shadow.clone(),
+                    ken_burns: ken_burns.clone(),
+                    filter_quality: *filter_quality,
                     meta: meta.clone(),
                 });
             }
@@ -2437,6 +2514,24 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
                                     curve: CurveKind::Linear,
                                 });
                             }
+                            AnimProp::TintAmount => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, key)?,
+                                    None => meta.keyframes.tint_amount.eval(t_start, 0.0),
+                                }
+                                .clamp(0.0, 1.0);
+                                let end_v = anim_value_to_scalar(to, key)?.clamp(0.0, 1.0);
+                                meta.keyframes.tint_amount.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: start_v,
+                                    curve: c,
+                                });
+                                meta.keyframes.tint_amount.upsert_key(Keyframe {
+                                    t: t_end,
+                                    value: end_v,
+                                    curve: CurveKind::Linear,
+                                });
+                            }
                             other => {
                                 return Err(format!(
                                     "animate: property '{:?}' is only valid on target 'camera'",
@@ -2758,6 +2853,7 @@ pub fn compile_beatsheet(sheet: &BeatSheet) -> Result<Scene, String> {
         schematics,
         actors,
         bio_agents,
+        base_dir: base_dir.map(Path::to_path_buf),
     };
 
     if let Err(errs) = scene.validate() {
@@ -2787,7 +2883,8 @@ pub fn load_beatsheet(path: &Path) -> Result<Scene, String> {
         serde_json::from_str(&raw)
             .map_err(|e| format!("JSON BeatSheet parse error in '{}': {}", path.display(), e))?
     };
-    compile_beatsheet(&sheet)
+    let base_dir = path.parent().filter(|p| !p.as_os_str().is_empty());
+    compile_beatsheet_with_base_dir(&sheet, base_dir)
 }
 
 /// Auto-detects raw `Scene` JSON vs BeatSheet YAML/JSON and returns a strictly validated `Scene`.
@@ -2801,6 +2898,7 @@ pub fn load_scene_or_beatsheet(path: &Path) -> Result<Scene, String> {
         return load_beatsheet(path);
     }
 
+    let base_dir = path.parent().filter(|p| !p.as_os_str().is_empty());
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
     let val: serde_json::Value = serde_json::from_str(&raw)
@@ -2808,11 +2906,12 @@ pub fn load_scene_or_beatsheet(path: &Path) -> Result<Scene, String> {
     if val.get("beats").is_some() {
         let sheet: BeatSheet = serde_json::from_value(val)
             .map_err(|e| format!("JSON BeatSheet parse error in '{}': {}", path.display(), e))?;
-        return compile_beatsheet(&sheet);
+        return compile_beatsheet_with_base_dir(&sheet, base_dir);
     }
 
-    let scene: Scene = serde_json::from_value(val)
+    let mut scene: Scene = serde_json::from_value(val)
         .map_err(|e| format!("Scene JSON parse error in '{}': {}", path.display(), e))?;
+    scene.base_dir = base_dir.map(Path::to_path_buf);
     if let Err(errs) = scene.validate() {
         return Err(format!("Validation failed:\n  - {}", errs.join("\n  - ")));
     }

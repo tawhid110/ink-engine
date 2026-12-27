@@ -1,0 +1,409 @@
+use crate::schema::{KenBurns, LayerMeta, Scene, SchematicNode};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tiny_skia::{Color, Pixmap, Transform};
+
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+/// Immutable, `Arc`-shared decoded PNG sprite cache for lock-free `rayon` rendering.
+#[derive(Default, Clone)]
+pub struct AssetCache {
+    pixmaps: HashMap<String, Arc<Pixmap>>,
+}
+
+impl AssetCache {
+    pub fn new() -> Self {
+        Self {
+            pixmaps: HashMap::new(),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn len(&self) -> usize {
+        self.pixmaps.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn is_empty(&self) -> bool {
+        self.pixmaps.is_empty()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Arc<Pixmap>> {
+        self.pixmaps.get(key)
+    }
+
+    #[allow(dead_code)]
+    pub fn register_pixmap(&mut self, key: impl Into<String>, pixmap: Pixmap) -> Arc<Pixmap> {
+        let arc = Arc::new(pixmap);
+        self.pixmaps.insert(key.into(), Arc::clone(&arc));
+        arc
+    }
+
+    /// Decodes raw PNG bytes into a premultiplied `Pixmap` and stores it under `key`.
+    /// Designed for both unit tests and future WASM in-memory asset uploads.
+    #[allow(dead_code)]
+    pub fn register_png_bytes(
+        &mut self,
+        key: impl Into<String>,
+        bytes: &[u8],
+    ) -> Result<Arc<Pixmap>, String> {
+        let key_s = key.into();
+        if bytes.len() < 8 || &bytes[0..8] != PNG_MAGIC {
+            return Err(format!("Asset '{}' is not a valid PNG (bad magic header)", key_s));
+        }
+        let pm = Pixmap::decode_png(bytes)
+            .map_err(|e| format!("Failed to decode PNG asset '{}': {}", key_s, e))?;
+        let arc = Arc::new(pm);
+        self.pixmaps.insert(key_s, Arc::clone(&arc));
+        Ok(arc)
+    }
+
+    /// Loads and caches a PNG file from disk under `key` (returns cached `Arc` if already loaded).
+    pub fn load_png_file(&mut self, key: &str, path: &Path) -> Result<Arc<Pixmap>, String> {
+        if let Some(existing) = self.pixmaps.get(key) {
+            return Ok(Arc::clone(existing));
+        }
+        let bytes = fs::read(path)
+            .map_err(|e| format!("Failed to read PNG sprite '{}': {}", path.display(), e))?;
+        if bytes.len() < 8 || &bytes[0..8] != PNG_MAGIC {
+            return Err(format!(
+                "Sprite '{}' is not a valid PNG file (missing PNG header)",
+                path.display()
+            ));
+        }
+        let pm = Pixmap::decode_png(&bytes)
+            .map_err(|e| format!("Failed to decode PNG sprite '{}': {}", path.display(), e))?;
+        let arc = Arc::new(pm);
+        self.pixmaps.insert(key.to_string(), Arc::clone(&arc));
+        Ok(arc)
+    }
+
+    /// Pre-loads every file-backed `SchematicNode::Sprite` in `scene` once before rendering.
+    pub fn preload_for_scene(scene: &Scene) -> Result<Self, String> {
+        let mut cache = Self::new();
+        for node in &scene.schematics {
+            if let SchematicNode::Sprite { src, .. } = node {
+                if src.starts_with("mem://") {
+                    continue;
+                }
+                let resolved = resolve_asset_path(src, scene.base_dir.as_deref());
+                cache.load_png_file(src, &resolved)?;
+            }
+        }
+        Ok(cache)
+    }
+}
+
+/// Resolves a sprite `src` path relative to `base_dir` (usually the Beat-Sheet YAML directory).
+pub fn resolve_asset_path(src: &str, base_dir: Option<&Path>) -> PathBuf {
+    let p = Path::new(src);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else if let Some(base) = base_dir {
+        base.join(p)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+/// Strictly validates that a sprite source is either a non-empty `mem://` key or a real decodable PNG.
+pub fn validate_png_source(src: &str, base_dir: Option<&Path>) -> Result<(), String> {
+    if src.trim().is_empty() {
+        return Err("sprite src must not be empty".to_string());
+    }
+    if let Some(rest) = src.strip_prefix("mem://") {
+        if rest.trim().is_empty() {
+            return Err("mem:// sprite src must include a non-empty asset key".to_string());
+        }
+        return Ok(());
+    }
+    let resolved = resolve_asset_path(src, base_dir);
+    if !resolved.exists() {
+        return Err(format!("sprite PNG '{}' not found", resolved.display()));
+    }
+    let bytes = fs::read(&resolved)
+        .map_err(|e| format!("failed reading sprite PNG '{}': {}", resolved.display(), e))?;
+    if bytes.len() < 8 || &bytes[0..8] != PNG_MAGIC {
+        return Err(format!(
+            "sprite '{}' is not a valid PNG (bad magic header)",
+            resolved.display()
+        ));
+    }
+    Pixmap::decode_png(&bytes)
+        .map_err(|e| format!("sprite '{}' failed PNG decode: {}", resolved.display(), e))?;
+    Ok(())
+}
+
+/// Resolves displayed `[width, height]` while preserving native aspect ratio if one axis is `<= 0`.
+pub fn resolve_sprite_size(src_w: f32, src_h: f32, req: Option<[f32; 2]>) -> [f32; 2] {
+    let sw = src_w.max(1.0);
+    let sh = src_h.max(1.0);
+    match req {
+        None => [sw, sh],
+        Some([w, h]) if w > 0.0 && h > 0.0 => [w, h],
+        Some([w, _]) if w > 0.0 => [w, w * (sh / sw)],
+        Some([_, h]) if h > 0.0 => [h * (sw / sh), h],
+        Some(_) => [sw, sh],
+    }
+}
+
+/// Computes the local-to-world `Transform` mapping source PNG pixel coordinates to world space.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_sprite_transform(
+    src_w: f32,
+    src_h: f32,
+    center: [f32; 2],
+    size: Option<[f32; 2]>,
+    pivot: [f32; 2],
+    flip_x: bool,
+    flip_y: bool,
+    rot_deg: f32,
+    ken_burns: Option<&KenBurns>,
+    meta: &LayerMeta,
+    t: f32,
+    scene_duration: f32,
+) -> Transform {
+    let dst = resolve_sprite_size(src_w, src_h, size);
+    let sx = (dst[0] / src_w.max(1.0)) * if flip_x { -1.0 } else { 1.0 };
+    let sy = (dst[1] / src_h.max(1.0)) * if flip_y { -1.0 } else { 1.0 };
+    let px = pivot[0] * src_w;
+    let py = pivot[1] * src_h;
+
+    let (kb_scale, kb_dx, kb_dy) = if let Some(kb) = ken_burns {
+        let kb_start = kb.t_start.or(meta.t_in).unwrap_or(0.0);
+        let kb_end = kb.t_end.or(meta.t_out).unwrap_or(scene_duration.max(kb_start + 1e-4));
+        let u = ((t - kb_start) / (kb_end - kb_start).max(1e-4)).clamp(0.0, 1.0);
+        (
+            kb.start_scale + (kb.end_scale - kb.start_scale) * u,
+            kb.start_offset[0] + (kb.end_offset[0] - kb.start_offset[0]) * u,
+            kb.start_offset[1] + (kb.end_offset[1] - kb.start_offset[1]) * u,
+        )
+    } else {
+        (1.0, 0.0, 0.0)
+    };
+
+    Transform::from_translate(center[0] + kb_dx, center[1] + kb_dy)
+        .pre_rotate(rot_deg)
+        .pre_scale(sx * kb_scale, sy * kb_scale)
+        .pre_translate(-px, -py)
+}
+
+/// Applies a premultiplied-safe color tint onto `src` without edge fringing or division.
+pub fn apply_tint_premul(src: &Pixmap, tint: Color, amount: f32, dst: &mut Pixmap) {
+    let amt = amount.clamp(0.0, 1.0);
+    let inv = 1.0 - amt;
+    let tr_n = tint.red().clamp(0.0, 1.0);
+    let tg_n = tint.green().clamp(0.0, 1.0);
+    let tb_n = tint.blue().clamp(0.0, 1.0);
+
+    let s_bytes = src.data();
+    let d_bytes = dst.data_mut();
+    for (sp, dp) in s_bytes.chunks_exact(4).zip(d_bytes.chunks_exact_mut(4)) {
+        let sa = sp[3];
+        if sa == 0 {
+            dp[0] = 0;
+            dp[1] = 0;
+            dp[2] = 0;
+            dp[3] = 0;
+            continue;
+        }
+        let saf = sa as f32;
+        let r = (sp[0] as f32 * inv + (tr_n * saf) * amt).round().clamp(0.0, saf) as u8;
+        let g = (sp[1] as f32 * inv + (tg_n * saf) * amt).round().clamp(0.0, saf) as u8;
+        let b = (sp[2] as f32 * inv + (tb_n * saf) * amt).round().clamp(0.0, saf) as u8;
+        dp[0] = r;
+        dp[1] = g;
+        dp[2] = b;
+        dp[3] = sa;
+    }
+}
+
+/// Builds a premultiplied solid-color silhouette matching `src`'s alpha channel for drop shadows.
+pub fn build_shadow_silhouette(src: &Pixmap, shadow_col: Color, dst: &mut Pixmap) {
+    let sr = shadow_col.red().clamp(0.0, 1.0);
+    let sg = shadow_col.green().clamp(0.0, 1.0);
+    let sb = shadow_col.blue().clamp(0.0, 1.0);
+    let sa_mul = shadow_col.alpha().clamp(0.0, 1.0);
+
+    let s_bytes = src.data();
+    let d_bytes = dst.data_mut();
+    for (sp, dp) in s_bytes.chunks_exact(4).zip(d_bytes.chunks_exact_mut(4)) {
+        let sa = sp[3];
+        if sa == 0 {
+            dp[0] = 0;
+            dp[1] = 0;
+            dp[2] = 0;
+            dp[3] = 0;
+            continue;
+        }
+        let eff_a = (sa as f32 * sa_mul).round().clamp(0.0, 255.0);
+        dp[0] = (sr * eff_a).round().clamp(0.0, eff_a) as u8;
+        dp[1] = (sg * eff_a).round().clamp(0.0, eff_a) as u8;
+        dp[2] = (sb * eff_a).round().clamp(0.0, eff_a) as u8;
+        dp[3] = eff_a as u8;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{Scene, SchematicNode, SpriteFilterQuality};
+    use tiny_skia::{FillRule, Paint, PathBuilder, Rect};
+
+    fn make_synthetic_rgba_pixmap(w: u32, h: u32) -> Pixmap {
+        let mut pm = Pixmap::new(w, h).unwrap();
+        let rect = Rect::from_xywh(w as f32 * 0.25, h as f32 * 0.25, w as f32 * 0.5, h as f32 * 0.5).unwrap();
+        let path = PathBuilder::from_rect(rect);
+        let mut paint = Paint::default();
+        paint.set_color(Color::from_rgba8(40, 200, 255, 255));
+        pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        pm
+    }
+
+    #[test]
+    fn decode_synthetic_rgba_png_preserves_alpha_and_premul_tint() {
+        let orig = make_synthetic_rgba_pixmap(64, 64);
+        let png_bytes = orig.encode_png().expect("encode synthetic PNG");
+
+        let mut cache = AssetCache::new();
+        let decoded = cache
+            .register_png_bytes("mem://synth", &png_bytes)
+            .expect("decode synthetic PNG");
+        assert_eq!((decoded.width(), decoded.height()), (64, 64));
+        // Transparent corner stays strictly alpha == 0.
+        assert_eq!(decoded.pixel(0, 0).unwrap().alpha(), 0);
+        // Opaque center preserves color.
+        let center = decoded.pixel(32, 32).unwrap();
+        assert_eq!(center.alpha(), 255);
+        assert!(center.blue() > 240 && center.red() < 60);
+
+        let mut tinted = Pixmap::new(64, 64).unwrap();
+        apply_tint_premul(&decoded, Color::from_rgba8(255, 255, 255, 255), 1.0, &mut tinted);
+        assert_eq!(tinted.pixel(0, 0).unwrap().alpha(), 0);
+        assert_eq!(tinted.pixel(0, 0).unwrap().red(), 0);
+        let tc = tinted.pixel(32, 32).unwrap();
+        assert_eq!((tc.red(), tc.green(), tc.blue(), tc.alpha()), (255, 255, 255, 255));
+    }
+
+    #[test]
+    fn flip_x_and_pivot_affine_transform_math() {
+        assert_eq!(resolve_sprite_size(100.0, 50.0, Some([200.0, 0.0])), [200.0, 100.0]);
+        assert_eq!(resolve_sprite_size(100.0, 50.0, Some([0.0, 100.0])), [200.0, 100.0]);
+
+        let meta = LayerMeta::default();
+        let xf = compute_sprite_transform(
+            100.0,
+            50.0,
+            [500.0, 300.0],
+            Some([200.0, 100.0]),
+            [0.5, 0.5],
+            true,
+            false,
+            0.0,
+            None,
+            &meta,
+            0.0,
+            4.0,
+        );
+        // Source pivot (50, 25) maps directly to center (500, 300).
+        let px = xf.sx * 50.0 + xf.tx;
+        let py = xf.sy * 25.0 + xf.ty;
+        assert!((px - 500.0).abs() < 1e-3 && (py - 300.0).abs() < 1e-3);
+        // Flip X reverses horizontal scale and maps source x=0 to right edge (600, 300).
+        assert!((xf.sx - -2.0).abs() < 1e-3);
+        assert!(((xf.sx * 0.0 + xf.tx) - 600.0).abs() < 1e-3);
+
+        // Top-left pivot maps (0, 0) to center.
+        let xf_tl = compute_sprite_transform(
+            100.0,
+            50.0,
+            [500.0, 300.0],
+            None,
+            [0.0, 0.0],
+            false,
+            false,
+            0.0,
+            None,
+            &meta,
+            0.0,
+            4.0,
+        );
+        assert!((xf_tl.tx - 500.0).abs() < 1e-3 && (xf_tl.ty - 300.0).abs() < 1e-3);
+
+        // KenBurns midpoint scales & translates smoothly.
+        let kb = KenBurns {
+            start_scale: 1.0,
+            end_scale: 1.4,
+            start_offset: [0.0, 0.0],
+            end_offset: [-40.0, 20.0],
+            t_start: Some(0.0),
+            t_end: Some(2.0),
+        };
+        let xf_kb = compute_sprite_transform(
+            100.0,
+            100.0,
+            [500.0, 300.0],
+            None,
+            [0.5, 0.5],
+            false,
+            false,
+            0.0,
+            Some(&kb),
+            &meta,
+            1.0,
+            4.0,
+        );
+        assert!((xf_kb.sx - 1.2).abs() < 1e-3);
+        let cx = xf_kb.sx * 50.0 + xf_kb.tx;
+        let cy = xf_kb.sy * 50.0 + xf_kb.ty;
+        assert!((cx - 480.0).abs() < 1e-3 && (cy - 310.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn validate_rejects_missing_and_corrupt_png_files() {
+        let mut s = Scene::demo_anime();
+        s.schematics.push(SchematicNode::Sprite {
+            id: "missing".into(),
+            src: "does_not_exist_99999.png".into(),
+            center: [500.0, 500.0],
+            size: None,
+            pivot: [0.5, 0.5],
+            flip_x: false,
+            flip_y: false,
+            rot_deg: 0.0,
+            tint: None,
+            tint_amount: 0.0,
+            shadow: None,
+            ken_burns: None,
+            filter_quality: SpriteFilterQuality::Bilinear,
+            meta: LayerMeta::default(),
+        });
+        let errs = s.validate().unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("not found")));
+
+        let corrupt_path = std::env::temp_dir().join("ink_engine_corrupt_sprite_test.png");
+        fs::write(&corrupt_path, b"not a real png file").unwrap();
+        let mut s2 = Scene::demo_anime();
+        s2.schematics.push(SchematicNode::Sprite {
+            id: "corrupt".into(),
+            src: corrupt_path.to_string_lossy().to_string(),
+            center: [500.0, 500.0],
+            size: None,
+            pivot: [0.5, 0.5],
+            flip_x: false,
+            flip_y: false,
+            rot_deg: 0.0,
+            tint: None,
+            tint_amount: 0.0,
+            shadow: None,
+            ken_burns: None,
+            filter_quality: SpriteFilterQuality::Bilinear,
+            meta: LayerMeta::default(),
+        });
+        let errs2 = s2.validate().unwrap_err();
+        let _ = fs::remove_file(&corrupt_path);
+        assert!(errs2.iter().any(|e| e.contains("not a valid PNG")));
+    }
+}

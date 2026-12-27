@@ -1553,6 +1553,7 @@ mod tests {
                 camera_tracks: crate::schema::CameraTracks::default(),
                 schematics: vec![],
                 bio_agents: vec![],
+                base_dir: None,
                 actors: vec![ActorSpec {
                     id: "test".to_string(),
                     base_pos: [320.0, 300.0],

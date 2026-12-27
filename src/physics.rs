@@ -1164,6 +1164,7 @@ mod tests {
             camera_tracks: crate::schema::CameraTracks::default(),
             schematics: vec![],
             bio_agents: vec![],
+            base_dir: None,
             actors: vec![
                 ActorSpec {
                     id: "slasher".to_string(),
@@ -1380,6 +1381,7 @@ mod tests {
             camera_tracks: crate::schema::CameraTracks::default(),
             schematics: vec![],
             bio_agents: vec![],
+            base_dir: None,
             actors: vec![ActorSpec {
                 id: "hero".to_string(),
                 base_pos: [600.0, 840.0],

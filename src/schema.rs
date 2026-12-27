@@ -211,6 +211,62 @@ impl CameraTracks {
     }
 }
 
+fn default_pivot() -> [f32; 2] {
+    [0.5, 0.5]
+}
+fn default_shadow_color() -> String {
+    "#050712A0".to_string()
+}
+fn default_shadow_blur() -> f32 {
+    6.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpriteFilterQuality {
+    Nearest,
+    #[default]
+    Bilinear,
+    Bicubic,
+}
+
+impl SpriteFilterQuality {
+    #[inline]
+    pub fn to_skia(self) -> tiny_skia::FilterQuality {
+        match self {
+            SpriteFilterQuality::Nearest => tiny_skia::FilterQuality::Nearest,
+            SpriteFilterQuality::Bilinear => tiny_skia::FilterQuality::Bilinear,
+            SpriteFilterQuality::Bicubic => tiny_skia::FilterQuality::Bicubic,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DropShadow {
+    #[serde(default)]
+    pub offset: [f32; 2],
+    #[serde(default = "default_shadow_color")]
+    pub color: String,
+    #[serde(default = "default_shadow_blur")]
+    pub blur: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KenBurns {
+    #[serde(default = "default_one")]
+    pub start_scale: f32,
+    #[serde(default = "default_one")]
+    pub end_scale: f32,
+    #[serde(default)]
+    pub start_offset: [f32; 2],
+    #[serde(default)]
+    pub end_offset: [f32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_start: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_end: Option<f32>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AspectPreset {
@@ -518,6 +574,8 @@ pub struct Scene {
     pub actors: Vec<ActorSpec>,
     #[serde(default)]
     pub bio_agents: Vec<BioAgent>,
+    #[serde(skip)]
+    pub base_dir: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -748,6 +806,33 @@ pub enum SchematicNode {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    Sprite {
+        id: String,
+        src: String,
+        center: [f32; 2],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<[f32; 2]>,
+        #[serde(default = "default_pivot")]
+        pivot: [f32; 2],
+        #[serde(default)]
+        flip_x: bool,
+        #[serde(default)]
+        flip_y: bool,
+        #[serde(default)]
+        rot_deg: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tint: Option<String>,
+        #[serde(default)]
+        tint_amount: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow: Option<DropShadow>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ken_burns: Option<KenBurns>,
+        #[serde(default)]
+        filter_quality: SpriteFilterQuality,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
 }
 
 impl SchematicNode {
@@ -766,7 +851,8 @@ impl SchematicNode {
             | SchematicNode::Arrow { id, .. }
             | SchematicNode::CalloutBox { id, .. }
             | SchematicNode::Waveform { id, .. }
-            | SchematicNode::Bracket { id, .. } => id.as_str(),
+            | SchematicNode::Bracket { id, .. }
+            | SchematicNode::Sprite { id, .. } => id.as_str(),
         }
     }
 
@@ -785,7 +871,8 @@ impl SchematicNode {
             | SchematicNode::Arrow { meta, .. }
             | SchematicNode::CalloutBox { meta, .. }
             | SchematicNode::Waveform { meta, .. }
-            | SchematicNode::Bracket { meta, .. } => meta,
+            | SchematicNode::Bracket { meta, .. }
+            | SchematicNode::Sprite { meta, .. } => meta,
         }
     }
 
@@ -804,7 +891,8 @@ impl SchematicNode {
             | SchematicNode::Arrow { meta, .. }
             | SchematicNode::CalloutBox { meta, .. }
             | SchematicNode::Waveform { meta, .. }
-            | SchematicNode::Bracket { meta, .. } => meta,
+            | SchematicNode::Bracket { meta, .. }
+            | SchematicNode::Sprite { meta, .. } => meta,
         }
     }
 
@@ -815,7 +903,8 @@ impl SchematicNode {
             | SchematicNode::GlassBottle { center, .. }
             | SchematicNode::MembraneOrb { center, .. }
             | SchematicNode::CutawayLens { center, .. }
-            | SchematicNode::SynapseReceptor { center, .. } => *center,
+            | SchematicNode::SynapseReceptor { center, .. }
+            | SchematicNode::Sprite { center, .. } => *center,
             SchematicNode::Pipe { points, .. } | SchematicNode::Vessel { points, .. } => {
                 if points.is_empty() {
                     [0.0, 0.0]
@@ -1481,6 +1570,73 @@ impl Scene {
                     }
                 }
                 SchematicNode::Arrow { .. } => {}
+                SchematicNode::Sprite {
+                    id,
+                    src,
+                    center,
+                    size,
+                    pivot,
+                    rot_deg,
+                    tint,
+                    tint_amount,
+                    shadow,
+                    ken_burns,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] sprite '{}'", i, id);
+                    if !center[0].is_finite() || !center[1].is_finite() {
+                        errs.push(format!("{}: center must be finite", lbl));
+                    }
+                    if !pivot[0].is_finite() || !pivot[1].is_finite() {
+                        errs.push(format!("{}: pivot must be finite", lbl));
+                    }
+                    if !rot_deg.is_finite() {
+                        errs.push(format!("{}: rot_deg must be finite", lbl));
+                    }
+                    if !tint_amount.is_finite() || !(0.0..=1.0).contains(tint_amount) {
+                        errs.push(format!("{}: tint_amount must be in 0.0..=1.0 (got {})", lbl, tint_amount));
+                    }
+                    if let Some([w, h]) = size {
+                        if !w.is_finite() || !h.is_finite() || *w < 0.0 || *h < 0.0 || (*w <= 0.0 && *h <= 0.0) {
+                            errs.push(format!("{}: size must be finite, non-negative, with at least one axis > 0", lbl));
+                        }
+                    }
+                    if let Some(tc) = tint {
+                        if let Err(e) = crate::subtitles::parse_subtitle_color(tc) {
+                            errs.push(format!("{}: invalid tint color ({})", lbl, e));
+                        }
+                    }
+                    if let Some(sh) = shadow {
+                        if !sh.offset[0].is_finite() || !sh.offset[1].is_finite() {
+                            errs.push(format!("{}: shadow.offset must be finite", lbl));
+                        }
+                        if !sh.blur.is_finite() || sh.blur < 0.0 {
+                            errs.push(format!("{}: shadow.blur must be finite and >= 0.0", lbl));
+                        }
+                        if let Err(e) = crate::subtitles::parse_subtitle_color(&sh.color) {
+                            errs.push(format!("{}: invalid shadow.color ({})", lbl, e));
+                        }
+                    }
+                    if let Some(kb) = ken_burns {
+                        if !kb.start_scale.is_finite()
+                            || kb.start_scale <= 0.0
+                            || !kb.end_scale.is_finite()
+                            || kb.end_scale <= 0.0
+                        {
+                            errs.push(format!("{}: ken_burns start_scale/end_scale must be finite and > 0.0", lbl));
+                        }
+                        if !kb.start_offset[0].is_finite()
+                            || !kb.start_offset[1].is_finite()
+                            || !kb.end_offset[0].is_finite()
+                            || !kb.end_offset[1].is_finite()
+                        {
+                            errs.push(format!("{}: ken_burns offsets must be finite", lbl));
+                        }
+                    }
+                    if let Err(e) = crate::assets::validate_png_source(src, self.base_dir.as_deref()) {
+                        errs.push(format!("{}: {}", lbl, e));
+                    }
+                }
             }
             node.meta()
                 .validate(&format!("schematics[{}] '{}'", i, node.id()), &mut errs);
@@ -1848,6 +2004,7 @@ impl Scene {
                 ],
             }],
             bio_agents: vec![],
+            base_dir: None,
         }
     }
 }
