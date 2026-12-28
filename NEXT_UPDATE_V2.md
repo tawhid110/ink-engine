@@ -68,6 +68,7 @@ Every AI coding agent implementing **any** sub-step below MUST follow these inva
 | `particles.rs` | 5,000-particle emitter engine & `f64` RK4 chaos attractor swarms (`Arc<ParticleBakeCache>`) |
 | `physics.rs` | `TimelineClock`, easing, camera evaluation, action kinematics |
 | `subtitles.rs` | `.srt` parser, responsive wrapping, Bangla/English pill rendering |
+| `svg_import.rs` | Pure-Rust zero-dependency multi-layer `.svg` importer (`<defs>` gradients, nested `<g>` transforms/styles, `#id` group targeting) |
 | `text.rs` | `TextRenderer`, `fontdue` Latin + `rustybuzz` Bangla shaping |
 | `timeline.rs` | Generic keyframe curves (`Linear`, `EaseIn/Out/InOut`, `Overshoot`, `Hold`, `CubicBezier`, `Spring`) & `TransformTrack` |
 | `transition.rs` | Multi-scene transition compositors (`hard_cut`, `crossfade`, `flash_white`, `flash_black`, `whip_pan`, `iris_wipe`, `diagonal_slash_wipe`, `zoom_through`) |
@@ -104,7 +105,7 @@ Copy-paste prompt template:
 | **3** | **3.1** | Transparent RGBA PNG `sprite` Prop & Cache | `v2.0` | `[x]` | 1.1, 1.2 |
 | | **3.2** | Arbitrary Vector Paths & Multi-Stop Gradients | `v2.0` | `[x]` | 1.1 |
 | | **3.3** | Animated Stroke Draw-On & Path Morphing | `v2.0` | `[x]` | 1.2, 3.2 |
-| | **3.4** | Multi-Layer SVG Asset Importer | `v2.0` | `[ ]` | 3.2, 3.3 |
+| | **3.4** | Multi-Layer SVG Asset Importer | `v2.0` | `[x]` | 3.2, 3.3 |
 | **4** | **4.1** | Variable-Width G-Pen & Brush Rasterizer | `v2.2` | `[ ]` | 3.2 |
 | | **4.2** | Manga Screentones & Procedural Hatching | `v2.2` | `[ ]` | 3.2 |
 | | **4.3** | Dramatic Action Backdrops (*Shūchūsen* / Speedlines) | `v2.2` | `[ ]` | 1.1, 4.1 |

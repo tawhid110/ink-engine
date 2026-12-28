@@ -856,6 +856,17 @@ pub enum EnvProp {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    SvgAsset {
+        id: String,
+        src: String,
+        at: AnchorRef,
+        #[serde(default = "default_vec_scale")]
+        scale: ScaleArg,
+        #[serde(default)]
+        rot_deg: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
     SpeechBubble {
         id: String,
         at: AnchorRef,
@@ -1557,6 +1568,38 @@ fn find_target_meta_and_origin<'a>(
         return Some((&mut agent.meta, origin));
     }
     None
+}
+
+/// Finds all matching targets for `target_key`, including multi-shape SVG group members
+/// keyed as `"<target_key>#1"`, `"<target_key>#2"`, etc.
+fn find_all_target_metas<'a>(
+    schematics: &'a mut [SchematicNode],
+    actors: &'a mut [ActorSpec],
+    bio_agents: &'a mut [BioAgent],
+    target_key: &str,
+) -> Vec<(&'a mut LayerMeta, [f32; 2])> {
+    let prefix = format!("{}#", target_key);
+    let mut out = Vec::new();
+    for node in schematics.iter_mut() {
+        let id = node.id();
+        if id == target_key || id.starts_with(&prefix) {
+            let origin = node.anchor_origin();
+            out.push((node.meta_mut(), origin));
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    if let Some(actor) = actors.iter_mut().find(|a| a.id == target_key) {
+        let origin = actor.base_pos;
+        out.push((&mut actor.meta, origin));
+        return out;
+    }
+    if let Some(agent) = bio_agents.iter_mut().find(|b| b.id == target_key) {
+        let origin = agent.pos;
+        out.push((&mut agent.meta, origin));
+    }
+    out
 }
 
 fn anim_value_to_scalar(val: &AnimValue, name: &str) -> Result<f32, String> {
@@ -2409,6 +2452,28 @@ pub fn compile_beatsheet_with_base_dir(
                     morph_t: morph_t.clone(),
                     meta: meta.clone(),
                 });
+            }
+            EnvProp::SvgAsset {
+                id,
+                src,
+                at,
+                scale,
+                rot_deg,
+                meta,
+            } => {
+                let pos = spatial.resolve(at)?;
+                let key = id_key(id).to_string();
+                let imported = crate::svg_import::import_svg_file(
+                    src,
+                    base_dir,
+                    &key,
+                    pos,
+                    scale.to_pair(),
+                    *rot_deg,
+                    meta,
+                )?;
+                spatial.entity_pos.insert(key, pos);
+                schematics.extend(imported);
             }
             EnvProp::SpeechBubble {
                 id,
@@ -3327,44 +3392,60 @@ pub fn compile_beatsheet_with_base_dir(
                 }
                 BeatVerb::Show { target, fade } => {
                     let key = id_key(target);
-                    let (meta, _) =
-                        find_target_meta_and_origin(&mut schematics, &mut actors, &mut bio_agents, key)
-                            .ok_or_else(|| format!("show: unknown target '{}'", key))?;
+                    let targets = find_all_target_metas(
+                        &mut schematics,
+                        &mut actors,
+                        &mut bio_agents,
+                        key,
+                    );
+                    if targets.is_empty() {
+                        return Err(format!("show: unknown target '{}'", key));
+                    }
                     let fade_s = (*fade).max(0.0);
-                    if meta.t_in.is_none() {
-                        meta.t_in = Some(t_start);
-                        meta.fade_in = fade_s;
-                    } else {
-                        let target_op = meta.opacity.clamp(0.0, 1.0);
-                        let end_fade = snap_t(t_start + fade_s);
-                        if fade_s > 1e-4 {
-                            meta.keyframes.opacity.upsert_key(Keyframe {
-                                t: t_start,
-                                value: 0.0,
-                                curve: CurveKind::EaseInOut,
-                            });
-                            meta.keyframes.opacity.upsert_key(Keyframe {
-                                t: end_fade,
-                                value: target_op,
-                                curve: CurveKind::Linear,
-                            });
+                    for (meta, _) in targets {
+                        if meta.t_in.is_none() {
+                            meta.t_in = Some(t_start);
+                            meta.fade_in = fade_s;
                         } else {
-                            meta.keyframes.opacity.upsert_key(Keyframe {
-                                t: t_start,
-                                value: target_op,
-                                curve: CurveKind::Hold,
-                            });
+                            let target_op = meta.opacity.clamp(0.0, 1.0);
+                            let end_fade = snap_t(t_start + fade_s);
+                            if fade_s > 1e-4 {
+                                meta.keyframes.opacity.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: 0.0,
+                                    curve: CurveKind::EaseInOut,
+                                });
+                                meta.keyframes.opacity.upsert_key(Keyframe {
+                                    t: end_fade,
+                                    value: target_op,
+                                    curve: CurveKind::Linear,
+                                });
+                            } else {
+                                meta.keyframes.opacity.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: target_op,
+                                    curve: CurveKind::Hold,
+                                });
+                            }
                         }
                     }
                 }
                 BeatVerb::Hide { target, fade } => {
                     let key = id_key(target);
-                    let (meta, _) =
-                        find_target_meta_and_origin(&mut schematics, &mut actors, &mut bio_agents, key)
-                            .ok_or_else(|| format!("hide: unknown target '{}'", key))?;
+                    let targets = find_all_target_metas(
+                        &mut schematics,
+                        &mut actors,
+                        &mut bio_agents,
+                        key,
+                    );
+                    if targets.is_empty() {
+                        return Err(format!("hide: unknown target '{}'", key));
+                    }
                     let fade_s = (*fade).max(0.0);
-                    meta.fade_out = fade_s;
-                    meta.t_out = Some(snap_t(t_start + fade_s));
+                    for (meta, _) in targets {
+                        meta.fade_out = fade_s;
+                        meta.t_out = Some(snap_t(t_start + fade_s));
+                    }
                 }
                 BeatVerb::DrawOn {
                     target,
@@ -3687,126 +3768,86 @@ pub fn compile_beatsheet_with_base_dir(
                             curve: CurveKind::Linear,
                         });
                     } else {
-                        let (meta, origin) = find_target_meta_and_origin(
+                        let targets = find_all_target_metas(
                             &mut schematics,
                             &mut actors,
                             &mut bio_agents,
                             key,
-                        )
-                        .ok_or_else(|| format!("animate: unknown target '{}'", key))?;
-                        match prop {
-                            AnimProp::Pos => {
-                                let start_v = match from {
-                                    Some(fv) => anim_value_to_pos(fv, &spatial, key)?,
-                                    None => meta.keyframes.pos.eval(t_start, origin),
-                                };
-                                let end_v = anim_value_to_pos(to, &spatial, key)?;
-                                meta.keyframes.pos.upsert_key(Keyframe {
-                                    t: t_start,
-                                    value: start_v,
-                                    curve: c,
-                                });
-                                meta.keyframes.pos.upsert_key(Keyframe {
-                                    t: t_end,
-                                    value: end_v,
-                                    curve: CurveKind::Linear,
-                                });
-                                spatial.entity_pos.insert(key.to_string(), end_v);
-                            }
-                            AnimProp::Scale => {
-                                let start_v = match from {
-                                    Some(fv) => anim_value_to_vec2(fv, &spatial, key)?,
-                                    None => meta.keyframes.scale.eval(t_start, [1.0, 1.0]),
-                                };
-                                let end_v = anim_value_to_vec2(to, &spatial, key)?;
-                                meta.keyframes.scale.upsert_key(Keyframe {
-                                    t: t_start,
-                                    value: start_v,
-                                    curve: c,
-                                });
-                                meta.keyframes.scale.upsert_key(Keyframe {
-                                    t: t_end,
-                                    value: end_v,
-                                    curve: CurveKind::Linear,
-                                });
-                            }
-                            AnimProp::RotDeg => {
-                                let start_v = match from {
-                                    Some(fv) => anim_value_to_scalar(fv, key)?,
-                                    None => meta.keyframes.rot_deg.eval(t_start, 0.0),
-                                };
-                                let end_v = anim_value_to_scalar(to, key)?;
-                                meta.keyframes.rot_deg.upsert_key(Keyframe {
-                                    t: t_start,
-                                    value: start_v,
-                                    curve: c,
-                                });
-                                meta.keyframes.rot_deg.upsert_key(Keyframe {
-                                    t: t_end,
-                                    value: end_v,
-                                    curve: CurveKind::Linear,
-                                });
-                            }
-                            AnimProp::Opacity => {
-                                let start_v = match from {
-                                    Some(fv) => anim_value_to_scalar(fv, key)?,
-                                    None => meta.keyframes.opacity.eval(t_start, meta.opacity),
+                        );
+                        if targets.is_empty() {
+                            return Err(format!("animate: unknown target '{}'", key));
+                        }
+                        let mut last_end_pos: Option<[f32; 2]> = None;
+                        for (meta, origin) in targets {
+                            match prop {
+                                AnimProp::Pos => {
+                                    let start_v = match from {
+                                        Some(fv) => anim_value_to_pos(fv, &spatial, key)?,
+                                        None => meta.keyframes.pos.eval(t_start, origin),
+                                    };
+                                    let end_v = anim_value_to_pos(to, &spatial, key)?;
+                                    meta.keyframes.pos.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                    meta.keyframes.pos.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                                    last_end_pos = Some(end_v);
                                 }
-                                .clamp(0.0, 1.0);
-                                let end_v = anim_value_to_scalar(to, key)?.clamp(0.0, 1.0);
-                                meta.keyframes.opacity.upsert_key(Keyframe {
-                                    t: t_start,
-                                    value: start_v,
-                                    curve: c,
-                                });
-                                meta.keyframes.opacity.upsert_key(Keyframe {
-                                    t: t_end,
-                                    value: end_v,
-                                    curve: CurveKind::Linear,
-                                });
-                            }
-                            AnimProp::Emissive => {
-                                let start_v = match from {
-                                    Some(fv) => anim_value_to_scalar(fv, key)?,
-                                    None => meta.keyframes.emissive.eval(t_start, meta.emissive),
+                                AnimProp::Scale => {
+                                    let start_v = match from {
+                                        Some(fv) => anim_value_to_vec2(fv, &spatial, key)?,
+                                        None => meta.keyframes.scale.eval(t_start, [1.0, 1.0]),
+                                    };
+                                    let end_v = anim_value_to_vec2(to, &spatial, key)?;
+                                    meta.keyframes.scale.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                    meta.keyframes.scale.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
                                 }
-                                .max(0.0);
-                                let end_v = anim_value_to_scalar(to, key)?.max(0.0);
-                                meta.keyframes.emissive.upsert_key(Keyframe {
-                                    t: t_start,
-                                    value: start_v,
-                                    curve: c,
-                                });
-                                meta.keyframes.emissive.upsert_key(Keyframe {
-                                    t: t_end,
-                                    value: end_v,
-                                    curve: CurveKind::Linear,
-                                });
-                            }
-                            AnimProp::TintAmount => {
-                                let start_v = match from {
-                                    Some(fv) => anim_value_to_scalar(fv, key)?,
-                                    None => meta.keyframes.tint_amount.eval(t_start, 0.0),
+                                AnimProp::RotDeg => {
+                                    let start_v = match from {
+                                        Some(fv) => anim_value_to_scalar(fv, key)?,
+                                        None => meta.keyframes.rot_deg.eval(t_start, 0.0),
+                                    };
+                                    let end_v = anim_value_to_scalar(to, key)?;
+                                    meta.keyframes.rot_deg.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                    meta.keyframes.rot_deg.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
                                 }
-                                .clamp(0.0, 1.0);
-                                let end_v = anim_value_to_scalar(to, key)?.clamp(0.0, 1.0);
-                                meta.keyframes.tint_amount.upsert_key(Keyframe {
-                                    t: t_start,
-                                    value: start_v,
-                                    curve: c,
-                                });
-                                meta.keyframes.tint_amount.upsert_key(Keyframe {
-                                    t: t_end,
-                                    value: end_v,
-                                    curve: CurveKind::Linear,
-                                });
+                                AnimProp::Opacity => {
+                                    let start_v = match from {
+                                        Some(fv) => anim_value_to_scalar(fv, key)?,
+                                        None => meta.keyframes.opacity.eval(t_start, meta.opacity),
+                                    }
+                                    .clamp(0.0, 1.0);
+                                    let end_v = anim_value_to_scalar(to, key)?.clamp(0.0, 1.0);
+                                    meta.keyframes.opacity.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                    meta.keyframes.opacity.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                                }
+                                AnimProp::Emissive => {
+                                    let start_v = match from {
+                                        Some(fv) => anim_value_to_scalar(fv, key)?,
+                                        None => meta.keyframes.emissive.eval(t_start, meta.emissive),
+                                    }
+                                    .max(0.0);
+                                    let end_v = anim_value_to_scalar(to, key)?.max(0.0);
+                                    meta.keyframes.emissive.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                    meta.keyframes.emissive.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                                }
+                                AnimProp::TintAmount => {
+                                    let start_v = match from {
+                                        Some(fv) => anim_value_to_scalar(fv, key)?,
+                                        None => meta.keyframes.tint_amount.eval(t_start, 0.0),
+                                    }
+                                    .clamp(0.0, 1.0);
+                                    let end_v = anim_value_to_scalar(to, key)?.clamp(0.0, 1.0);
+                                    meta.keyframes.tint_amount.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                    meta.keyframes.tint_amount.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                                }
+                                other => {
+                                    return Err(format!(
+                                        "animate: property '{:?}' is only valid on target 'camera'",
+                                        other
+                                    ));
+                                }
                             }
-                            other => {
-                                return Err(format!(
-                                    "animate: property '{:?}' is only valid on target 'camera'",
-                                    other
-                                ));
-                            }
+                        }
+                        if let Some(ep) = last_end_pos {
+                            spatial.entity_pos.insert(key.to_string(), ep);
                         }
                     }
                 }

@@ -16,6 +16,7 @@ mod preview;
 mod render;
 mod schema;
 mod subtitles;
+mod svg_import;
 mod text;
 mod timeline;
 mod transition;

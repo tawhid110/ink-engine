@@ -4866,4 +4866,41 @@ beats:
         .unwrap();
         assert_eq!(f_mid_morph.data(), rayon_hit.unwrap().as_slice());
     }
+
+    #[test]
+    fn step3_4_svg_import_group_animation_and_rayon_deterministic() {
+        let yaml = r##"
+title: "SVG Import QA"
+width: 640
+height: 360
+fps: 30
+theme: kurzgesagt_vector
+environment:
+  - { kind: svg_asset, id: bf, src: "showcase/qa_v2_step3_4/butterfly.svg", at: [320, 180], scale: 0.7 }
+beats:
+  - label: "FLAP"
+    duration: 1.0
+    verbs:
+      - { verb: animate, target: "bf.left_wing", prop: scale, from: [1.0, 1.0], to: [0.3, 1.0], curve: ease_in_out }
+      - { verb: animate, target: "bf.right_wing", prop: scale, from: [1.0, 1.0], to: [0.3, 1.0], curve: ease_in_out }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        scene.validate().expect("svg scene validates");
+
+        let f0 = render_single_frame_with_subtitles(&scene, 0.0, None, None);
+        let f_mid = render_single_frame_with_subtitles(&scene, 0.5, None, None);
+        assert_ne!(f0.data(), f_mid.data(), "SVG wing flap must animate pixels");
+
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 13, 18, 4, None, |f, pix| {
+            if f == 15 {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(f_mid.data(), rayon_hit.unwrap().as_slice());
+    }
 }
