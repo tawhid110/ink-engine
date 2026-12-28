@@ -1049,7 +1049,12 @@ mod tests {
         let sample = "রোগ প্রতিরোধ ব্যবস্থা — ইমিউন রেসপন্স";
         assert!(contains_bangla(sample));
 
-        let bf = bangla_font().expect("expected Windows Bangla font (e.g. kalpurush.ttf) to load");
+        register_font_bytes(
+            "bangla",
+            include_bytes!("../../../web/public/fonts/NotoSansBengali-Bold.ttf"),
+        )
+        .expect("bundled Bangla font should load");
+        let bf = mem_bangla_font().expect("bundled Bangla font should be registered");
         let face = rustybuzz::Face::from_slice(&bf.bytes, 0).expect("valid Bangla font face");
 
         // Confirm pre-base vowel sign ি (i-kar) in "প্রতিরোধ" shapes with valid non-zero glyph IDs.
