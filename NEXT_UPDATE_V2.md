@@ -135,7 +135,7 @@ Copy-paste prompt template:
 | **10** | **10.1** | Workspace Split (`ink_engine_core` + `ink_engine_cli`) | `v3.0` | `[x]` | Steps 1–9 |
 | | **10.2** | WebAssembly Target (`ink_engine_wasm`) | `v3.0` | `[x]` | 10.1 |
 | | **10.3** | Browser Live Playground (`web/`) | `v3.0` | `[x]` | 10.2 |
-| | **10.4** | Open-Source Launch Kit & 4 Flagship Showcases | `v3.0` | `[ ]` | 10.3 |
+| | **10.4** | Open-Source Launch Kit & 4 Flagship Showcases | `v3.0` | `[x]` | 10.3 |
 
 ---
 

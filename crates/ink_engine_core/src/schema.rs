@@ -5285,4 +5285,21 @@ beats:
         assert!(err.contains("screentone.density"), "unexpected err: {err}");
         assert!(err.contains("screentone.color"), "unexpected err: {err}");
     }
+
+    #[test]
+    fn beatsheet_v2_schema_is_valid_json_with_core_sections() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("schemas").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
+        let raw = std::fs::read_to_string(root.join("schemas").join("beatsheet_v2.schema.json"))
+            .expect("beatsheet_v2.schema.json exists");
+        let val: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON schema");
+        assert!(val.pointer("/properties/beats").is_some(), "missing properties.beats");
+        assert!(val.pointer("/properties/scenes").is_some(), "missing properties.scenes");
+        assert!(val.pointer("/definitions/env_prop").is_some(), "missing definitions.env_prop");
+        assert!(val.pointer("/definitions/verb").is_some(), "missing definitions.verb");
+    }
 }

@@ -1,0 +1,245 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/ink-engine/ink_engine/main/schemas/beatsheet_v2.schema.json",
+  "title": "ink_engine Beat-Sheet DSL v2/v3",
+  "description": "Schema for deterministic pure-CPU 2D animation, Sakuga anime, Manhwa panel, and science-explainer Beat-Sheet YAML/JSON files.",
+  "type": "object",
+  "required": ["title"],
+  "properties": {
+    "version": { "type": "integer", "enum": [1, 2], "default": 2 },
+    "title": { "type": "string", "minLength": 1 },
+    "theme": { "$ref": "#/definitions/theme" },
+    "aspect": { "type": "string", "enum": ["landscape", "16:9", "16x9", "widescreen", "shorts", "9:16", "9x16", "portrait", "reels", "square", "1:1", "1x1"] },
+    "width": { "type": "integer", "minimum": 64, "maximum": 7680 },
+    "height": { "type": "integer", "minimum": 64, "maximum": 7680 },
+    "ground_y": { "type": "number" },
+    "fps": { "type": "integer", "minimum": 1, "maximum": 120, "default": 30 },
+    "parallax": { "type": "boolean", "default": true },
+    "depth_preset": { "type": "string", "enum": ["auto", "industrial", "microscopic", "blueprint_cad", "none"] },
+    "camera_tracks": { "type": "object" },
+    "postfx": { "$ref": "#/definitions/postfx" },
+    "lighting": { "$ref": "#/definitions/lighting" },
+    "audio_bindings": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/audio_binding" }
+    },
+    "environment": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/env_prop" }
+    },
+    "cast": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "beats": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/beat" }
+    },
+    "scenes": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/scene_shot" }
+    }
+  },
+  "definitions": {
+    "theme": {
+      "type": "string",
+      "enum": ["kurzgesagt_vector", "tinted_engraving", "engraving", "blueprint", "manga_bw"]
+    },
+    "blend_mode": {
+      "type": "string",
+      "enum": ["normal", "add", "screen", "multiply", "overlay", "soft_light", "darken", "lighten"]
+    },
+    "curve": {
+      "oneOf": [
+        { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out", "overshoot", "hold"] },
+        {
+          "type": "object",
+          "properties": {
+            "cubic_bezier": {
+              "type": "object",
+              "required": ["x1", "y1", "x2", "y2"],
+              "properties": {
+                "x1": { "type": "number" }, "y1": { "type": "number" },
+                "x2": { "type": "number" }, "y2": { "type": "number" }
+              }
+            },
+            "spring": {
+              "type": "object",
+              "required": ["stiffness", "damping"],
+              "properties": {
+                "stiffness": { "type": "number" },
+                "damping": { "type": "number" }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "transition": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["hard_cut", "crossfade", "flash_white", "flash_black", "whip_pan", "iris_wipe", "diagonal_slash_wipe", "zoom_through"]
+        },
+        "duration": { "type": "number", "minimum": 0 },
+        "dir": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "center": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "focal": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "angle_deg": { "type": "number" },
+        "edge_color": { "type": "string" }
+      }
+    },
+    "postfx": {
+      "type": "object",
+      "properties": {
+        "bloom": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "threshold": { "type": "number" },
+            "soft_knee": { "type": "number" },
+            "intensity": { "type": "number" },
+            "radius": { "type": "integer", "minimum": 1, "maximum": 8 },
+            "mode": { "type": "string", "enum": ["screen", "add"] }
+          }
+        },
+        "chromatic_aberration": { "type": "number" },
+        "zoom_blur": { "type": "number" },
+        "lens_flare": { "type": "number" },
+        "vignette": { "type": "number" },
+        "film_grain": { "type": "number" },
+        "color_grade": {
+          "type": "object",
+          "properties": {
+            "preset": { "type": "string", "enum": ["none", "teal_orange", "cold_storm", "sepia_flashback", "cyber_neon"] },
+            "saturation": { "type": "number" },
+            "contrast": { "type": "number" },
+            "temperature": { "type": "number" },
+            "tint": { "type": "number" }
+          }
+        },
+        "dof": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "max_blur_px": { "type": "number" }
+          }
+        }
+      }
+    },
+    "lighting": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "light_angle_deg": { "type": "number" },
+        "ambient_color": { "type": "string" },
+        "ambient_strength": { "type": "number" },
+        "rim_color": { "type": "string" },
+        "rim_width": { "type": "number" },
+        "rim_intensity": { "type": "number" },
+        "cel_shadow_color": { "type": "string" },
+        "cel_shadow_offset": { "type": "number" },
+        "cel_shadow_opacity": { "type": "number" },
+        "god_rays": { "type": "object" }
+      }
+    },
+    "audio_binding": {
+      "type": "object",
+      "required": ["source", "band", "target", "prop", "min", "max"],
+      "properties": {
+        "source": { "type": "string", "enum": ["vo", "bgm"] },
+        "band": { "type": "string", "enum": ["rms", "low", "mid", "high"] },
+        "target": { "type": "string" },
+        "prop": { "type": "string", "enum": ["scale", "opacity", "emissive", "camera_zoom", "camera_shake", "bloom_intensity", "storminess"] },
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "smooth_ms": { "type": "number", "minimum": 0 }
+      }
+    },
+    "env_prop": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "sprite", "vector_path", "svg_asset", "speech_bubble", "sfx_text", "action_backdrop",
+            "particle_emitter", "attractor_swarm", "storm_clouds", "lightning", "rain", "sakura",
+            "snow", "embers", "impact_burst", "panel", "bone_rig",
+            "vessel", "tissue_layer", "cutaway_lens", "neuron", "synapse_receptor", "dna_helix",
+            "pipe", "chamber", "glass_bottle", "membrane_orb", "waveform", "bracket"
+          ]
+        },
+        "id": { "type": "string" },
+        "t_in": { "type": "number" },
+        "t_out": { "type": "number" },
+        "fade_in": { "type": "number" },
+        "fade_out": { "type": "number" },
+        "z_index": { "type": "integer" },
+        "z": { "type": "number" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "blend_mode": { "$ref": "#/definitions/blend_mode" },
+        "emissive": { "type": "number", "minimum": 0, "maximum": 4 },
+        "stepped_fps": { "type": "number", "exclusiveMinimum": 0, "maximum": 120 },
+        "face_rig": { "type": "object" },
+        "verlet_chains": { "type": "array", "items": { "type": "object" } },
+        "clip_children": { "type": "array", "items": { "type": "string" } },
+        "popout_children": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "verb": {
+      "type": "object",
+      "required": ["verb"],
+      "properties": {
+        "verb": {
+          "type": "string",
+          "enum": [
+            "show", "hide", "fade", "animate", "draw_on", "morph",
+            "enter", "dash_to", "slash", "clash", "block", "knockback", "shatter_prop",
+            "impact_frame", "impact_burst", "shatter_panel",
+            "pose_bone", "swap_attachment", "ik_target", "expression",
+            "spawn_bio", "flow_vessel", "flow_along", "crawl_to", "bind", "degranulate", "engulf", "divide", "lyse",
+            "fire_impulse", "dock_ligand", "unzip_dna"
+          ]
+        },
+        "curve": { "$ref": "#/definitions/curve" }
+      }
+    },
+    "beat": {
+      "type": "object",
+      "required": ["duration"],
+      "properties": {
+        "label": { "type": "string" },
+        "at": { "type": "number" },
+        "duration": { "type": "number", "exclusiveMinimum": 0 },
+        "camera": { "oneOf": [{ "type": "string" }, { "type": "object" }] },
+        "caption": { "type": "string" },
+        "callout": { "type": "object" },
+        "verbs": { "type": "array", "items": { "$ref": "#/definitions/verb" } },
+        "actions": { "type": "array", "items": { "$ref": "#/definitions/verb" } }
+      }
+    },
+    "scene_shot": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" },
+        "duration": { "type": "number" },
+        "theme": { "$ref": "#/definitions/theme" },
+        "ground_y": { "type": "number" },
+        "parallax": { "type": "boolean" },
+        "depth_preset": { "type": "string" },
+        "transition_in": { "$ref": "#/definitions/transition" },
+        "camera_tracks": { "type": "object" },
+        "postfx": { "$ref": "#/definitions/postfx" },
+        "lighting": { "$ref": "#/definitions/lighting" },
+        "audio_bindings": { "type": "array", "items": { "$ref": "#/definitions/audio_binding" } },
+        "environment": { "type": "array", "items": { "$ref": "#/definitions/env_prop" } },
+        "cast": { "type": "array", "items": { "type": "object" } },
+        "beats": { "type": "array", "items": { "$ref": "#/definitions/beat" } }
+      }
+    }
+  }
+}

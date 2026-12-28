@@ -1,0 +1,186 @@
+version: 2
+title: "Flagship 03 — Animated Manhwa Chapter (9:16)"
+theme: manga_bw
+aspect: shorts
+fps: 30
+parallax: false
+postfx:
+  bloom: { enabled: true, threshold: 0.62, soft_knee: 0.25, intensity: 0.85, radius: 1.25, mode: screen }
+
+environment:
+  - kind: action_backdrop
+    id: bg_lines_1
+    style: shuchusen
+    center: [540, 440]
+    inner_radius: 135
+    line_count: 96
+    thickness: 5.5
+    boil_fps: 12
+    color: "#0A0A0D"
+  - kind: action_backdrop
+    id: bg_lines_2
+    style: kokasen
+    center: [540, 1080]
+    line_count: 68
+    thickness: 6.0
+    angle_deg: -16
+    color: "#1B1B24"
+  - kind: storm_clouds
+    id: bg_sky_3
+    storminess: 0.9
+    wind_speed: 65
+    sky_height: 1.0
+
+  - kind: panel
+    id: panel_top
+    polygon: [[54, 150], [1026, 95], [1026, 610], [54, 680]]
+    border_width: 12
+    border_color: "#0A0A0D"
+    gutter_color: "#FFFFFF"
+    bg_color: "#F3EFE6"
+    screentone: { kind: halftone_dot, lpi: 50, angle_deg: 45, density: 0.28, color: "#0A0A0D" }
+    clip_children: ["bg_lines_1"]
+    z_index: 1
+
+  - kind: bone_rig
+    id: hero_rig
+    at: [520, 1140]
+    scale: [1.35, 1.35]
+    bones:
+      - { id: root, rest_local_pos: [0, 0], length: 0 }
+      - { id: torso, parent: root, rest_local_pos: [0, -20], length: 140, rest_local_rot_deg: -90 }
+      - { id: head, parent: torso, rest_local_pos: [145, 0], length: 70, rest_local_rot_deg: 0 }
+      - { id: upper_arm, parent: torso, rest_local_pos: [115, 38], length: 85, rest_local_rot_deg: 115 }
+      - { id: forearm, parent: upper_arm, rest_local_pos: [85, 0], length: 80, rest_local_rot_deg: 35 }
+    ik_constraints:
+      - { id: sword_ik, upper_bone: upper_arm, lower_bone: forearm, target: [175, -165], bend_sign: 1.0, mix: 1.0 }
+    attachments:
+      - id: hair_mesh
+        bone_id: head
+        z_offset: -2
+        sprite: "../qa_v2_5_step8/parts/hair.png"
+        size: [145, 235]
+        pivot: [0.5, 0.16]
+        local_offset: [-8, -18]
+        local_rot_deg: 90
+        mesh: { cols: 6, rows: 8, wind_amp: 26, wind_freq: 2.2, breathe_amp: 0, pin_top: true, seed: 77 }
+      - id: torso_mesh
+        bone_id: torso
+        z_offset: 0
+        sprite: "../qa_v2_5_step8/parts/torso.png"
+        size: [132, 198]
+        pivot: [0.5, 0.5]
+        local_offset: [70, 0]
+        local_rot_deg: 90
+        mesh: { cols: 4, rows: 6, wind_amp: 0, breathe_amp: 5.5, breathe_hz: 0.7, pin_top: false, seed: 12 }
+      - id: head_png
+        bone_id: head
+        z_offset: 2
+        sprite: "../qa_v2_5_step8/parts/head.png"
+        size: [92, 102]
+        pivot: [0.5, 0.5]
+        local_offset: [25, 0]
+        local_rot_deg: 90
+      - id: upper_arm_sleeve
+        bone_id: upper_arm
+        z_offset: 3
+        vector_d: "M -6 -16 L 88 -12 L 88 12 L -6 16 Z"
+        fill: { solid: "#22243A" }
+        stroke: { color: { solid: "#0A0A0D" }, width: 6.0 }
+      - id: forearm_sleeve
+        bone_id: forearm
+        z_offset: 3
+        vector_d: "M -4 -12 L 78 -9 L 78 9 L -4 12 Z"
+        fill: { solid: "#22243A" }
+        stroke: { color: { solid: "#0A0A0D" }, width: 6.0 }
+      - id: blade_katana
+        bone_id: forearm
+        z_offset: 4
+        vector_d: "M 0 -10 L 340 -4 L 395 0 L 340 6 L 0 10 Z"
+        fill: { solid: "#E63946" }
+        stroke: { color: { solid: "#0A0A0D" }, width: 6.0 }
+        local_offset: [70, 0]
+        local_rot_deg: -18
+        visible: 1.0
+      - id: blade_energy
+        bone_id: forearm
+        z_offset: 5
+        vector_d: "M 0 -14 L 370 -5 L 430 0 L 370 7 L 0 14 Z"
+        fill: { solid: "#38BDF8" }
+        stroke: { color: { solid: "#FFFFFF" }, width: 5.0 }
+        local_offset: [70, 0]
+        local_rot_deg: -18
+        visible: 0.0
+    verlet_chains:
+      - { id: cape_main, bone_id: torso, local_offset: [110, -28], node_count: 10, length: 290, width_start: 68, width_end: 18, gravity: 420, wind: [-620, -40], turbulence: 260, color: "#161224", outline_color: "#A855F7", emissive_rim: true, z_offset: -4, seed: 11 }
+      - { id: aura_tail, bone_id: torso, local_offset: [95, -36], node_count: 8, length: 230, width_start: 30, width_end: 4, gravity: 160, wind: [-760, -180], turbulence: 340, color: "#22103D", outline_color: "#38BDF8", emissive_rim: true, z_offset: -5, seed: 29 }
+
+  - kind: sfx_text
+    id: sfx_slash
+    at: [790, 760]
+    text: "SHING!"
+    font_size: 112
+    tilt_deg: -14
+    arc_bend: 0.14
+    fill_color: "#E63946"
+    fill_color_bottom: "#FFD166"
+    outline_color: "#0A0A0D"
+    inner_outline_color: "#FFFFFF"
+    shake_amp: 8
+    t_in: 0.7
+
+  - kind: speech_bubble
+    id: top_bubble
+    variant: narrator_box
+    at: [540, 260]
+    text: "CHAPTER 01 — BREAKING THE GUTTER"
+    font_size: 28
+    t_in: 0.15
+    t_out: 3.4
+    z_index: 6
+
+  - kind: panel
+    id: panel_mid
+    polygon: [[54, 725], [1026, 650], [1026, 1340], [54, 1420]]
+    border_width: 14
+    border_color: "#0A0A0D"
+    gutter_color: "#E63946"
+    bg_color: "#F7F4EC"
+    screentone: { kind: halftone_dot, lpi: 44, angle_deg: 30, density: 0.22, color: "#0A0A0D" }
+    clip_children: ["bg_lines_2"]
+    popout_children: ["hero_rig", "sfx_slash"]
+    z_index: 2
+
+  - kind: panel
+    id: panel_bot
+    polygon: [[54, 1465], [1026, 1390], [1026, 1835], [54, 1865]]
+    border_width: 12
+    border_color: "#0A0A0D"
+    bg_color: "#E8E4DC"
+    clip_children: ["bg_sky_3"]
+    shatter_at: 3.8
+    shatter_force: 1.5
+    seed: 55
+    z_index: 1
+
+beats:
+  - label: "SCROLL_REVEAL"
+    at: 0.0
+    duration: 2.2
+    camera: { mode: webtoon_scroll, from_y: 800, to_y: 990, zoom: 1.0, curve: ease_in_out }
+    verbs:
+      - { verb: ik_target, rig: hero_rig, constraint: sword_ik, to: [710, 995], curve: ease_out }
+      - { verb: pose_bone, rig: hero_rig, bone: torso, rot_deg: -76, curve: ease_in_out }
+  - label: "BLADE_AWAKEN"
+    at: 2.2
+    duration: 2.0
+    camera: { target: [540, 1050], zoom: 1.04, shake: 9.0, easing: ease_out }
+    verbs:
+      - { verb: swap_attachment, rig: hero_rig, attachment: blade_katana, visible: false }
+      - { verb: swap_attachment, rig: hero_rig, attachment: blade_energy, visible: true }
+      - { verb: ik_target, rig: hero_rig, constraint: sword_ik, to: [760, 945], curve: overshoot }
+      - { verb: pose_bone, rig: hero_rig, bone: torso, rot_deg: -98, curve: ease_out }
+  - label: "SHATTER_CLIMAX"
+    at: 4.2
+    duration: 2.3
+    camera: { target: [540, 1180], zoom: 1.0, shake: 6.0, easing: ease_in_out }

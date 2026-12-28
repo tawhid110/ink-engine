@@ -1,11 +1,12 @@
-# ink_engine v1.1.0 — Headless Pure-CPU 2D Animation & Explainer Engine
+# ink_engine v3.0.0 — Pure-CPU 2D Animation & Explainer Engine (+ WebAssembly)
 
-Pure-CPU Rust 2D rendering engine (`tiny-skia 0.12`, `fontdue 0.9.5`, `rustybuzz 0.20`, `rayon`, pure-Rust procedural noise/parallax/synth Foley, hardware `h264_qsv` via FFmpeg) tuned for an HP ZBook Firefly G7 (i5 10th Gen, 16 GB RAM, Intel UHD Graphics).
+Pure-CPU deterministic Rust 2D rendering engine (`ink_engine_core`, `ink_engine_cli`, `ink_engine_wasm`, and `web/` browser live playground) using `tiny-skia 0.12`, `fontdue 0.9.5`, `rustybuzz 0.20`, optional `rayon`, pure-Rust procedural noise/parallax/synth Foley, and hardware `h264_qsv` via FFmpeg.
 
 > **Canonical Documentation:**
+> - Overview & Showcase Gallery: [README.md](file:///d:/work/ink%20engine/ink_engine/README.md)
 > - Operator Manual & CLI Reference: [AGENTS.md](file:///d:/work/ink%20engine/ink_engine/AGENTS.md)
 > - Compact LLM Beat-Sheet DSL Spec: [NEON_DSL_SPEC.md](file:///d:/work/ink%20engine/ink_engine/NEON_DSL_SPEC.md)
-> - Full Architecture & Benchmark History: [ENGINE_REPORT.md](file:///d:/work/ink%20engine/ink_engine/ENGINE_REPORT.md)
+> - Master Roadmap (37/37 Complete): [NEXT_UPDATE_V2.md](file:///d:/work/ink%20engine/ink_engine/NEXT_UPDATE_V2.md)
 
 ## Quick Rules
 1. **Pure CPU headless CLI by default** — never add `wgpu`, OpenGL, or external GUI crates. Optional Win32 live preview (`src/preview.rs`) lives behind `--features preview` (enabled on the installed `C:\Users\hp\.cargo\bin\ink_engine.exe`).

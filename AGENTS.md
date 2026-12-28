@@ -1,7 +1,14 @@
-# AGENTS.md — `ink_engine v1.1.0` AI Operator Manual
+# AGENTS.md — `ink_engine v3.0.0` AI Operator Manual
 
-`ink_engine` is a headless, pure-CPU Rust 2D animation & science-explainer video engine (`tiny-skia 0.12`, `fontdue 0.9.5`, `rustybuzz 0.20`, `rayon`, pure-Rust procedural noise/parallax/synth Foley, hardware `h264_qsv` via FFmpeg).  
-Installed binary: **`C:\Users\hp\.cargo\bin\ink_engine.exe`** (`ink_engine 1.1.0`, built with `--features preview`, also at `target\release\ink_engine.exe`).
+`ink_engine` is an open-source, pure-CPU deterministic Rust 2D animation & science-explainer video engine (`tiny-skia 0.12`, `fontdue 0.9.5`, `rustybuzz 0.20`, optional `rayon`, WebAssembly live playground, pure-Rust procedural noise/parallax/synth Foley, hardware `h264_qsv` via FFmpeg).  
+Installed binary: **`C:\Users\hp\.cargo\bin\ink_engine.exe`** (`ink_engine 3.0.0`, built with `--features preview`, also at `target\release\ink_engine.exe`).
+
+**Cargo Workspace Layout:**
+- `crates/ink_engine_core` — 28 platform-agnostic rendering/DSL/audio modules (`default = ["parallel"]`, `--no-default-features` compiles single-threaded for WASM)
+- `crates/ink_engine_cli` — `clap` CLI producing `ink_engine.exe`, FFmpeg `h264_qsv` pipe, and optional Win32 live preview (`--features preview`)
+- `crates/ink_engine_wasm` — `wasm-bindgen` crate (`1.43 MB` gzipped) powering `web/`
+- `web/` — Vite + TypeScript + CodeMirror 6 browser live playground with bundled SIL OFL fonts
+- `schemas/beatsheet_v2.schema.json` — Draft-07 JSON Schema for VS Code YAML validation & autocomplete
 
 > For full architecture, benchmarks, and milestone history (M1 → v1.1 Part 3), see [ENGINE_REPORT.md](file:///d:/work/ink%20engine/ink_engine/ENGINE_REPORT.md).  
 > For a compact LLM system-prompt Beat-Sheet DSL reference, see [NEON_DSL_SPEC.md](file:///d:/work/ink%20engine/ink_engine/NEON_DSL_SPEC.md).
@@ -18,9 +25,11 @@ Installed binary: **`C:\Users\hp\.cargo\bin\ink_engine.exe`** (`ink_engine 1.1.0
 6. **Voiceover Source Gate:** For real video narration (Bangla or English), always ask the user whether they will supply audio or want it generated via the remote Google Colab GPU TTS Factory before generating speech. Do not download/run heavy local TTS models.
 7. **Zero warnings & offline builds:** When modifying Rust source, verify with MSVC initialized and incremental debug PDB disabled (avoids Windows sandbox `LNK1104`/`LNK1201`):
    ```cmd
-   cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" && cd /d "d:\work\ink engine\ink_engine" && set CARGO_INCREMENTAL=0 && cargo test --release --offline && cargo build --release --offline && cargo build --release --features preview --offline'
+   cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" && cd /d "d:\work\ink engine\ink_engine" && set CARGO_INCREMENTAL=0 && cargo check -p ink_engine_core --no-default-features --offline && cargo test --workspace --release --offline && cargo test -p ink_engine_cli --features preview --release --offline && cargo build -p ink_engine_cli --release --features preview --offline'
    ```
-   All **164/164** tests must pass with **0 `rustc` warnings**. Note: all paths containing `d:\work\ink engine` MUST be double-quoted in PowerShell/cmd.
+   All **165/165** tests (`160` core + `5` CLI/preview) must pass with **0 `rustc` warnings**. Note: all paths containing `d:\work\ink engine` MUST be double-quoted in PowerShell/cmd.
+   - **WebAssembly build:** `wasm-pack build crates/ink_engine_wasm --target web --release --out-dir ../../web/src/wasm`
+   - **Browser playground build:** `cd web && npm run build`
 8. **Default `--threads 8` is safe:** Peak RAM is **`~158–170 MB`** at `1920×1080` or `1080×1920` (with 2.5D parallax enabled) and **`~116 MB`** at `1080×1080`. Use `--threads 4` only if you want even tighter RAM (`~118–123 MB`).
 
 ---

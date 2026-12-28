@@ -1,0 +1,99 @@
+version: 2
+title: "Flagship 04 — Science & Neuro Explainer (1:1)"
+theme: blueprint
+aspect: square
+depth_preset: microscopic
+parallax: true
+fps: 30
+ground_y: 940
+
+postfx:
+  bloom: { enabled: true, threshold: 0.48, soft_knee: 0.25, intensity: 0.72, radius: 1.25, mode: screen }
+  vignette: 0.26
+
+audio_bindings:
+  - { source: bgm, band: low, target: camera, prop: camera_zoom, min: 1.0, max: 1.035, smooth_ms: 70 }
+  - { source: bgm, band: mid, target: dna_strand, prop: emissive, min: 0.25, max: 1.05, smooth_ms: 55 }
+
+environment:
+  - kind: waveform
+    id: rx_trace
+    at: hud_top_right
+    size: [360, 102]
+    freq_hz: 3.1
+    label: "MEMBRANE mV"
+    active_color: cyan
+  - kind: vector_path
+    id: morph_ring
+    at: [540, 560]
+    d: "M -340 0 C -340 -190 -190 -340 0 -340 C 190 -340 340 -190 340 0 C 340 190 190 340 0 340 C -190 340 -340 190 -340 0 Z"
+    stroke: { color: "#38E8FF", width: 5.5, nib: g_pen }
+    pen_tip_color: "#FFD166"
+    pen_tip_radius: 9
+    morph_to: "M 0 -350 L 305 -175 L 305 175 L 0 350 L -305 175 L -305 -175 Z"
+    opacity: 0.55
+    emissive: 0.7
+    z_index: -1
+  - kind: neuron
+    id: motor_neuron
+    soma: [195, 360]
+    axon_end: [885, 360]
+    radius: 40
+    myelin_segments: 5
+    active_color: cyan
+    emissive: 0.55
+  - kind: synapse_receptor
+    id: ach_rx
+    at: [540, 595]
+    width: 285
+    active_color: teal
+    ligand_color: gold
+    mode: agonist
+  - kind: dna_helix
+    id: dna_strand
+    from: [225, 835]
+    to: [855, 835]
+    width: 68
+    turns: 4.0
+    active_color: cyan
+    spin_hz: 0.55
+    emissive: 0.45
+
+beats:
+  - label: "ACTION POTENTIAL"
+    duration: 2.2
+    camera: { target: [540, 540], zoom: 1.0, easing: ease_out }
+    callout:
+      at: hud_top_left
+      size: [586, 112]
+      title: "1. NEURAL IMPULSE"
+      lines: ["Saltatory conduction + vector draw-on"]
+      color: cyan
+    verbs:
+      - { verb: draw_on, target: morph_ring, from: 0.0, to: 1.0, curve: ease_in_out }
+      - { verb: fire_impulse, target: motor_neuron, duration: 1.5 }
+
+  - label: "SYNAPSE DOCKING"
+    duration: 2.4
+    camera: { target: [540, 560], zoom: 1.06, easing: ease_in_out }
+    callout:
+      at: hud_top_left
+      size: [586, 112]
+      title: "2. RECEPTOR LOCK"
+      lines: ["Agonist ligand opens ion pore"]
+      color: amber
+    verbs:
+      - { verb: dock_ligand, target: ach_rx, mode: agonist, open_duration: 1.8 }
+      - { verb: morph, target: morph_ring, to_d: "M 0 -350 L 305 -175 L 305 175 L 0 350 L -305 175 L -305 -175 Z", curve: ease_in_out }
+
+  - label: "DNA REPLICATION"
+    duration: 2.4
+    camera: { target: [540, 540], zoom: 1.0, easing: ease_in_out }
+    callout:
+      at: hud_top_left
+      size: [586, 112]
+      title: "3. HELIX UNZIPS"
+      lines: ["Audio-reactive glow + auto-ducked mix"]
+      color: cyan
+    verbs:
+      - { verb: unzip_dna, target: dna_strand, duration: 2.0 }
