@@ -6,6 +6,7 @@ mod character;
 mod dsl;
 mod fracture;
 mod ink;
+mod manhwa;
 mod noise;
 mod particles;
 mod physics;

@@ -8,6 +8,7 @@ use crate::ink::{
     draw_shaded_polygon_with_path, draw_speed_lines, draw_theme_stroke, BackdropCache,
     GlowScratch, ThemeConfig,
 };
+use crate::manhwa;
 use crate::particles::{self, ParticleBakeCache};
 use crate::physics::{
     eval_easing, eval_kinematic_state_pub, evaluate_actor_pose, evaluate_camera, CameraState,
@@ -3535,6 +3536,65 @@ fn draw_schematic_node(
                 xform,
             );
         }
+        SchematicNode::SpeechBubble {
+            at,
+            size,
+            text: body_text,
+            variant,
+            tail_to,
+            tail_target_id,
+            tail_offset,
+            style_color,
+            bg_color,
+            font_size,
+            meta,
+            ..
+        } => {
+            let off = tail_offset.unwrap_or([0.0, 0.0]);
+            let live_tail = if let Some(tid) = tail_target_id {
+                let actor_pt = scene
+                    .actors
+                    .iter()
+                    .find(|a| a.id == *tid)
+                    .map(|a| {
+                        let pose = eval_kinematic_state_pub(a, timing.real_time, ground_y);
+                        [pose.head.x + off[0], pose.head.y + off[1]]
+                    });
+                let bio_pt = actor_pt.or_else(|| {
+                    scene.bio_agents.iter().find(|b| b.id == *tid).map(|b| {
+                        let st = bio::evaluate_bio_state(b, timing.real_time);
+                        [st.pos.x + off[0], st.pos.y + off[1]]
+                    })
+                });
+                let prop_pt = bio_pt.or_else(|| {
+                    scene.schematics.iter().find(|n| n.id() == tid).map(|n| {
+                        let base = n.anchor_origin();
+                        let pos = n.meta().keyframes.pos.eval(timing.real_time, base);
+                        [pos[0] + off[0], pos[1] + off[1]]
+                    })
+                });
+                prop_pt.or(*tail_to)
+            } else {
+                *tail_to
+            };
+            manhwa::draw_speech_bubble(
+                pixmap,
+                text,
+                *at,
+                *size,
+                body_text,
+                *variant,
+                live_tail,
+                style_color.as_deref(),
+                bg_color.as_deref(),
+                *font_size,
+                meta,
+                idx as u64 + 101,
+                timing.real_time,
+                cfg,
+                xform,
+            );
+        }
     }
 }
 
@@ -4647,5 +4707,60 @@ beats:
             single.data()[corner_idx] < 120,
             "clip_to stripe must not leak outside badge"
         );
+    }
+
+    #[test]
+    fn step2_3_speech_bubbles_track_actor_and_rayon_deterministic() {
+        let yaml = r##"
+title: "Speech Bubbles Tracking"
+width: 640
+height: 720
+fps: 30
+theme: tinted_engraving
+ground_y: 620
+cast:
+  - type: actor
+    id: kuro
+    at: [180, 620]
+    height: 220
+    style: stylized_ink
+environment:
+  - kind: speech_bubble
+    id: b_speech
+    variant: speech
+    at: [320, 260]
+    text: "Watch out!"
+    tail_to: "@kuro"
+  - kind: speech_bubble
+    id: b_shout
+    variant: shout_spiky
+    at: [470, 120]
+    text: "NOW!"
+    font_size: 26
+beats:
+  - label: "DASH"
+    duration: 1.5
+    verbs:
+      - { verb: dash_to, actor: kuro, to: [480, 620] }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        scene.validate().expect("bubble scene validates");
+
+        let f_start = render_single_frame_with_subtitles(&scene, 0.1, None, None);
+        let f_end = render_single_frame_with_subtitles(&scene, 1.3, None, None);
+        assert_ne!(f_start.data(), f_end.data(), "bubble tail must follow moving actor");
+
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 20, 25, 4, None, |f, pix| {
+            if f == 22 {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        let single_22 = render_single_frame_with_subtitles(&scene, 22.0 / 30.0, None, None);
+        assert_eq!(single_22.data(), rayon_hit.unwrap().as_slice());
     }
 }

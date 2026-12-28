@@ -63,6 +63,7 @@ Every AI coding agent implementing **any** sub-step below MUST follow these inva
 | `bio.rs` | 8 `BioKind`s, `vessel`, `tissue_layer`, `cutaway_lens`, `neuron`, `synapse_receptor`, `dna_helix` |
 | `fracture.rs` | Voronoi glass shatter, lysis bubbles, shard floor bounces |
 | `ink.rs` | `ThemeConfig`, palette & hatching primitives |
+| `manhwa.rs` | Manga & manhwa comic speech bubbles (`speech`, `shout_spiky`, `thought_cloud`, `whisper_dashed`, `narrator_box`) with live `@entity` tail tracking |
 | `noise.rs` | Deterministic hash/FBM/curl noise, trauma shake |
 | `particles.rs` | 5,000-particle emitter engine & `f64` RK4 chaos attractor swarms (`Arc<ParticleBakeCache>`) |
 | `physics.rs` | `TimelineClock`, easing, camera evaluation, action kinematics |
@@ -98,7 +99,7 @@ Copy-paste prompt template:
 | | **1.4** | True 2.5D Perspective Camera Rig | `v2.0` | `[ ]` | 1.2, 1.3 |
 | **2** | **2.1** | Big Mobile Shorts Subtitles & Styles | `v2.0` | `[x]` | — |
 | | **2.2** | Word-Level Karaoke Highlighting | `v2.0` | `[x]` | 2.1 |
-| | **2.3** | Manga & Manhwa Speech Bubbles | `v2.0` | `[ ]` | 1.1 |
+| | **2.3** | Manga & Manhwa Speech Bubbles | `v2.0` | `[x]` | 1.1 |
 | | **2.4** | Kinetic Floating Comic SFX Typography | `v2.0` | `[ ]` | 1.1, 1.2 |
 | **3** | **3.1** | Transparent RGBA PNG `sprite` Prop & Cache | `v2.0` | `[x]` | 1.1, 1.2 |
 | | **3.2** | Arbitrary Vector Paths & Multi-Stop Gradients | `v2.0` | `[x]` | 1.1 |

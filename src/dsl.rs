@@ -2,11 +2,11 @@ use crate::bio;
 use crate::physics::{self, Vec2};
 use crate::schema::{
     AccentColor, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset, AttractorKind,
-    BioAction, BioAgent, BioKind, BreakEvent, BreakMode, CameraBeat, CameraTracks, ColorRampKind,
-    DepthPreset, DropShadow, Easing, EmitterShape, GaitMode, Headgear, KenBurns, LayerMeta,
-    ParticleDrawShape, ParticleMotion, PaintSpec, PostFxSpec, ReceptorMode, Scene, SceneShot,
-    SchematicNode, SpriteFilterQuality, StrokeLineCap, StrokeLineJoin, StrokeSpec, Theme,
-    TransitionSpec, VectorFillRule, WeatherDriftStyle,
+    BioAction, BioAgent, BioKind, BreakEvent, BreakMode, BubbleVariant, CameraBeat, CameraTracks,
+    ColorRampKind, DepthPreset, DropShadow, Easing, EmitterShape, GaitMode, Headgear, KenBurns,
+    LayerMeta, ParticleDrawShape, ParticleMotion, PaintSpec, PostFxSpec, ReceptorMode, Scene,
+    SceneShot, SchematicNode, SpriteFilterQuality, StrokeLineCap, StrokeLineJoin, StrokeSpec,
+    Theme, TransitionSpec, VectorFillRule, WeatherDriftStyle,
 };
 use crate::timeline::{CurveKind, Keyframe, Track};
 use serde::{Deserialize, Serialize};
@@ -329,6 +329,9 @@ fn default_vec_scale() -> ScaleArg {
 }
 fn default_stroke_width() -> f32 {
     3.0
+}
+fn default_bubble_font_size() -> f32 {
+    30.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -841,6 +844,25 @@ pub enum EnvProp {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    SpeechBubble {
+        id: String,
+        at: AnchorRef,
+        #[serde(default)]
+        size: Option<[f32; 2]>,
+        text: String,
+        #[serde(default)]
+        variant: BubbleVariant,
+        #[serde(default)]
+        tail_to: Option<AnchorRef>,
+        #[serde(default, alias = "color")]
+        style_color: Option<String>,
+        #[serde(default)]
+        bg_color: Option<String>,
+        #[serde(default = "default_bubble_font_size")]
+        font_size: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1212,6 +1234,35 @@ fn verb_name(verb: &BeatVerb) -> &'static str {
         BeatVerb::Hide { .. } => "hide",
         BeatVerb::Fade { .. } => "fade",
         BeatVerb::Animate { .. } => "animate",
+    }
+}
+
+fn extract_entity_tail_ref(aref: &AnchorRef) -> Option<(String, [f32; 2])> {
+    match aref {
+        AnchorRef::Point(_) => None,
+        AnchorRef::Offset { anchor, offset } => {
+            anchor.trim().strip_prefix('@').map(|id| (id.trim().to_string(), *offset))
+        }
+        AnchorRef::Named(s) => {
+            let trimmed = s.trim();
+            if let Some(pos) = trimmed.find('+') {
+                let lhs = trimmed[..pos].trim();
+                let rhs = trimmed[pos + 1..].trim();
+                let id = lhs.strip_prefix('@')?.trim();
+                let off = SpatialContext::parse_offset_pair(rhs).ok()?;
+                Some((id.to_string(), off))
+            } else if let Some(pos) = trimmed.rfind(" - ") {
+                let lhs = trimmed[..pos].trim();
+                let rhs = trimmed[pos + 3..].trim();
+                let id = lhs.strip_prefix('@')?.trim();
+                let off = SpatialContext::parse_offset_pair(rhs).ok()?;
+                Some((id.to_string(), [-off[0], -off[1]]))
+            } else {
+                trimmed
+                    .strip_prefix('@')
+                    .map(|id| (id.trim().to_string(), [0.0, 0.0]))
+            }
+        }
     }
 }
 
@@ -2288,6 +2339,50 @@ pub fn compile_beatsheet_with_base_dir(
                     meta: meta.clone(),
                 });
             }
+            EnvProp::SpeechBubble {
+                id,
+                at,
+                size,
+                text,
+                variant,
+                tail_to,
+                style_color,
+                bg_color,
+                font_size,
+                meta,
+            } => {
+                let pos = spatial.resolve(at)?;
+                let key = id_key(id).to_string();
+                spatial.entity_pos.insert(key.clone(), pos);
+                let (tail_pt, tail_target_id, tail_offset) = match tail_to {
+                    None => (None, None, None),
+                    Some(tref) => {
+                        if let Some((tid, off)) = extract_entity_tail_ref(tref) {
+                            let resolved = spatial
+                                .entity_pos
+                                .get(&tid)
+                                .map(|ep| [ep[0] + off[0], ep[1] + off[1]]);
+                            (resolved, Some(tid), Some(off))
+                        } else {
+                            (Some(spatial.resolve(tref)?), None, None)
+                        }
+                    }
+                };
+                schematics.push(SchematicNode::SpeechBubble {
+                    id: key,
+                    at: pos,
+                    size: *size,
+                    text: text.clone(),
+                    variant: *variant,
+                    tail_to: tail_pt,
+                    tail_target_id,
+                    tail_offset,
+                    style_color: style_color.clone(),
+                    bg_color: bg_color.clone(),
+                    font_size: *font_size,
+                    meta: meta.clone(),
+                });
+            }
         }
     }
 
@@ -2357,6 +2452,24 @@ pub fn compile_beatsheet_with_base_dir(
                     actions: Vec::new(),
                     meta: meta.clone(),
                 });
+            }
+        }
+    }
+
+    // Resolve deferred `@entity` tail targets for speech bubbles now that upfront `cast` is registered.
+    for node in &mut schematics {
+        if let SchematicNode::SpeechBubble {
+            tail_to,
+            tail_target_id: Some(ref tid),
+            tail_offset,
+            ..
+        } = node
+        {
+            if tail_to.is_none() {
+                if let Some(&ep) = spatial.entity_pos.get(tid) {
+                    let off = tail_offset.unwrap_or([0.0, 0.0]);
+                    *tail_to = Some([ep[0] + off[0], ep[1] + off[1]]);
+                }
             }
         }
     }
@@ -4560,5 +4673,45 @@ beats:
             *clip_to = Some("missing_path".to_string());
         }
         assert!(bad_clip.validate().is_err());
+    }
+
+    #[test]
+    fn speech_bubble_dsl_defers_actor_tail_and_validates() {
+        let yaml = r##"
+title: "Speech Bubble DSL"
+aspect: shorts
+theme: tinted_engraving
+environment:
+  - kind: speech_bubble
+    id: b1
+    variant: shout_spiky
+    at: [420, 620]
+    text: "RUN! NOW!"
+    tail_to: "@kuro + [0, -10]"
+    t_in: 0.2
+    t_out: 2.0
+cast:
+  - type: actor
+    id: kuro
+    at: [540, 1380]
+    height: 280
+beats:
+  - { label: "HOLD", duration: 2.0, verbs: [] }
+"##;
+        let sheet: BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = compile_beatsheet(&sheet).unwrap();
+        match &scene.schematics[0] {
+            SchematicNode::SpeechBubble {
+                tail_target_id,
+                tail_offset,
+                tail_to,
+                ..
+            } => {
+                assert_eq!(tail_target_id.as_deref(), Some("kuro"));
+                assert_eq!(*tail_offset, Some([0.0, -10.0]));
+                assert!(tail_to.is_some());
+            }
+            _ => panic!("expected speech_bubble"),
+        }
     }
 }

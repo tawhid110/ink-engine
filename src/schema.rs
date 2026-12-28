@@ -1172,6 +1172,20 @@ fn default_vec_scale() -> [f32; 2] {
 fn default_stroke_width() -> f32 {
     3.0
 }
+fn default_bubble_font_size() -> f32 {
+    30.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BubbleVariant {
+    #[default]
+    Speech,
+    ShoutSpiky,
+    ThoughtCloud,
+    WhisperDashed,
+    NarratorBox,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1627,6 +1641,29 @@ pub enum SchematicNode {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    SpeechBubble {
+        id: String,
+        at: [f32; 2],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<[f32; 2]>,
+        text: String,
+        #[serde(default)]
+        variant: BubbleVariant,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tail_to: Option<[f32; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tail_target_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tail_offset: Option<[f32; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bg_color: Option<String>,
+        #[serde(default = "default_bubble_font_size")]
+        font_size: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
 }
 
 impl SchematicNode {
@@ -1653,7 +1690,8 @@ impl SchematicNode {
             | SchematicNode::Lightning { id, .. }
             | SchematicNode::Rain { id, .. }
             | SchematicNode::Sakura { id, .. }
-            | SchematicNode::VectorPath { id, .. } => id.as_str(),
+            | SchematicNode::VectorPath { id, .. }
+            | SchematicNode::SpeechBubble { id, .. } => id.as_str(),
         }
     }
 
@@ -1680,7 +1718,8 @@ impl SchematicNode {
             | SchematicNode::Lightning { meta, .. }
             | SchematicNode::Rain { meta, .. }
             | SchematicNode::Sakura { meta, .. }
-            | SchematicNode::VectorPath { meta, .. } => meta,
+            | SchematicNode::VectorPath { meta, .. }
+            | SchematicNode::SpeechBubble { meta, .. } => meta,
         }
     }
 
@@ -1707,7 +1746,8 @@ impl SchematicNode {
             | SchematicNode::Lightning { meta, .. }
             | SchematicNode::Rain { meta, .. }
             | SchematicNode::Sakura { meta, .. }
-            | SchematicNode::VectorPath { meta, .. } => meta,
+            | SchematicNode::VectorPath { meta, .. }
+            | SchematicNode::SpeechBubble { meta, .. } => meta,
         }
     }
 
@@ -1722,7 +1762,8 @@ impl SchematicNode {
             | SchematicNode::Sprite { center, .. }
             | SchematicNode::ParticleEmitter { center, .. }
             | SchematicNode::AttractorSwarm { center, .. }
-            | SchematicNode::VectorPath { at: center, .. } => *center,
+            | SchematicNode::VectorPath { at: center, .. }
+            | SchematicNode::SpeechBubble { at: center, .. } => *center,
             SchematicNode::StormClouds { .. }
             | SchematicNode::Rain { .. }
             | SchematicNode::Sakura { .. } => [0.0, 0.0],
@@ -2688,6 +2729,44 @@ impl Scene {
                             if !exists {
                                 errs.push(format!("{}: clip_to target '{}' is not an existing vector_path id", lbl, cid));
                             }
+                        }
+                    }
+                }
+                SchematicNode::SpeechBubble {
+                    id,
+                    at,
+                    size,
+                    style_color,
+                    bg_color,
+                    font_size,
+                    tail_to,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] speech_bubble '{}'", i, id);
+                    if !at[0].is_finite() || !at[1].is_finite() {
+                        errs.push(format!("{}: at must be finite", lbl));
+                    }
+                    if let Some(sz) = size {
+                        if !sz[0].is_finite() || !sz[1].is_finite() || sz[0] <= 4.0 || sz[1] <= 4.0 {
+                            errs.push(format!("{}: size must be finite and > 4.0 (got {:?})", lbl, sz));
+                        }
+                    }
+                    if !font_size.is_finite() || *font_size <= 4.0 {
+                        errs.push(format!("{}: font_size must be finite and > 4.0 (got {})", lbl, font_size));
+                    }
+                    if let Some(tt) = tail_to {
+                        if !tt[0].is_finite() || !tt[1].is_finite() {
+                            errs.push(format!("{}: tail_to must be finite", lbl));
+                        }
+                    }
+                    if let Some(sc) = style_color {
+                        if let Err(e) = crate::subtitles::parse_subtitle_color(sc) {
+                            errs.push(format!("{}: invalid style_color '{}' ({})", lbl, sc, e));
+                        }
+                    }
+                    if let Some(bc) = bg_color {
+                        if let Err(e) = crate::subtitles::parse_subtitle_color(bc) {
+                            errs.push(format!("{}: invalid bg_color '{}' ({})", lbl, bc, e));
                         }
                     }
                 }
