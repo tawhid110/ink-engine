@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ink_engine v3.0 — Browser 2D Animation Playground</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230d1020'/%3E%3Cpath d='M8 24 L20 6 L24 10 L12 28 Z' fill='%2338e8ff'/%3E%3Ccircle cx='22' cy='22' r='4' fill='%23ff3b7f'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark">◆</span>
+          <span class="brand-name">ink_engine</span>
+          <span class="brand-ver" id="engine-version">v3.0</span>
+          <span class="brand-tag">Pure-CPU Rust → WebAssembly</span>
+        </div>
+
+        <div class="topbar-controls">
+          <label class="control-inline">
+            <span>Preset</span>
+            <select id="preset-select" title="Load a showcase preset"></select>
+          </label>
+          <button id="btn-share" class="btn btn-ghost" title="Copy shareable URL hash">Share Link</button>
+          <a class="btn btn-ghost" href="https://github.com/ink-engine/ink_engine" target="_blank" rel="noreferrer">GitHub ↗</a>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="pane pane-editor">
+          <div class="tab-bar">
+            <button class="tab active" data-tab="yaml">YAML Beat-Sheet</button>
+            <button class="tab" data-tab="srt">Subtitles (.srt)</button>
+            <button class="tab" data-tab="assets">Assets (PNG / SVG / WAV)</button>
+            <span class="compile-badge ok" id="compile-badge">Ready</span>
+          </div>
+
+          <div class="tab-panel active" id="panel-yaml">
+            <div id="yaml-editor" class="cm-host"></div>
+          </div>
+
+          <div class="tab-panel" id="panel-srt">
+            <textarea id="srt-input" spellcheck="false" placeholder="1&#10;00:00:00,200 --> 00:00:02,400&#10;Welcome to ink_engine v3.0!"></textarea>
+            <div class="srt-toolbar">
+              <label class="control-inline">
+                <span>Style</span>
+                <select id="srt-style">
+                  <option value="karaoke">karaoke</option>
+                  <option value="bold_outline">bold_outline</option>
+                  <option value="pill">pill</option>
+                  <option value="minimal">minimal</option>
+                </select>
+              </label>
+              <label class="control-inline">
+                <span>Scale</span>
+                <input id="srt-scale" type="number" min="0.5" max="2.0" step="0.05" value="1.05" />
+              </label>
+            </div>
+          </div>
+
+          <div class="tab-panel" id="panel-assets">
+            <div id="drop-zone" class="drop-zone">
+              <p class="drop-title">Drop PNG sprites, SVG vectors, SRT captions, or WAV audio here</p>
+              <p class="drop-sub">Everything stays 100% local in browser memory — zero uploads.</p>
+              <input id="file-input" type="file" multiple accept=".png,.svg,.srt,.wav" />
+              <button id="btn-pick-files" class="btn btn-primary" type="button">Choose Files</button>
+            </div>
+            <div id="asset-list" class="asset-list"></div>
+          </div>
+
+          <div class="error-banner hidden" id="error-banner"></div>
+          <div class="status-bar" id="scene-stats">Loading WebAssembly core…</div>
+        </section>
+
+        <section class="pane pane-preview">
+          <div class="preview-toolbar">
+            <div class="theme-pills" id="theme-pills" title="Instant theme override">
+              <button class="pill active" data-theme="auto">Scene</button>
+              <button class="pill" data-theme="kurzgesagt_vector">Kurzgesagt</button>
+              <button class="pill" data-theme="tinted_engraving">Tinted Ink</button>
+              <button class="pill" data-theme="engraving">Engraving</button>
+              <button class="pill" data-theme="blueprint">Blueprint</button>
+              <button class="pill" data-theme="manga_bw">Manga B&amp;W</button>
+            </div>
+
+            <div class="preview-options">
+              <select id="aspect-override" title="Preview resolution preset">
+                <option value="auto">Auto Aspect</option>
+                <option value="16:9">16:9</option>
+                <option value="9:16">9:16</option>
+                <option value="1:1">1:1</option>
+              </select>
+              <select id="scale-select" title="Preview render scale">
+                <option value="0.5" selected>0.5× Fast</option>
+                <option value="0.75">0.75×</option>
+                <option value="1.0">1× Full</option>
+              </select>
+              <span class="perf-pill" id="perf-pill">— ms</span>
+            </div>
+          </div>
+
+          <div class="canvas-stage" id="canvas-stage">
+            <canvas id="preview-canvas" width="640" height="360"></canvas>
+            <div class="export-overlay hidden" id="export-overlay">
+              <div class="export-card">
+                <div id="export-label">Exporting WebM…</div>
+                <div class="progress-track"><div class="progress-fill" id="export-fill"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="transport">
+            <div class="transport-row">
+              <button id="btn-prev" class="btn btn-icon" title="Previous frame (←)">⏮</button>
+              <button id="btn-play" class="btn btn-primary btn-play" title="Play / Pause (Space)">▶ Play</button>
+              <button id="btn-next" class="btn btn-icon" title="Next frame (→)">⏭</button>
+              <span class="timecode" id="timecode">0.00s / 0.00s</span>
+              <input id="scrubber" type="range" min="0" max="1" step="0.01" value="0" />
+              <select id="speed-select" title="Playback speed">
+                <option value="0.25">0.25×</option>
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1×</option>
+                <option value="1.5">1.5×</option>
+                <option value="2">2×</option>
+              </select>
+              <button id="btn-audio" class="btn btn-ghost" title="Toggle procedural Foley audio">🔊 Foley</button>
+            </div>
+
+            <div class="transport-row export-row">
+              <button id="btn-export-png" class="btn btn-ghost">Export PNG</button>
+              <button id="btn-export-webm" class="btn btn-accent">Export WebM</button>
+              <span class="hint">Keys: <code>Space</code> Play · <code>←/→</code> Step · <code>T</code> Theme · <code>Ctrl+S</code> Download PNG</span>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
