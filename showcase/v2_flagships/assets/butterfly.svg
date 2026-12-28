@@ -1,0 +1,27 @@
+<svg viewBox="0 0 400 320" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="wingTopL" x1="-170" y1="-120" x2="0" y2="30">
+      <stop offset="0%" stop-color="#38E8FF"/>
+      <stop offset="50%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#FF3B7F"/>
+    </linearGradient>
+    <linearGradient id="wingBot" x1="-120" y1="120" x2="0" y2="0">
+      <stop offset="0%" stop-color="#FFD166"/>
+      <stop offset="100%" stop-color="#8B5CF6"/>
+    </linearGradient>
+  </defs>
+  <g id="left_wing" transform="translate(200,160)">
+    <path d="M -4 0 C -60 -120 -190 -100 -165 10 C -145 55 -60 40 -4 12 Z" fill="url(#wingTopL)" stroke="#FFFFFF" stroke-width="3"/>
+    <path d="M -4 10 C -85 15 -140 75 -95 125 C -55 150 -15 95 -4 35 Z" fill="url(#wingBot)" stroke="#FFFFFF" stroke-width="2.5"/>
+    <circle cx="-105" cy="-35" r="14" fill="#FFFFFF" opacity="0.55"/>
+  </g>
+  <g id="right_wing" transform="translate(200,160)">
+    <path d="M 4 0 C 60 -120 190 -100 165 10 C 145 55 60 40 4 12 Z" fill="url(#wingTopL)" stroke="#FFFFFF" stroke-width="3"/>
+    <path d="M 4 10 C 85 15 140 75 95 125 C 55 150 15 95 4 35 Z" fill="url(#wingBot)" stroke="#FFFFFF" stroke-width="2.5"/>
+    <circle cx="105" cy="-35" r="14" fill="#FFFFFF" opacity="0.55"/>
+  </g>
+  <g id="body" transform="translate(200,160)">
+    <rect x="-8" y="-58" width="16" height="126" rx="8" fill="#0F172A" stroke="#38E8FF" stroke-width="2.5"/>
+    <path d="M -4 -54 Q -28 -105 -52 -102 M 4 -54 Q 28 -105 52 -102" fill="none" stroke="#38E8FF" stroke-width="3" stroke-linecap="round"/>
+  </g>
+</svg>

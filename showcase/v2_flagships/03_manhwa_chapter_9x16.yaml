@@ -58,7 +58,7 @@ environment:
       - id: hair_mesh
         bone_id: head
         z_offset: -2
-        sprite: "../qa_v2_5_step8/parts/hair.png"
+        sprite: "assets/parts/hair.png"
         size: [145, 235]
         pivot: [0.5, 0.16]
         local_offset: [-8, -18]
@@ -67,7 +67,7 @@ environment:
       - id: torso_mesh
         bone_id: torso
         z_offset: 0
-        sprite: "../qa_v2_5_step8/parts/torso.png"
+        sprite: "assets/parts/torso.png"
         size: [132, 198]
         pivot: [0.5, 0.5]
         local_offset: [70, 0]
@@ -76,7 +76,7 @@ environment:
       - id: head_png
         bone_id: head
         z_offset: 2
-        sprite: "../qa_v2_5_step8/parts/head.png"
+        sprite: "assets/parts/head.png"
         size: [92, 102]
         pivot: [0.5, 0.5]
         local_offset: [25, 0]

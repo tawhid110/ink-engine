@@ -6,7 +6,6 @@ Pure-CPU deterministic Rust 2D rendering engine (`ink_engine_core`, `ink_engine_
 > - Overview & Showcase Gallery: [README.md](file:///d:/work/ink%20engine/ink_engine/README.md)
 > - Operator Manual & CLI Reference: [AGENTS.md](file:///d:/work/ink%20engine/ink_engine/AGENTS.md)
 > - Compact LLM Beat-Sheet DSL Spec: [NEON_DSL_SPEC.md](file:///d:/work/ink%20engine/ink_engine/NEON_DSL_SPEC.md)
-> - Master Roadmap (37/37 Complete): [NEXT_UPDATE_V2.md](file:///d:/work/ink%20engine/ink_engine/NEXT_UPDATE_V2.md)
 
 ## Quick Rules
 1. **Pure CPU headless CLI by default** — never add `wgpu`, OpenGL, or external GUI crates. Optional Win32 live preview (`src/preview.rs`) lives behind `--features preview` (enabled on the installed `C:\Users\hp\.cargo\bin\ink_engine.exe`).

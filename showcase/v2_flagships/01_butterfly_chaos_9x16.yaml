@@ -88,7 +88,7 @@ scenes:
         z_index: 1
       - kind: svg_asset
         id: bf_overlay
-        src: "../qa_v2_step3_4/butterfly.svg"
+        src: "assets/butterfly.svg"
         at: [540, 320]
         scale: 1.2
         emissive: 0.65

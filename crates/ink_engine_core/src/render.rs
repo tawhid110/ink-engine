@@ -5850,7 +5850,7 @@ height: 360
 fps: 30
 theme: kurzgesagt_vector
 environment:
-  - { kind: svg_asset, id: bf, src: "showcase/qa_v2_step3_4/butterfly.svg", at: [320, 180], scale: 0.7 }
+  - { kind: svg_asset, id: bf, src: "showcase/v2_flagships/assets/butterfly.svg", at: [320, 180], scale: 0.7 }
 beats:
   - label: "FLAP"
     duration: 1.0

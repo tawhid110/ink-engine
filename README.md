@@ -9,7 +9,7 @@
 ![WASM](https://img.shields.io/badge/wasm-1.43%20MB%20gzipped-a855f7)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-34d399)
 
-[**Try Live in Browser →**](https://ink-engine.github.io/ink_engine/) · [**DSL Spec**](NEON_DSL_SPEC.md) · [**Operator Manual**](AGENTS.md) · [**Master Roadmap (37/37)**](NEXT_UPDATE_V2.md) · [**JSON Schema**](schemas/beatsheet_v2.schema.json)
+[**Try Live in Browser →**](https://ink-engine.github.io/ink_engine/) · [**DSL Spec**](NEON_DSL_SPEC.md) · [**Operator Manual**](AGENTS.md) · [**JSON Schema**](schemas/beatsheet_v2.schema.json)
 
 </div>
 
@@ -82,7 +82,6 @@ ink_engine/
 
 - [**`NEON_DSL_SPEC.md`**](NEON_DSL_SPEC.md) — Compact Beat-Sheet YAML DSL reference for creators & AI directors
 - [**`AGENTS.md`**](AGENTS.md) — Complete CLI flag reference, workflows, and verification commands
-- [**`NEXT_UPDATE_V2.md`**](NEXT_UPDATE_V2.md) — Master `v2.0` → `v3.0` roadmap (**37 / 37 sub-steps complete**)
 - [**`schemas/beatsheet_v2.schema.json`**](schemas/beatsheet_v2.schema.json) — JSON Schema for editor autocomplete & validation
 
 ## License
