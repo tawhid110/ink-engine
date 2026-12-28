@@ -1218,9 +1218,9 @@ mod tests {
         session.step_playback(1.0 / session.scene.fps as f64 + 0.001);
         assert_eq!(session.frame, 0);
 
-        // Cycle all 4 themes back to start
+        // Cycle all 5 themes back to start
         let start_theme = session.active_theme;
-        for _ in 0..4 {
+        for _ in 0..5 {
             session.cycle_theme();
         }
         assert_eq!(session.active_theme, start_theme);
