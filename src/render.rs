@@ -17,6 +17,7 @@ use crate::postfx::PostFxScratch;
 use crate::schema::{BlendMode2D, Easing, LayerMeta, Scene, SchematicNode, Theme};
 use crate::subtitles::{draw_subtitles, SubtitleTrack};
 use crate::text::{FontStyle, TextRenderer};
+use crate::transition;
 use crate::vfx;
 use crate::weather;
 use rayon::prelude::*;
@@ -27,6 +28,52 @@ use tiny_skia::{
     Stroke, Transform,
 };
 
+/// Precomputed per-shot immutable assets for zero-overhead multi-scene cuts & transitions.
+pub struct PreparedShot {
+    pub shot_scene: Scene,
+    pub clock: TimelineClock,
+    pub theme: Theme,
+    pub backdrop: Arc<BackdropCache>,
+    pub particle_bakes: Arc<ParticleBakeCache>,
+    pub t_start: f32,
+    pub t_end: f32,
+    pub transition_in: crate::schema::TransitionSpec,
+}
+
+impl PreparedShot {
+    pub fn build_all(
+        scene: &Scene,
+        out_w: u32,
+        out_h: u32,
+        theme_override: Option<Theme>,
+    ) -> Arc<Vec<PreparedShot>> {
+        if scene.scenes.is_empty() {
+            return Arc::new(Vec::new());
+        }
+        let mut out = Vec::with_capacity(scene.scenes.len());
+        for shot in &scene.scenes {
+            let local = shot.as_local_scene(scene);
+            let theme = theme_override.unwrap_or(local.theme);
+            let cfg = ThemeConfig::for_theme(theme);
+            let preset = local.resolved_depth_preset(theme);
+            let backdrop = Arc::new(BackdropCache::new_with_depth(out_w, out_h, &cfg, preset));
+            let particle_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(&local));
+            let clock = TimelineClock::build(&local);
+            out.push(PreparedShot {
+                shot_scene: local,
+                clock,
+                theme,
+                backdrop,
+                particle_bakes,
+                t_start: shot.t_start,
+                t_end: shot.t_end,
+                transition_in: shot.transition_in.clone(),
+            });
+        }
+        Arc::new(out)
+    }
+}
+
 /// Shared per-worker scratch buffers for multi-core `rayon` frame rendering.
 /// Reuses one `Arc<BackdropCache>` across all threads and allocates zero per-thread `Pixmap`s.
 pub struct WorkerScratch {
@@ -34,42 +81,63 @@ pub struct WorkerScratch {
     pub backdrop: Arc<BackdropCache>,
     pub assets: Arc<AssetCache>,
     pub particle_bakes: Arc<ParticleBakeCache>,
+    pub prepared_shots: Arc<Vec<PreparedShot>>,
     pub hatch_mask: Mask,
     pub glow: Option<GlowScratch>,
     pub postfx: Option<PostFxScratch>,
     pub layer_scratch: Option<Pixmap>,
     pub sprite_scratch: Option<Pixmap>,
+    pub shot_scratch_a: Option<Pixmap>,
+    pub shot_scratch_b: Option<Pixmap>,
     pub shadow_cache: std::collections::HashMap<(String, String, u32), (Pixmap, u32)>,
     pub text: TextRenderer,
 }
 
 impl WorkerScratch {
-    pub fn new(
+    pub fn new_with_shots(
         out_w: u32,
         out_h: u32,
         theme: Theme,
         backdrop: Arc<BackdropCache>,
         assets: Arc<AssetCache>,
         particle_bakes: Arc<ParticleBakeCache>,
+        prepared_shots: Arc<Vec<PreparedShot>>,
     ) -> Self {
         let cfg = ThemeConfig::for_theme(theme);
         let hatch_mask = Mask::new(out_w, out_h).expect("valid hatch mask resolution");
-        let glow = cfg
-            .glow_gain
-            .map(|_| GlowScratch::new((out_w / 2).max(1), (out_h / 2).max(1)));
+        let any_shot_glow = prepared_shots
+            .iter()
+            .any(|s| ThemeConfig::for_theme(s.theme).glow_gain.is_some());
+        let glow = if cfg.glow_gain.is_some() || any_shot_glow {
+            Some(GlowScratch::new((out_w / 2).max(1), (out_h / 2).max(1)))
+        } else {
+            None
+        };
         let text = TextRenderer::new();
         Self {
             cfg,
             backdrop,
             assets,
             particle_bakes,
+            prepared_shots,
             hatch_mask,
             glow,
             postfx: None,
             layer_scratch: None,
             sprite_scratch: None,
+            shot_scratch_a: None,
+            shot_scratch_b: None,
             shadow_cache: std::collections::HashMap::new(),
             text,
+        }
+    }
+
+    fn apply_shot_context(&mut self, shot: &PreparedShot, out_w: u32, out_h: u32) {
+        self.cfg = ThemeConfig::for_theme(shot.theme);
+        self.backdrop = Arc::clone(&shot.backdrop);
+        self.particle_bakes = Arc::clone(&shot.particle_bakes);
+        if self.cfg.glow_gain.is_some() && self.glow.is_none() {
+            self.glow = Some(GlowScratch::new((out_w / 2).max(1), (out_h / 2).max(1)));
         }
     }
 }
@@ -173,7 +241,16 @@ impl RenderContext {
         let preset = scene.resolved_depth_preset(theme);
         let backdrop = Arc::new(BackdropCache::new_with_depth(out_w, out_h, &cfg, preset));
         let particle_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(scene));
-        let scratch = WorkerScratch::new(out_w, out_h, theme, backdrop, assets, particle_bakes);
+        let prepared_shots = PreparedShot::build_all(scene, out_w, out_h, theme_override);
+        let scratch = WorkerScratch::new_with_shots(
+            out_w,
+            out_h,
+            theme,
+            backdrop,
+            assets,
+            particle_bakes,
+            prepared_shots,
+        );
         let pixmap = Pixmap::new(out_w, out_h).expect("valid output resolution");
         Self { scratch, pixmap }
     }
@@ -224,6 +301,122 @@ pub fn render_frame_into_with_subtitles(
 }
 
 pub fn render_frame_into_pixmap(
+    pixmap: &mut Pixmap,
+    scratch: &mut WorkerScratch,
+    scene: &Scene,
+    clock: &TimelineClock,
+    frame: u32,
+    subtitles: Option<&SubtitleTrack>,
+) {
+    if !scratch.prepared_shots.is_empty() {
+        let out_w = pixmap.width();
+        let out_h = pixmap.height();
+        let fps = scene.fps.max(1) as f32;
+        let global_t = (frame as f32 / fps).clamp(0.0, scene.duration);
+        let shots = Arc::clone(&scratch.prepared_shots);
+
+        // Save base theme/backdrop/bakes so repeated calls stay completely deterministic.
+        let prev_cfg = scratch.cfg.clone();
+        let prev_backdrop = Arc::clone(&scratch.backdrop);
+        let prev_bakes = Arc::clone(&scratch.particle_bakes);
+
+        // Check if global_t falls inside any transition window between shot[i-1] and shot[i].
+        let mut active_transition: Option<(usize, f32)> = None;
+        for i in 1..shots.len() {
+            let d = shots[i].transition_in.duration();
+            if d <= 1e-4 {
+                continue;
+            }
+            let cut_t = shots[i].t_start;
+            let win_start = cut_t - d * 0.5;
+            let win_end = cut_t + d * 0.5;
+            if global_t > win_start && global_t < win_end {
+                let p = ((global_t - win_start) / d).clamp(0.0, 1.0);
+                active_transition = Some((i, p));
+                break;
+            }
+        }
+
+        if let Some((idx, p)) = active_transition {
+            let shot_a = &shots[idx - 1];
+            let shot_b = &shots[idx];
+            let local_a_t = (global_t - shot_a.t_start).clamp(0.0, shot_a.shot_scene.duration);
+            let local_b_t = (global_t - shot_b.t_start).clamp(0.0, shot_b.shot_scene.duration);
+            let fa = (local_a_t * fps).round() as u32;
+            let fb = (local_b_t * fps).round() as u32;
+
+            let mut buf_a = match scratch.shot_scratch_a.take() {
+                Some(pm) if pm.width() == out_w && pm.height() == out_h => pm,
+                _ => Pixmap::new(out_w, out_h).expect("valid shot scratch A dims"),
+            };
+            let mut buf_b = match scratch.shot_scratch_b.take() {
+                Some(pm) if pm.width() == out_w && pm.height() == out_h => pm,
+                _ => Pixmap::new(out_w, out_h).expect("valid shot scratch B dims"),
+            };
+
+            scratch.apply_shot_context(shot_a, out_w, out_h);
+            render_single_scene_into_pixmap(
+                &mut buf_a,
+                scratch,
+                &shot_a.shot_scene,
+                &shot_a.clock,
+                fa,
+                None,
+            );
+
+            scratch.apply_shot_context(shot_b, out_w, out_h);
+            render_single_scene_into_pixmap(
+                &mut buf_b,
+                scratch,
+                &shot_b.shot_scene,
+                &shot_b.clock,
+                fb,
+                None,
+            );
+
+            transition::composite(&buf_a, &buf_b, pixmap, p, &shot_b.transition_in);
+            scratch.shot_scratch_a = Some(buf_a);
+            scratch.shot_scratch_b = Some(buf_b);
+
+            if let Some(track) = subtitles {
+                draw_subtitles(pixmap, &mut scratch.text, track, global_t, &prev_cfg);
+            }
+        } else {
+            // Outside transition windows: render only the active shot (zero overhead!).
+            let mut active_idx = shots.len() - 1;
+            for (i, sh) in shots.iter().enumerate() {
+                if global_t < sh.t_end || i + 1 == shots.len() {
+                    active_idx = i;
+                    break;
+                }
+            }
+            let shot = &shots[active_idx];
+            let local_t = (global_t - shot.t_start).clamp(0.0, shot.shot_scene.duration);
+            let local_f = (local_t * fps).round() as u32;
+            scratch.apply_shot_context(shot, out_w, out_h);
+            render_single_scene_into_pixmap(
+                pixmap,
+                scratch,
+                &shot.shot_scene,
+                &shot.clock,
+                local_f,
+                None,
+            );
+            if let Some(track) = subtitles {
+                draw_subtitles(pixmap, &mut scratch.text, track, global_t, &scratch.cfg);
+            }
+        }
+
+        scratch.cfg = prev_cfg;
+        scratch.backdrop = prev_backdrop;
+        scratch.particle_bakes = prev_bakes;
+        return;
+    }
+
+    render_single_scene_into_pixmap(pixmap, scratch, scene, clock, frame, subtitles);
+}
+
+fn render_single_scene_into_pixmap(
     pixmap: &mut Pixmap,
     scratch: &mut WorkerScratch,
     scene: &Scene,
@@ -3384,6 +3577,7 @@ where
         preset,
     ));
     let shared_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(scene));
+    let shared_shots = PreparedShot::build_all(scene, scene.width, scene.height, theme_override);
     // Bounded batch (`batch_size = num_threads`) keeps Peak RAM tightly bounded on 1080p runs.
     let batch_size = num_threads.min(total_frames as usize).max(1);
     let mut batch_pixmaps: Vec<Pixmap> = (0..batch_size)
@@ -3401,19 +3595,21 @@ where
         let bd = Arc::clone(&shared_backdrop);
         let assets = Arc::clone(&shared_assets);
         let bakes = Arc::clone(&shared_bakes);
+        let shots = Arc::clone(&shared_shots);
         pool.install(|| {
             batch_pixmaps[..count]
                 .par_iter_mut()
                 .enumerate()
                 .for_each_init(
                     || {
-                        WorkerScratch::new(
+                        WorkerScratch::new_with_shots(
                             scene.width,
                             scene.height,
                             theme,
                             Arc::clone(&bd),
                             Arc::clone(&assets),
                             Arc::clone(&bakes),
+                            Arc::clone(&shots),
                         )
                     },
                     |scratch, (offset, pix)| {
@@ -4268,5 +4464,76 @@ beats:
         let pre = render_single_frame_with_subtitles(&scene, 0.9333, None, None);
         let peak = render_single_frame_with_subtitles(&scene, 1.0, None, None);
         assert_ne!(pre.data(), peak.data(), "lightning strike must visibly illuminate the frame");
+    }
+
+    #[test]
+    fn step1_3_multi_scene_cuts_and_rayon_deterministic() {
+        let yaml = r##"
+title: "Multi-Scene Cuts Determinism"
+width: 640
+height: 360
+fps: 30
+theme: tinted_engraving
+scenes:
+  - id: s1
+    theme: tinted_engraving
+    environment:
+      - { kind: chamber, id: c1, at: [220, 200], width: 150, height: 110, color: crimson }
+    beats:
+      - { label: "S1", duration: 1.0, verbs: [] }
+  - id: s2
+    theme: kurzgesagt_vector
+    transition_in: { kind: diagonal_slash_wipe, duration: 0.4, angle_deg: -28, edge_color: "#38E8FF" }
+    environment:
+      - { kind: membrane_orb, id: o1, at: [420, 175], radius: 68, color: cyan, emissive: 0.7 }
+    beats:
+      - { label: "S2", duration: 1.0, verbs: [] }
+  - id: s3
+    theme: blueprint
+    transition_in: { kind: iris_wipe, duration: 0.4, center: [0.5, 0.5] }
+    environment:
+      - { kind: dna_helix, id: d1, from: [120, 180], to: [520, 180], width: 32, turns: 3.0, color: amber }
+    beats:
+      - { label: "S3", duration: 1.0, verbs: [] }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        scene.validate().expect("multi-scene validates");
+
+        let clock = TimelineClock::build(&scene);
+        // Check pure shot 1 (0.4s), mid diagonal slash (1.0s), mid iris wipe (2.0s), pure shot 3 (2.6s)
+        for &(frame, t) in &[(12u32, 0.4f32), (30u32, 1.0f32), (60u32, 2.0f32), (78u32, 2.6f32)] {
+            let single = render_single_frame_with_subtitles(&scene, t, None, None);
+            let mut rayon_hit: Option<Vec<u8>> = None;
+            render_frames(
+                &scene,
+                &clock,
+                None,
+                frame.saturating_sub(2),
+                frame + 3,
+                4,
+                None,
+                |f, pix| {
+                    if f == frame {
+                        rayon_hit = Some(pix.data().to_vec());
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                single.data(),
+                rayon_hit.unwrap().as_slice(),
+                "multi-scene frame {} (t={}s) must be byte-identical across 1T and 4T rayon",
+                frame,
+                t
+            );
+        }
+
+        let shot1 = render_single_frame_with_subtitles(&scene, 0.4, None, None);
+        let shot2 = render_single_frame_with_subtitles(&scene, 1.5, None, None);
+        let shot3 = render_single_frame_with_subtitles(&scene, 2.6, None, None);
+        assert_ne!(shot1.data(), shot2.data(), "theme cut 1->2 must change pixels");
+        assert_ne!(shot2.data(), shot3.data(), "theme cut 2->3 must change pixels");
     }
 }

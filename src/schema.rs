@@ -919,6 +919,199 @@ pub enum DepthPreset {
     None,
 }
 
+fn default_trans_dur() -> f32 {
+    0.35
+}
+fn default_whip_dir() -> [f32; 2] {
+    [1.0, 0.0]
+}
+fn default_iris_center() -> [f32; 2] {
+    [0.5, 0.5]
+}
+fn default_slash_angle() -> f32 {
+    -28.0
+}
+fn default_slash_edge() -> String {
+    "#38E8FF".to_string()
+}
+
+/// Transition effect composited between consecutive `SceneShot`s in multi-scene mode.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TransitionSpec {
+    #[default]
+    HardCut,
+    Crossfade {
+        #[serde(default = "default_trans_dur")]
+        duration: f32,
+    },
+    FlashWhite {
+        #[serde(default = "default_trans_dur")]
+        duration: f32,
+    },
+    FlashBlack {
+        #[serde(default = "default_trans_dur")]
+        duration: f32,
+    },
+    WhipPan {
+        #[serde(default = "default_trans_dur")]
+        duration: f32,
+        #[serde(default = "default_whip_dir")]
+        dir: [f32; 2],
+    },
+    IrisWipe {
+        #[serde(default = "default_trans_dur")]
+        duration: f32,
+        #[serde(default = "default_iris_center")]
+        center: [f32; 2],
+    },
+    DiagonalSlashWipe {
+        #[serde(default = "default_trans_dur")]
+        duration: f32,
+        #[serde(default = "default_slash_angle")]
+        angle_deg: f32,
+        #[serde(default = "default_slash_edge")]
+        edge_color: String,
+    },
+    ZoomThrough {
+        #[serde(default = "default_trans_dur")]
+        duration: f32,
+        #[serde(default = "default_iris_center")]
+        focal: [f32; 2],
+    },
+}
+
+impl TransitionSpec {
+    pub fn duration(&self) -> f32 {
+        match self {
+            TransitionSpec::HardCut => 0.0,
+            TransitionSpec::Crossfade { duration }
+            | TransitionSpec::FlashWhite { duration }
+            | TransitionSpec::FlashBlack { duration }
+            | TransitionSpec::WhipPan { duration, .. }
+            | TransitionSpec::IrisWipe { duration, .. }
+            | TransitionSpec::DiagonalSlashWipe { duration, .. }
+            | TransitionSpec::ZoomThrough { duration, .. } => *duration,
+        }
+    }
+
+    pub fn validate(&self, label: &str, errs: &mut Vec<String>) {
+        if matches!(self, TransitionSpec::HardCut) {
+            return;
+        }
+        let d = self.duration();
+        if !d.is_finite() || d <= 0.0 {
+            errs.push(format!(
+                "{}: transition_in.duration must be finite and > 0.0 (got {})",
+                label, d
+            ));
+        }
+        match self {
+            TransitionSpec::WhipPan { dir, .. } => {
+                if !dir[0].is_finite() || !dir[1].is_finite() || dir[0].hypot(dir[1]) <= 1e-4 {
+                    errs.push(format!(
+                        "{}: transition_in.dir must be finite and non-zero (got {:?})",
+                        label, dir
+                    ));
+                }
+            }
+            TransitionSpec::IrisWipe { center, .. } => {
+                if !center[0].is_finite() || !center[1].is_finite() {
+                    errs.push(format!(
+                        "{}: transition_in.center must be finite (got {:?})",
+                        label, center
+                    ));
+                }
+            }
+            TransitionSpec::DiagonalSlashWipe {
+                angle_deg,
+                edge_color,
+                ..
+            } => {
+                if !angle_deg.is_finite() {
+                    errs.push(format!(
+                        "{}: transition_in.angle_deg must be finite (got {})",
+                        label, angle_deg
+                    ));
+                }
+                if let Err(e) = crate::subtitles::parse_subtitle_color(edge_color) {
+                    errs.push(format!(
+                        "{}: transition_in.edge_color '{}' invalid ({})",
+                        label, edge_color, e
+                    ));
+                }
+            }
+            TransitionSpec::ZoomThrough { focal, .. } => {
+                if !focal[0].is_finite() || !focal[1].is_finite() {
+                    errs.push(format!(
+                        "{}: transition_in.focal must be finite (got {:?})",
+                        label, focal
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// An independent shot inside a multi-scene `Scene`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SceneShot {
+    pub id: String,
+    pub t_start: f32,
+    pub t_end: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<Theme>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_y: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallax: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_preset: Option<DepthPreset>,
+    #[serde(default)]
+    pub transition_in: TransitionSpec,
+    #[serde(default)]
+    pub camera: Vec<CameraBeat>,
+    #[serde(default, skip_serializing_if = "CameraTracks::is_empty")]
+    pub camera_tracks: CameraTracks,
+    #[serde(default)]
+    pub schematics: Vec<SchematicNode>,
+    #[serde(default)]
+    pub actors: Vec<ActorSpec>,
+    #[serde(default)]
+    pub bio_agents: Vec<BioAgent>,
+    #[serde(default, skip_serializing_if = "PostFxSpec::is_default")]
+    pub postfx: PostFxSpec,
+}
+
+impl SceneShot {
+    pub fn duration(&self) -> f32 {
+        (self.t_end - self.t_start).max(0.0)
+    }
+
+    pub fn as_local_scene(&self, parent: &Scene) -> Scene {
+        Scene {
+            title: format!("{} / {}", parent.title, self.id),
+            width: parent.width,
+            height: parent.height,
+            fps: parent.fps,
+            duration: self.duration(),
+            theme: self.theme.unwrap_or(parent.theme),
+            ground_y: self.ground_y.unwrap_or(parent.ground_y),
+            parallax: self.parallax.unwrap_or(parent.parallax),
+            depth_preset: self.depth_preset.unwrap_or(parent.depth_preset),
+            camera: self.camera.clone(),
+            camera_tracks: self.camera_tracks.clone(),
+            schematics: self.schematics.clone(),
+            actors: self.actors.clone(),
+            bio_agents: self.bio_agents.clone(),
+            postfx: self.postfx.clone(),
+            scenes: Vec::new(),
+            base_dir: parent.base_dir.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Scene {
     pub title: String,
@@ -948,6 +1141,8 @@ pub struct Scene {
     pub bio_agents: Vec<BioAgent>,
     #[serde(default, skip_serializing_if = "PostFxSpec::is_default")]
     pub postfx: PostFxSpec,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenes: Vec<SceneShot>,
     #[serde(skip)]
     pub base_dir: Option<std::path::PathBuf>,
 }
@@ -2570,6 +2765,63 @@ impl Scene {
             }
         }
 
+        if !self.scenes.is_empty() {
+            let mut shot_ids = HashSet::new();
+            let mut prev_end: Option<f32> = None;
+            let mut prev_dur: Option<f32> = None;
+            for (i, shot) in self.scenes.iter().enumerate() {
+                let lbl = format!("scenes[{}] '{}'", i, shot.id);
+                if shot.id.trim().is_empty() {
+                    errs.push(format!("{}: shot id must not be empty", lbl));
+                } else if !shot_ids.insert(shot.id.clone()) {
+                    errs.push(format!("Duplicate shot id '{}'", shot.id));
+                }
+                if !shot.t_start.is_finite() || shot.t_start < 0.0 {
+                    errs.push(format!(
+                        "{}: t_start must be finite and >= 0.0 (got {})",
+                        lbl, shot.t_start
+                    ));
+                }
+                if !shot.t_end.is_finite() || shot.t_end <= shot.t_start {
+                    errs.push(format!(
+                        "{}: t_end ({}) must be finite and > t_start ({})",
+                        lbl, shot.t_end, shot.t_start
+                    ));
+                }
+                if let Some(pe) = prev_end {
+                    if shot.t_start < pe - 1e-3 {
+                        errs.push(format!(
+                            "{}: unsorted or overlapping shot (t_start {} < previous t_end {})",
+                            lbl, shot.t_start, pe
+                        ));
+                    }
+                }
+                shot.transition_in.validate(&lbl, &mut errs);
+                let cur_dur = shot.duration();
+                if i > 0 {
+                    let td = shot.transition_in.duration();
+                    if let Some(pd) = prev_dur {
+                        let max_td = pd.min(cur_dur);
+                        if td.is_finite() && td > max_td + 1e-4 {
+                            errs.push(format!(
+                                "{}: transition_in.duration ({}) exceeds shorter adjacent shot duration ({})",
+                                lbl, td, max_td
+                            ));
+                        }
+                    }
+                }
+                if cur_dur > 0.0 {
+                    if let Err(sub_errs) = shot.as_local_scene(self).validate() {
+                        for se in sub_errs {
+                            errs.push(format!("{}: {}", lbl, se));
+                        }
+                    }
+                }
+                prev_end = Some(shot.t_end);
+                prev_dur = Some(cur_dur);
+            }
+        }
+
         if errs.is_empty() {
             Ok(())
         } else {
@@ -2761,6 +3013,7 @@ impl Scene {
             }],
             bio_agents: vec![],
             postfx: PostFxSpec::default(),
+            scenes: vec![],
             base_dir: None,
         }
     }

@@ -136,6 +136,20 @@ fn mix_sample(buf: &mut [f32], idx: usize, sample: f32, gl: f32, gr: f32) {
 
 /// Deterministically scans the compiled `Scene` timeline and emits exact-millisecond Foley cues.
 pub fn extract_sfx_events(scene: &Scene) -> Vec<SfxEvent> {
+    if !scene.scenes.is_empty() {
+        let mut all = Vec::new();
+        for shot in &scene.scenes {
+            let local = shot.as_local_scene(scene);
+            let mut shot_evs = extract_sfx_events(&local);
+            for ev in &mut shot_evs {
+                ev.time_s += shot.t_start;
+            }
+            all.extend(shot_evs);
+        }
+        all.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+        return all;
+    }
+
     let mut events = Vec::new();
     let fps = scene.fps.max(1) as f32;
     let ground_y = scene.ground_y;

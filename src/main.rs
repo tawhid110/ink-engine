@@ -17,6 +17,7 @@ mod schema;
 mod subtitles;
 mod text;
 mod timeline;
+mod transition;
 mod vfx;
 mod weather;
 

@@ -68,6 +68,8 @@ Every AI coding agent implementing **any** sub-step below MUST follow these inva
 | `physics.rs` | `TimelineClock`, easing, camera evaluation, action kinematics |
 | `subtitles.rs` | `.srt` parser, responsive wrapping, Bangla/English pill rendering |
 | `text.rs` | `TextRenderer`, `fontdue` Latin + `rustybuzz` Bangla shaping |
+| `timeline.rs` | Generic keyframe curves (`Linear`, `EaseIn/Out/InOut`, `Overshoot`, `Hold`, `CubicBezier`, `Spring`) & `TransformTrack` |
+| `transition.rs` | Multi-scene transition compositors (`hard_cut`, `crossfade`, `flash_white`, `flash_black`, `whip_pan`, `iris_wipe`, `diagonal_slash_wipe`, `zoom_through`) |
 | `vfx.rs` | Slash arcs, sparks, dust puffs, speedlines, impact flash |
 | `weather.rs` | Anime weather VFX (`storm_clouds`, branching emissive `lightning` + ambient flash, 3-plane `rain` + splash ripples, `sakura` / `snow` / `embers` 3D-tumbled drift with DOF bokeh) |
 | `audio.rs` | Pure-Rust 44.1 kHz stereo procedural `--auto-sfx` Foley synthesizer |
@@ -91,7 +93,7 @@ Copy-paste prompt template:
 | :---: | :---: | :--- | :---: | :---: | :--- |
 | **1** | **1.1** | Layer Lifecycle, Z-Order & Blend Modes | `v2.0` | `[x]` | — |
 | | **1.2** | Generic Keyframe Animation Tracks | `v2.0` | `[x]` | 1.1 |
-| | **1.3** | Multi-Scene Cuts & Transitions | `v2.0` | `[ ]` | 1.1, 1.2 |
+| | **1.3** | Multi-Scene Cuts & Transitions | `v2.0` | `[x]` | 1.1, 1.2 |
 | | **1.4** | True 2.5D Perspective Camera Rig | `v2.0` | `[ ]` | 1.2, 1.3 |
 | **2** | **2.1** | Big Mobile Shorts Subtitles & Styles | `v2.0` | `[x]` | — |
 | | **2.2** | Word-Level Karaoke Highlighting | `v2.0` | `[x]` | 2.1 |

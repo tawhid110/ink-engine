@@ -4,8 +4,8 @@ use crate::schema::{
     AccentColor, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset, AttractorKind,
     BioAction, BioAgent, BioKind, BreakEvent, BreakMode, CameraBeat, CameraTracks, ColorRampKind,
     DepthPreset, DropShadow, Easing, EmitterShape, GaitMode, Headgear, KenBurns, LayerMeta,
-    ParticleDrawShape, ParticleMotion, PostFxSpec, ReceptorMode, Scene, SchematicNode,
-    SpriteFilterQuality, Theme, WeatherDriftStyle,
+    ParticleDrawShape, ParticleMotion, PostFxSpec, ReceptorMode, Scene, SceneShot, SchematicNode,
+    SpriteFilterQuality, Theme, TransitionSpec, WeatherDriftStyle,
 };
 use crate::timeline::{CurveKind, Keyframe, Track};
 use serde::{Deserialize, Serialize};
@@ -260,6 +260,34 @@ pub enum AnchorRef {
     },
 }
 
+/// An independent shot declared inside a multi-scene Beat-Sheet (`scenes:`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BeatSheetShot {
+    pub id: String,
+    #[serde(default)]
+    pub duration: Option<f32>,
+    #[serde(default)]
+    pub theme: Option<Theme>,
+    #[serde(default)]
+    pub ground_y: Option<f32>,
+    #[serde(default)]
+    pub parallax: Option<bool>,
+    #[serde(default)]
+    pub depth_preset: Option<DepthPreset>,
+    #[serde(default)]
+    pub transition_in: TransitionSpec,
+    #[serde(default)]
+    pub camera_tracks: CameraTracks,
+    #[serde(default)]
+    pub postfx: PostFxSpec,
+    #[serde(default)]
+    pub environment: Vec<EnvProp>,
+    #[serde(default)]
+    pub cast: Vec<CastMember>,
+    #[serde(default)]
+    pub beats: Vec<Beat>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BeatSheet {
     #[serde(default)]
@@ -291,6 +319,8 @@ pub struct BeatSheet {
     pub cast: Vec<CastMember>,
     #[serde(default)]
     pub beats: Vec<Beat>,
+    #[serde(default)]
+    pub scenes: Vec<BeatSheetShot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1332,6 +1362,120 @@ pub fn compile_beatsheet_with_base_dir(
     sheet: &BeatSheet,
     base_dir: Option<&Path>,
 ) -> Result<Scene, String> {
+    if !sheet.scenes.is_empty() {
+        let preset = sheet.aspect.unwrap_or(AspectPreset::Landscape);
+        let (def_w, def_h, def_ground_y) = preset.dimensions();
+        let width = sheet.width.unwrap_or(def_w);
+        let height = sheet.height.unwrap_or(def_h);
+        let ground_y = sheet.ground_y.unwrap_or_else(|| {
+            if sheet.height.is_some() && sheet.aspect.is_none() {
+                840.0 * (height as f32 / 1080.0)
+            } else {
+                def_ground_y * (height as f32 / def_h as f32)
+            }
+        });
+
+        let mut cursor = 0.0f32;
+        let mut compiled_shots: Vec<SceneShot> = Vec::with_capacity(sheet.scenes.len());
+        for shot in &sheet.scenes {
+            let mut local_beats = shot.beats.clone();
+            if local_beats.is_empty() {
+                let d = shot.duration.ok_or_else(|| {
+                    format!(
+                        "Shot '{}' must provide either non-empty 'beats' or a positive 'duration'",
+                        shot.id
+                    )
+                })?;
+                if !d.is_finite() || d <= 0.0 {
+                    return Err(format!(
+                        "Shot '{}': duration must be finite and > 0.0 (got {})",
+                        shot.id, d
+                    ));
+                }
+                local_beats.push(Beat {
+                    label: Some("HOLD".to_string()),
+                    at: Some(0.0),
+                    duration: d,
+                    camera: None,
+                    caption: None,
+                    callout: None,
+                    verbs: Vec::new(),
+                });
+            }
+            let local_sheet = BeatSheet {
+                version: sheet.version,
+                title: format!("{} / {}", sheet.title, shot.id),
+                theme: shot.theme.unwrap_or(sheet.theme),
+                aspect: sheet.aspect,
+                width: Some(width),
+                height: Some(height),
+                fps: sheet.fps,
+                ground_y: Some(shot.ground_y.unwrap_or(ground_y)),
+                parallax: shot.parallax.unwrap_or(sheet.parallax),
+                depth_preset: shot.depth_preset.unwrap_or(sheet.depth_preset),
+                camera_tracks: shot.camera_tracks.clone(),
+                postfx: shot.postfx.clone(),
+                environment: shot.environment.clone(),
+                cast: shot.cast.clone(),
+                beats: local_beats,
+                scenes: Vec::new(),
+            };
+            let local_scene = compile_beatsheet_with_base_dir(&local_sheet, base_dir)
+                .map_err(|e| format!("Shot '{}': {}", shot.id, e))?;
+            let shot_dur = match shot.duration {
+                Some(d) if d.is_finite() && d > 0.0 => d.max(local_scene.duration),
+                _ => local_scene.duration,
+            };
+            let t_start = (cursor * 10_000.0).round() / 10_000.0;
+            let t_end = ((cursor + shot_dur) * 10_000.0).round() / 10_000.0;
+            cursor = t_end;
+            compiled_shots.push(SceneShot {
+                id: shot.id.clone(),
+                t_start,
+                t_end,
+                theme: shot.theme,
+                ground_y: shot.ground_y,
+                parallax: shot.parallax,
+                depth_preset: shot.depth_preset,
+                transition_in: shot.transition_in.clone(),
+                camera: local_scene.camera,
+                camera_tracks: local_scene.camera_tracks,
+                schematics: local_scene.schematics,
+                actors: local_scene.actors,
+                bio_agents: local_scene.bio_agents,
+                postfx: local_scene.postfx,
+            });
+        }
+
+        let scene = Scene {
+            title: sheet.title.clone(),
+            width,
+            height,
+            fps: sheet.fps,
+            duration: cursor.max(0.01),
+            theme: sheet.theme,
+            ground_y,
+            parallax: sheet.parallax,
+            depth_preset: sheet.depth_preset,
+            camera: Vec::new(),
+            camera_tracks: CameraTracks::default(),
+            schematics: Vec::new(),
+            actors: Vec::new(),
+            bio_agents: Vec::new(),
+            postfx: PostFxSpec::default(),
+            scenes: compiled_shots,
+            base_dir: base_dir.map(Path::to_path_buf),
+        };
+        if let Err(errs) = scene.validate() {
+            return Err(format!(
+                "Compiled multi-scene BeatSheet '{}' failed Scene::validate():\n  - {}",
+                scene.title,
+                errs.join("\n  - ")
+            ));
+        }
+        return Ok(scene);
+    }
+
     if sheet.beats.is_empty() {
         return Err("BeatSheet must contain at least one beat".to_string());
     }
@@ -3508,6 +3652,7 @@ pub fn compile_beatsheet_with_base_dir(
         actors,
         bio_agents,
         postfx,
+        scenes: Vec::new(),
         base_dir: base_dir.map(Path::to_path_buf),
     };
 
@@ -3558,7 +3703,15 @@ pub fn load_scene_or_beatsheet(path: &Path) -> Result<Scene, String> {
         .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
     let val: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|e| format!("JSON parse error in '{}': {}", path.display(), e))?;
-    if val.get("beats").is_some() {
+    let is_dsl_scenes = val
+        .get("scenes")
+        .and_then(|s| s.as_array())
+        .map(|arr| {
+            arr.iter()
+                .any(|item| item.get("beats").is_some() || item.get("environment").is_some())
+        })
+        .unwrap_or(false);
+    if val.get("beats").is_some() || is_dsl_scenes {
         let sheet: BeatSheet = serde_json::from_value(val)
             .map_err(|e| format!("JSON BeatSheet parse error in '{}': {}", path.display(), e))?;
         return compile_beatsheet_with_base_dir(&sheet, base_dir);
@@ -4168,5 +4321,57 @@ beats:
             serde_yaml::from_str(&format!("title: \"V2\"\nversion: 2\n{}", base_body)).unwrap();
         let v2_scene = compile_beatsheet(&v2_sheet).unwrap();
         assert_eq!(v2_scene.bio_agents[0].meta.t_in, Some(1.0));
+    }
+
+    #[test]
+    fn multi_scene_compiles_themes_and_validates_transitions() {
+        let yaml = r##"
+title: "Multi-Scene Cuts"
+aspect: landscape
+theme: kurzgesagt_vector
+scenes:
+  - id: intro
+    duration: 2.0
+    theme: kurzgesagt_vector
+    environment:
+      - { kind: membrane_orb, id: orb, at: [500, 500], radius: 90, color: cyan }
+    beats:
+      - { label: "HOLD", duration: 2.0, verbs: [] }
+  - id: slash_cut
+    duration: 2.0
+    theme: tinted_engraving
+    transition_in: { kind: diagonal_slash_wipe, duration: 0.4, angle_deg: -28, edge_color: "#38E8FF" }
+    environment:
+      - { kind: chamber, id: ch, at: [960, 560], width: 280, height: 180, color: crimson }
+    beats:
+      - { label: "HOLD", duration: 2.0, verbs: [] }
+  - id: bp_cut
+    duration: 2.0
+    theme: blueprint
+    transition_in: { kind: whip_pan, duration: 0.35, dir: [1.0, 0.0] }
+    environment:
+      - { kind: dna_helix, id: d1, from: [460, 540], to: [1460, 540], color: cyan }
+    beats:
+      - { label: "HOLD", duration: 2.0, verbs: [] }
+"##;
+        let sheet: BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = compile_beatsheet(&sheet).unwrap();
+        assert_eq!(scene.scenes.len(), 3);
+        assert!((scene.duration - 6.0).abs() < 1e-3);
+        assert_eq!(scene.scenes[0].theme, Some(Theme::KurzgesagtVector));
+        assert_eq!(scene.scenes[1].theme, Some(Theme::TintedEngraving));
+        assert_eq!(scene.scenes[2].theme, Some(Theme::Blueprint));
+        assert!((scene.scenes[1].t_start - 2.0).abs() < 1e-3);
+        assert!((scene.scenes[2].t_start - 4.0).abs() < 1e-3);
+
+        // Reject duplicate shot IDs
+        let mut dup = scene.clone();
+        dup.scenes[1].id = "intro".to_string();
+        assert!(dup.validate().is_err());
+
+        // Reject overlapping shots
+        let mut overlap = scene.clone();
+        overlap.scenes[1].t_start = 1.0;
+        assert!(overlap.validate().is_err());
     }
 }

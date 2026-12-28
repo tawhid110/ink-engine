@@ -93,6 +93,7 @@ Installed binary: **`C:\Users\hp\.cargo\bin\ink_engine.exe`** (`ink_engine 1.1.0
   - **HUD Widgets:** `waveform` (`spikes: Vec<f32>` + legacy `spike_at`; auto-collects `slash`, `clash`, `shatter_prop`, `lyse`, `fire_impulse`, `dock_ligand`), `bracket`
 - `cast`: optional list of upfront entities (`type: actor` or `type: bio`).
 - `beats`: list of timed/sequential story beats (`label?`, `at?`, `duration`, `camera?`, `caption?`, `callout?`, `verbs` — alias `actions`).
+- `scenes`: optional multi-scene shots (`id`, `duration?`, `theme?`, `ground_y?`, `parallax?`, `depth_preset?`, `transition_in`, `camera_tracks?`, `postfx?`, `environment`, `cast`, `beats`). Transitions: `hard_cut` (default), `crossfade`, `flash_white`, `flash_black`, `whip_pan` (`dir`), `iris_wipe` (`center`), `diagonal_slash_wipe` (`angle_deg`, `edge_color`), `zoom_through` (`focal`). Global `.srt` subtitles stay continuous across cuts and transitions.
 
 ### Named Anchors & Offsets (`AnchorRef`)
 Any position field accepts `[x, y]`, `"anchor_name"`, `"anchor_name + [dx, dy]"`, `"anchor_name - [dx, dy]"`, `"@entity_id"`, `"@entity_id + [dx, dy]"`, or `{ anchor: "@id", offset: [dx, dy] }`.

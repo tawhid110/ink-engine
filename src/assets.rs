@@ -83,13 +83,25 @@ impl AssetCache {
     /// Pre-loads every file-backed `SchematicNode::Sprite` and custom particle sprite once before rendering.
     pub fn preload_for_scene(scene: &Scene) -> Result<Self, String> {
         let mut cache = Self::new();
-        for node in &scene.schematics {
+        Self::preload_nodes(&mut cache, &scene.schematics, scene.base_dir.as_deref())?;
+        for shot in &scene.scenes {
+            Self::preload_nodes(&mut cache, &shot.schematics, scene.base_dir.as_deref())?;
+        }
+        Ok(cache)
+    }
+
+    fn preload_nodes(
+        cache: &mut Self,
+        nodes: &[SchematicNode],
+        base_dir: Option<&Path>,
+    ) -> Result<(), String> {
+        for node in nodes {
             match node {
                 SchematicNode::Sprite { src, .. } => {
                     if src.starts_with("mem://") {
                         continue;
                     }
-                    let resolved = resolve_asset_path(src, scene.base_dir.as_deref());
+                    let resolved = resolve_asset_path(src, base_dir);
                     cache.load_png_file(src, &resolved)?;
                 }
                 SchematicNode::ParticleEmitter {
@@ -99,13 +111,13 @@ impl AssetCache {
                     if src.starts_with("mem://") {
                         continue;
                     }
-                    let resolved = resolve_asset_path(src, scene.base_dir.as_deref());
+                    let resolved = resolve_asset_path(src, base_dir);
                     cache.load_png_file(src, &resolved)?;
                 }
                 _ => {}
             }
         }
-        Ok(cache)
+        Ok(())
     }
 }
 

@@ -21,8 +21,16 @@ camera_tracks: {}          # optional continuous Track overrides: { target?, zoo
 postfx: {}                 # optional { bloom: { enabled, threshold, soft_knee, intensity, radius, mode: screen|add } }
 environment: []            # optional list of EnvProp (tagged by `kind`)
 cast: []                   # optional upfront entities (`type: actor` | `type: bio`)
-beats: []                  # required (>= 1 beat): { label?, at?, duration, camera?, caption?, callout?, verbs[] }
+beats: []                  # required (>= 1 beat) for single-scene mode
+scenes: []                 # optional multi-scene shots (replaces top-level `beats`/`environment`/`cast`):
+                           #   [{ id, duration?, theme?, ground_y?, parallax?, depth_preset?,
+                           #      transition_in: { kind, duration?, dir?, center?, focal?, angle_deg?, edge_color? },
+                           #      camera_tracks?, postfx?, environment[], cast[], beats[] }]
 ```
+
+- **Multi-Scene Transitions (`scenes[].transition_in.kind`, v2 Step 1.3):**
+  - `hard_cut` (default) | `crossfade` | `flash_white` | `flash_black` | `whip_pan` (`dir: [dx, dy]`) | `iris_wipe` (`center: [x, y]`, normalized `0..=1` or px) | `diagonal_slash_wipe` (`angle_deg`, `edge_color`) | `zoom_through` (`focal: [x, y]`). Default `duration: 0.35s`.
+  - Global `.srt` subtitles render continuously across cuts and transitions; `--auto-sfx` extracts and shifts Foley events per shot.
 
 - **`aspect` aliases:**
   - `landscape` (`"16:9"`, `"16x9"`, `"widescreen"`) → `1920×1080`, `ground_y: 840`

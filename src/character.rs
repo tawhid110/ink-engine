@@ -1554,6 +1554,7 @@ mod tests {
                 schematics: vec![],
                 bio_agents: vec![],
                 postfx: crate::schema::PostFxSpec::default(),
+                scenes: vec![],
                 base_dir: None,
                 actors: vec![ActorSpec {
                     id: "test".to_string(),
