@@ -167,6 +167,33 @@ impl ThemeConfig {
                 boil_scale: 0.0,
                 glow_gain: Some(0.82),
             },
+            Theme::MangaBw => Self {
+                theme,
+                bg: Color::from_rgba8(247, 244, 236, 255),
+                bg_bottom: Color::from_rgba8(236, 232, 222, 255),
+                ink: Color::from_rgba8(10, 10, 13, 255),
+                ink_soft: Color::from_rgba8(34, 34, 40, 225),
+                grid: Color::from_rgba8(140, 136, 128, 36),
+                pipe_fill: Color::from_rgba8(242, 239, 232, 255),
+                pipe_shadow: Color::from_rgba8(190, 186, 178, 255),
+                chamber_fill: Color::from_rgba8(247, 244, 236, 255),
+                chamber_shadow: Color::from_rgba8(178, 174, 166, 255),
+                panel_fill: Color::from_rgba8(247, 244, 236, 255),
+                panel_shadow: Color::from_rgba8(206, 202, 194, 255),
+                actor_fill: Color::from_rgba8(247, 244, 236, 255),
+                actor_shadow: Color::from_rgba8(24, 24, 30, 255),
+                ground_cap: Color::from_rgba8(247, 244, 236, 255),
+                ground_base: Color::from_rgba8(18, 18, 22, 255),
+                ground_shadow: Color::from_rgba8(10, 10, 13, 255),
+                cyan: Color::from_rgba8(24, 24, 30, 255),
+                amber: Color::from_rgba8(120, 118, 114, 255),
+                crimson: Color::from_rgba8(230, 57, 70, 255),
+                backdrop_style: BackdropStyle::ParchmentGrain,
+                hatch_mode: HatchMode::ShadowOnly,
+                line_style: LineStyle::HandDrawnBoil,
+                boil_scale: 0.45,
+                glow_gain: None,
+            },
         }
     }
 
@@ -1075,6 +1102,17 @@ pub fn apply_impact_flash(pixmap: &mut Pixmap, theme: Theme) {
                     px[0] = 255;
                     px[1] = 232;
                     px[2] = 148;
+                }
+            }
+            Theme::MangaBw => {
+                if lum > 128 {
+                    px[0] = 10;
+                    px[1] = 10;
+                    px[2] = 13;
+                } else {
+                    px[0] = 247;
+                    px[1] = 244;
+                    px[2] = 236;
                 }
             }
         }

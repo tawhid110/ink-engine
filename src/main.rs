@@ -16,6 +16,7 @@ mod postfx;
 mod preview;
 mod render;
 mod schema;
+mod screentone;
 mod subtitles;
 mod svg_import;
 mod text;
@@ -47,6 +48,8 @@ enum CliTheme {
     TintedEngraving,
     #[value(alias = "kurzgesagt_vector")]
     KurzgesagtVector,
+    #[value(name = "manga-bw", alias = "manga_bw")]
+    MangaBw,
 }
 
 impl From<CliTheme> for Theme {
@@ -56,6 +59,7 @@ impl From<CliTheme> for Theme {
             CliTheme::Blueprint => Theme::Blueprint,
             CliTheme::TintedEngraving => Theme::TintedEngraving,
             CliTheme::KurzgesagtVector => Theme::KurzgesagtVector,
+            CliTheme::MangaBw => Theme::MangaBw,
         }
     }
 }

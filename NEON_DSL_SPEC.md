@@ -9,7 +9,7 @@ Compact system-prompt reference for authoring validated `.yaml` / `.yml` / `.jso
 ```yaml
 version: 2                 # optional (2 = auto spawn_bio t_in at beat start; omit for v1.1 compat)
 title: string              # required
-theme: kurzgesagt_vector   # default | tinted_engraving | engraving | blueprint
+theme: kurzgesagt_vector   # default | tinted_engraving | engraving | blueprint | manga_bw
 aspect: landscape          # optional: landscape (16:9) | shorts (9:16) | square (1:1)
 width: 1920                # optional override (min 128, max 7680)
 height: 1080               # optional override (min 128, max 4320)
@@ -52,6 +52,7 @@ scenes: []                 # optional multi-scene shots (replaces top-level `bea
 | `tinted_engraving` | Vintage slate-teal paper, ochre/crimson fills, shadow hatching | Off | Foreground ink only | Stylized anime action & documentaries |
 | `engraving` | Warm parchment, charcoal ink, full hatching | Off | Foreground ink only | Classic woodcut / history explainers |
 | `blueprint` | Deep navy grid, cyan/amber chalk lines, clamped glow | On | No | Engineering, physics & CAD schematics |
+| `manga_bw` | Stark `#0A0A0D` ink, `#F7F4EC` paper tooth, `#E63946` spot crimson | Off | Foreground ink only | Shonen/seinen manga, dramatic duels & halftone panels |
 
 - `depth_preset: auto` selects:
   - `microscopic` when any `bio_agents`, `vessel`, `tissue_layer`, `neuron`, `synapse_receptor`, or `dna_helix` exist

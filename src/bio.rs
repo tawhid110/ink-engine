@@ -65,36 +65,42 @@ pub fn resolve_semantic_color(name: &str, cfg: &ThemeConfig) -> Color {
             Theme::Blueprint => Color::from_rgba8(64, 224, 208, 255),
             Theme::TintedEngraving => Color::from_rgba8(62, 142, 138, 255),
             Theme::Engraving => Color::from_rgba8(68, 128, 124, 255),
+            Theme::MangaBw => Color::from_rgba8(140, 140, 146, 255),
         },
         "emerald" | "green" | "lime" => match cfg.theme {
             Theme::KurzgesagtVector => Color::from_rgba8(98, 232, 122, 255),
             Theme::Blueprint => Color::from_rgba8(92, 240, 168, 255),
             Theme::TintedEngraving => Color::from_rgba8(96, 156, 98, 255),
             Theme::Engraving => Color::from_rgba8(88, 134, 82, 255),
+            Theme::MangaBw => Color::from_rgba8(118, 118, 124, 255),
         },
         "violet" | "purple" | "indigo" => match cfg.theme {
             Theme::KurzgesagtVector => Color::from_rgba8(152, 118, 255, 255),
             Theme::Blueprint => Color::from_rgba8(168, 142, 255, 255),
             Theme::TintedEngraving => Color::from_rgba8(116, 96, 156, 255),
             Theme::Engraving => Color::from_rgba8(102, 86, 130, 255),
+            Theme::MangaBw => Color::from_rgba8(92, 92, 98, 255),
         },
         "coral" | "pink" | "salmon" => match cfg.theme {
             Theme::KurzgesagtVector => Color::from_rgba8(242, 122, 138, 255),
             Theme::Blueprint => Color::from_rgba8(216, 116, 148, 255),
             Theme::TintedEngraving => Color::from_rgba8(196, 122, 112, 255),
             Theme::Engraving => Color::from_rgba8(178, 120, 108, 255),
+            Theme::MangaBw => Color::from_rgba8(208, 206, 202, 255),
         },
         "rose" | "vessel" => match cfg.theme {
             Theme::KurzgesagtVector => Color::from_rgba8(186, 48, 86, 255),
             Theme::Blueprint => Color::from_rgba8(164, 58, 92, 255),
             Theme::TintedEngraving => Color::from_rgba8(148, 62, 68, 255),
             Theme::Engraving => Color::from_rgba8(136, 56, 56, 255),
+            Theme::MangaBw => Color::from_rgba8(230, 57, 70, 255),
         },
         "gold" | "yellow" => match cfg.theme {
             Theme::KurzgesagtVector => Color::from_rgba8(255, 214, 78, 255),
             Theme::Blueprint => Color::from_rgba8(255, 206, 92, 255),
             Theme::TintedEngraving => Color::from_rgba8(208, 162, 68, 255),
             Theme::Engraving => Color::from_rgba8(182, 140, 62, 255),
+            Theme::MangaBw => Color::from_rgba8(192, 190, 184, 255),
         },
         "ivory" | "white" => Color::from_rgba8(246, 244, 236, 255),
         _ => cfg.cyan,
@@ -131,6 +137,7 @@ fn canonical_bio_palette(
         Theme::Blueprint => Color::from_rgba8(216, 240, 255, 255),
         Theme::TintedEngraving => Color::from_rgba8(28, 34, 36, 255),
         Theme::Engraving => cfg.ink,
+        Theme::MangaBw => cfg.ink,
     };
     let hi = Color::from_rgba8(255, 253, 246, 225);
 
@@ -156,6 +163,11 @@ fn canonical_bio_palette(
                 Color::from_rgba8(98, 86, 118, 255),
                 cfg.cyan,
             ),
+            Theme::MangaBw => (
+                Color::from_rgba8(244, 242, 236, 255),
+                Color::from_rgba8(48, 48, 54, 255),
+                cfg.crimson,
+            ),
         },
         BioKind::Macrophage => match cfg.theme {
             Theme::KurzgesagtVector => (
@@ -177,6 +189,11 @@ fn canonical_bio_palette(
                 Color::from_rgba8(178, 196, 182, 255),
                 Color::from_rgba8(62, 82, 74, 255),
                 cfg.cyan,
+            ),
+            Theme::MangaBw => (
+                Color::from_rgba8(206, 206, 202, 255),
+                Color::from_rgba8(34, 34, 40, 255),
+                Color::from_rgba8(247, 244, 236, 255),
             ),
         },
         BioKind::Rbc => match cfg.theme {
@@ -200,6 +217,11 @@ fn canonical_bio_palette(
                 Color::from_rgba8(112, 36, 32, 255),
                 cfg.crimson,
             ),
+            Theme::MangaBw => (
+                Color::from_rgba8(230, 57, 70, 255),
+                Color::from_rgba8(92, 18, 26, 255),
+                Color::from_rgba8(255, 248, 246, 255),
+            ),
         },
         BioKind::Platelet => match cfg.theme {
             Theme::KurzgesagtVector => (
@@ -221,6 +243,11 @@ fn canonical_bio_palette(
                 Color::from_rgba8(218, 182, 116, 255),
                 Color::from_rgba8(148, 106, 48, 255),
                 cfg.amber,
+            ),
+            Theme::MangaBw => (
+                Color::from_rgba8(224, 222, 216, 255),
+                Color::from_rgba8(112, 112, 118, 255),
+                cfg.ink,
             ),
         },
         BioKind::Lymphocyte => match cfg.theme {
@@ -244,6 +271,11 @@ fn canonical_bio_palette(
                 Color::from_rgba8(72, 84, 112, 255),
                 cfg.cyan,
             ),
+            Theme::MangaBw => (
+                Color::from_rgba8(186, 186, 190, 255),
+                Color::from_rgba8(28, 28, 34, 255),
+                Color::from_rgba8(247, 244, 236, 255),
+            ),
         },
         BioKind::Antibody => match cfg.theme {
             Theme::KurzgesagtVector => (
@@ -261,6 +293,11 @@ fn canonical_bio_palette(
                 Color::from_rgba8(62, 128, 138, 255),
                 Color::from_rgba8(38, 78, 86, 255),
                 cfg.amber,
+            ),
+            Theme::MangaBw => (
+                Color::from_rgba8(247, 244, 236, 255),
+                Color::from_rgba8(64, 64, 70, 255),
+                cfg.crimson,
             ),
         },
         BioKind::Bacterium => match cfg.theme {
@@ -284,6 +321,11 @@ fn canonical_bio_palette(
                 Color::from_rgba8(74, 94, 52, 255),
                 cfg.amber,
             ),
+            Theme::MangaBw => (
+                Color::from_rgba8(126, 126, 132, 255),
+                Color::from_rgba8(36, 36, 42, 255),
+                Color::from_rgba8(247, 244, 236, 255),
+            ),
         },
         BioKind::Virus => match cfg.theme {
             Theme::KurzgesagtVector => (
@@ -305,6 +347,11 @@ fn canonical_bio_palette(
                 Color::from_rgba8(172, 56, 66, 255),
                 Color::from_rgba8(98, 28, 34, 255),
                 cfg.amber,
+            ),
+            Theme::MangaBw => (
+                Color::from_rgba8(44, 44, 50, 255),
+                Color::from_rgba8(14, 14, 18, 255),
+                cfg.crimson,
             ),
         },
     };
@@ -1939,6 +1986,7 @@ pub fn draw_neuron(
         Theme::Blueprint => Color::from_rgba8(44, 114, 162, 255),
         Theme::TintedEngraving => Color::from_rgba8(226, 214, 186, 255),
         Theme::Engraving => Color::from_rgba8(236, 228, 208, 255),
+        Theme::MangaBw => Color::from_rgba8(242, 240, 234, 255),
     };
     let spark_col = match cfg.theme {
         Theme::Engraving => Color::from_rgba8(216, 128, 36, 255),
@@ -2195,6 +2243,7 @@ pub fn draw_synapse_receptor(
         Theme::Blueprint => Color::from_rgba8(82, 168, 224, 255),
         Theme::TintedEngraving => Color::from_rgba8(148, 126, 108, 255),
         Theme::Engraving => Color::from_rgba8(142, 128, 108, 255),
+        Theme::MangaBw => Color::from_rgba8(148, 148, 152, 255),
     };
     let outline = match cfg.theme {
         Theme::Blueprint => Color::from_rgba8(216, 240, 255, 255),
@@ -2543,6 +2592,7 @@ pub fn draw_dna_helix(
         Theme::Blueprint => Color::from_rgba8(255, 198, 96, 255),
         Theme::TintedEngraving => Color::from_rgba8(186, 128, 72, 255),
         Theme::Engraving => cfg.amber,
+        Theme::MangaBw => cfg.crimson,
     };
     let outline = match cfg.theme {
         Theme::Blueprint => Color::from_rgba8(216, 240, 255, 255),

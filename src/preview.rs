@@ -77,6 +77,7 @@ fn theme_label(theme: Theme) -> &'static str {
         Theme::Blueprint => "blueprint",
         Theme::TintedEngraving => "tinted_engraving",
         Theme::KurzgesagtVector => "kurzgesagt_vector",
+        Theme::MangaBw => "manga_bw",
     }
 }
 
@@ -85,7 +86,8 @@ fn next_theme(theme: Theme) -> Theme {
         Theme::Engraving => Theme::Blueprint,
         Theme::Blueprint => Theme::TintedEngraving,
         Theme::TintedEngraving => Theme::KurzgesagtVector,
-        Theme::KurzgesagtVector => Theme::Engraving,
+        Theme::KurzgesagtVector => Theme::MangaBw,
+        Theme::MangaBw => Theme::Engraving,
     }
 }
 

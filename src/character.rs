@@ -98,6 +98,21 @@ fn palette_for(cfg: &ThemeConfig, style: ActorStyle) -> CharPalette {
             hi: Color::from_rgba8(255, 252, 242, 200),
             metal: Color::from_rgba8(184, 174, 152, 255),
         },
+        Theme::MangaBw => CharPalette {
+            skin: Color::from_rgba8(247, 244, 236, 255),
+            skin_sh: Color::from_rgba8(208, 206, 200, 255),
+            coat: Color::from_rgba8(245, 242, 235, 255),
+            coat_sh: Color::from_rgba8(178, 176, 170, 255),
+            back_limb: Color::from_rgba8(54, 54, 60, 255),
+            pants: Color::from_rgba8(24, 24, 28, 255),
+            boot: Color::from_rgba8(12, 12, 16, 255),
+            boot_sole: Color::from_rgba8(182, 180, 174, 255),
+            belt: Color::from_rgba8(10, 10, 13, 255),
+            visor_bg: Color::from_rgba8(10, 10, 13, 255),
+            outline: Color::from_rgba8(10, 10, 13, 255),
+            hi: Color::from_rgba8(255, 254, 250, 240),
+            metal: Color::from_rgba8(186, 186, 190, 255),
+        },
     }
 }
 
@@ -637,6 +652,7 @@ fn draw_upgraded_actor(
         Theme::KurzgesagtVector => 0.0,
         Theme::Engraving => 0.55,
         Theme::TintedEngraving => 0.48,
+        Theme::MangaBw => 0.52,
         Theme::Blueprint => {
             if style == ActorStyle::StylizedInk {
                 0.42

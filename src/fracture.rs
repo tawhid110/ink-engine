@@ -965,6 +965,10 @@ fn glass_colors(cfg: &ThemeConfig) -> (Color, Color) {
             Color::from_rgba8(232, 238, 234, 175),
             Color::from_rgba8(178, 190, 184, 175),
         ),
+        Theme::MangaBw => (
+            Color::from_rgba8(244, 242, 236, 185),
+            Color::from_rgba8(166, 166, 172, 185),
+        ),
     }
 }
 

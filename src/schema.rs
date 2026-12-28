@@ -727,6 +727,7 @@ pub enum Theme {
     Blueprint,
     TintedEngraving,
     KurzgesagtVector,
+    MangaBw,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1335,6 +1336,80 @@ pub struct StrokeSpec {
     pub nib: Option<NibPreset>,
 }
 
+fn default_tone_lpi() -> f32 {
+    60.0
+}
+fn default_tone_angle() -> f32 {
+    45.0
+}
+fn default_tone_density() -> f32 {
+    0.35
+}
+fn default_tone_ink() -> String {
+    "#0A0A0D".to_string()
+}
+fn default_hatch_angle() -> f32 {
+    35.0
+}
+fn default_hatch_spacing() -> f32 {
+    8.0
+}
+fn default_hatch_wobble() -> f32 {
+    0.35
+}
+fn default_sand_grain() -> f32 {
+    2.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScreentoneKind {
+    HalftoneDot {
+        #[serde(default = "default_tone_lpi")]
+        lpi: f32,
+        #[serde(default = "default_tone_angle")]
+        angle_deg: f32,
+        #[serde(default = "default_tone_density")]
+        density: f32,
+        #[serde(default = "default_tone_ink")]
+        color: String,
+    },
+    GradientTone {
+        from: [f32; 2],
+        to: [f32; 2],
+        start_density: f32,
+        end_density: f32,
+        #[serde(default = "default_tone_lpi")]
+        lpi: f32,
+        #[serde(default = "default_tone_angle")]
+        angle_deg: f32,
+        #[serde(default = "default_tone_ink")]
+        color: String,
+    },
+    CrossHatch {
+        #[serde(default = "default_hatch_angle")]
+        angle_a: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_b: Option<f32>,
+        #[serde(default = "default_hatch_spacing")]
+        spacing: f32,
+        #[serde(default = "default_hatch_wobble")]
+        wobble: f32,
+        #[serde(default = "default_tone_ink")]
+        color: String,
+    },
+    SandNoiseTone {
+        #[serde(default = "default_tone_density")]
+        density: f32,
+        #[serde(default = "default_sand_grain")]
+        grain_size: f32,
+        #[serde(default = "default_tone_ink")]
+        color: String,
+        #[serde(default)]
+        seed: u64,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SchematicNode {
@@ -1741,6 +1816,8 @@ pub enum SchematicNode {
         morph_to: Option<String>,
         #[serde(default, skip_serializing_if = "Track::is_empty")]
         morph_t: Track<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screentone: Option<ScreentoneKind>,
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
@@ -2856,6 +2933,7 @@ impl Scene {
                     pen_tip_radius,
                     morph_to,
                     morph_t,
+                    screentone,
                     ..
                 } => {
                     let lbl = format!("schematics[{}] vector_path '{}'", i, id);
@@ -2894,6 +2972,82 @@ impl Scene {
                         crate::vector::validate_paint_spec(&st.color, &format!("{}.stroke.color", lbl), &mut errs);
                         if !st.width.is_finite() || st.width <= 0.0 {
                             errs.push(format!("{}: stroke.width must be finite and > 0.0 (got {})", lbl, st.width));
+                        }
+                    }
+                    if let Some(st_kind) = screentone {
+                        match st_kind {
+                            ScreentoneKind::HalftoneDot { lpi, angle_deg, density, color } => {
+                                if !lpi.is_finite() || *lpi <= 0.0 {
+                                    errs.push(format!("{}.screentone.lpi must be finite and > 0.0", lbl));
+                                }
+                                if !angle_deg.is_finite() {
+                                    errs.push(format!("{}.screentone.angle_deg must be finite", lbl));
+                                }
+                                if !density.is_finite() || !(0.0..=1.0).contains(density) {
+                                    errs.push(format!("{}.screentone.density must be in 0.0..=1.0", lbl));
+                                }
+                                if let Err(e) = crate::vector::resolve_paint_color(color) {
+                                    errs.push(format!("{}.screentone.color: {}", lbl, e));
+                                }
+                            }
+                            ScreentoneKind::GradientTone {
+                                from,
+                                to,
+                                start_density,
+                                end_density,
+                                lpi,
+                                angle_deg,
+                                color,
+                            } => {
+                                if !from[0].is_finite() || !from[1].is_finite() || !to[0].is_finite() || !to[1].is_finite() {
+                                    errs.push(format!("{}.screentone endpoints must be finite", lbl));
+                                }
+                                if !start_density.is_finite() || !(0.0..=1.0).contains(start_density) {
+                                    errs.push(format!("{}.screentone.start_density must be in 0.0..=1.0", lbl));
+                                }
+                                if !end_density.is_finite() || !(0.0..=1.0).contains(end_density) {
+                                    errs.push(format!("{}.screentone.end_density must be in 0.0..=1.0", lbl));
+                                }
+                                if !lpi.is_finite() || *lpi <= 0.0 {
+                                    errs.push(format!("{}.screentone.lpi must be finite and > 0.0", lbl));
+                                }
+                                if !angle_deg.is_finite() {
+                                    errs.push(format!("{}.screentone.angle_deg must be finite", lbl));
+                                }
+                                if let Err(e) = crate::vector::resolve_paint_color(color) {
+                                    errs.push(format!("{}.screentone.color: {}", lbl, e));
+                                }
+                            }
+                            ScreentoneKind::CrossHatch { angle_a, angle_b, spacing, wobble, color } => {
+                                if !angle_a.is_finite() {
+                                    errs.push(format!("{}.screentone.angle_a must be finite", lbl));
+                                }
+                                if let Some(b) = angle_b {
+                                    if !b.is_finite() {
+                                        errs.push(format!("{}.screentone.angle_b must be finite", lbl));
+                                    }
+                                }
+                                if !spacing.is_finite() || *spacing <= 0.0 {
+                                    errs.push(format!("{}.screentone.spacing must be finite and > 0.0", lbl));
+                                }
+                                if !wobble.is_finite() || *wobble < 0.0 {
+                                    errs.push(format!("{}.screentone.wobble must be finite and >= 0.0", lbl));
+                                }
+                                if let Err(e) = crate::vector::resolve_paint_color(color) {
+                                    errs.push(format!("{}.screentone.color: {}", lbl, e));
+                                }
+                            }
+                            ScreentoneKind::SandNoiseTone { density, grain_size, color, .. } => {
+                                if !density.is_finite() || !(0.0..=1.0).contains(density) {
+                                    errs.push(format!("{}.screentone.density must be in 0.0..=1.0", lbl));
+                                }
+                                if !grain_size.is_finite() || *grain_size <= 0.0 {
+                                    errs.push(format!("{}.screentone.grain_size must be finite and > 0.0", lbl));
+                                }
+                                if let Err(e) = crate::vector::resolve_paint_color(color) {
+                                    errs.push(format!("{}.screentone.color: {}", lbl, e));
+                                }
+                            }
                         }
                     }
                     if let Some(cid) = clip_to {
@@ -3800,5 +3954,38 @@ mod tests {
             let back: BlendMode2D = serde_json::from_str(&json).unwrap();
             assert_eq!(back, mode);
         }
+    }
+
+    #[test]
+    fn theme_manga_bw_serde_and_screentone_validation() {
+        let json = serde_json::to_string(&Theme::MangaBw).unwrap();
+        assert_eq!(json, "\"manga_bw\"");
+        let back: Theme = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, Theme::MangaBw);
+
+        let yaml = r##"
+title: "bad tone"
+width: 640
+height: 360
+fps: 30
+theme: manga_bw
+environment:
+  - kind: vector_path
+    id: bad
+    at: [100, 100]
+    d: "M 0 0 L 50 0 L 50 50 Z"
+    screentone:
+      kind: halftone_dot
+      lpi: -5.0
+      density: 1.5
+      color: "not_a_color"
+beats:
+  - { label: "HOLD", duration: 1.0, verbs: [] }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let err = crate::dsl::compile_beatsheet(&sheet).unwrap_err();
+        assert!(err.contains("screentone.lpi"), "unexpected err: {err}");
+        assert!(err.contains("screentone.density"), "unexpected err: {err}");
+        assert!(err.contains("screentone.color"), "unexpected err: {err}");
     }
 }

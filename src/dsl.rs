@@ -5,8 +5,8 @@ use crate::schema::{
     BioAction, BioAgent, BioKind, BreakEvent, BreakMode, BubbleVariant, CameraBeat, CameraTracks,
     ColorRampKind, DepthPreset, DropShadow, Easing, EmitterShape, GaitMode, Headgear, KenBurns,
     LayerMeta, NibPreset, ParticleDrawShape, ParticleMotion, PaintSpec, PostFxSpec, ReceptorMode,
-    Scene, SceneShot, SchematicNode, SpriteFilterQuality, StrokeLineCap, StrokeLineJoin,
-    StrokeSpec, Theme, TransitionSpec, VectorFillRule, WeatherDriftStyle,
+    Scene, SceneShot, SchematicNode, ScreentoneKind, SpriteFilterQuality, StrokeLineCap,
+    StrokeLineJoin, StrokeSpec, Theme, TransitionSpec, VectorFillRule, WeatherDriftStyle,
 };
 use crate::timeline::{CurveKind, Keyframe, Track};
 use serde::{Deserialize, Serialize};
@@ -871,6 +871,8 @@ pub enum EnvProp {
         morph_to: Option<String>,
         #[serde(default)]
         morph_t: Track<f32>,
+        #[serde(default)]
+        screentone: Option<ScreentoneKind>,
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
@@ -2476,6 +2478,7 @@ pub fn compile_beatsheet_with_base_dir(
                 pen_tip_radius,
                 morph_to,
                 morph_t,
+                screentone,
                 meta,
             } => {
                 let pos = spatial.resolve(at)?;
@@ -2497,6 +2500,7 @@ pub fn compile_beatsheet_with_base_dir(
                     pen_tip_radius: *pen_tip_radius,
                     morph_to: morph_to.clone(),
                     morph_t: morph_t.clone(),
+                    screentone: screentone.clone(),
                     meta: meta.clone(),
                 });
             }

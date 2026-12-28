@@ -631,6 +631,12 @@ fn smoke_palette(cfg: &ThemeConfig) -> (Color, Color, Color, Color) {
             Color::from_rgba8(34, 28, 72, 235),
             Color::from_rgba8(255, 255, 255, 230),
         ),
+        Theme::MangaBw => (
+            Color::from_rgba8(247, 244, 236, 250),
+            Color::from_rgba8(186, 184, 178, 250),
+            Color::from_rgba8(10, 10, 13, 255),
+            Color::from_rgba8(255, 254, 250, 240),
+        ),
     }
 }
 
@@ -728,6 +734,7 @@ pub fn draw_ground_shockwaves(
         Theme::KurzgesagtVector => Color::from_rgba8(255, 240, 178, 255),
         Theme::TintedEngraving => cfg.amber,
         Theme::Engraving => cfg.ink,
+        Theme::MangaBw => cfg.ink,
     };
 
     for w in waves {
@@ -987,6 +994,7 @@ pub fn draw_multilayer_slash_smear(
         ),
         Theme::TintedEngraving => (cfg.ink, accent, Color::from_rgba8(252, 248, 234, 250)),
         Theme::Engraving => (cfg.ink, accent, Color::from_rgba8(252, 246, 230, 245)),
+        Theme::MangaBw => (cfg.ink, accent, Color::from_rgba8(247, 244, 236, 255)),
     };
 
     // Layer 1: Wide outer crescent sweep

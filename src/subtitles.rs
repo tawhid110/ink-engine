@@ -482,6 +482,13 @@ fn subtitle_palette(cfg: &ThemeConfig) -> (Color, Color, Color, Color, Color) {
             Color::from_rgba8(22, 18, 15, 255),
             Color::from_rgba8(34, 28, 22, 95),
         ),
+        Theme::MangaBw => (
+            Color::from_rgba8(247, 244, 236, 248),
+            Color::from_rgba8(10, 10, 13, 255),
+            Color::from_rgba8(230, 57, 70, 255),
+            Color::from_rgba8(10, 10, 13, 255),
+            Color::from_rgba8(10, 10, 13, 180),
+        ),
     }
 }
 

@@ -1058,6 +1058,9 @@ fn render_single_scene_into_pixmap(
         weather::apply_lightning_ambient_flash(pixmap, rgb, strength);
     }
 
+    // 11a''. Subtle analog paper-tooth grain (MangaBw theme)
+    crate::screentone::apply_paper_tooth(pixmap, theme);
+
     // 11b. Optional bilingual Bangla + English SRT subtitle pill (on top of scene + HUD + glow)
     if let Some(track) = subtitles {
         draw_subtitles(pixmap, &mut scratch.text, track, timing.real_time, cfg);
@@ -1715,7 +1718,7 @@ fn contrast_text_on(bg: Color) -> Color {
 fn panel_text_color(cfg: &ThemeConfig) -> Color {
     match cfg.theme {
         Theme::Blueprint | Theme::KurzgesagtVector => Color::from_rgba8(232, 242, 255, 255),
-        Theme::Engraving | Theme::TintedEngraving => cfg.ink,
+        Theme::Engraving | Theme::TintedEngraving | Theme::MangaBw => cfg.ink,
     }
 }
 
@@ -1732,6 +1735,7 @@ fn pipe_highlight_color(cfg: &ThemeConfig) -> Color {
         Theme::Blueprint => Color::from_rgba8(160, 232, 255, 195),
         Theme::TintedEngraving => Color::from_rgba8(232, 240, 238, 195),
         Theme::KurzgesagtVector => Color::from_rgba8(190, 252, 255, 220),
+        Theme::MangaBw => Color::from_rgba8(247, 244, 236, 240),
     }
 }
 
@@ -2500,6 +2504,7 @@ fn draw_schematic_node(
                     Theme::Blueprint => Color::from_rgba8(32, 78, 128, 240),
                     Theme::TintedEngraving => Color::from_rgba8(146, 160, 164, 255),
                     Theme::Engraving => Color::from_rgba8(204, 192, 166, 255),
+                    Theme::MangaBw => Color::from_rgba8(186, 184, 178, 255),
                 };
                 for g in &gear_specs {
                     let gpoly = build_gear_polygon(g.center, g.pitch_r, g.teeth, g.angle_rad);
@@ -3531,6 +3536,7 @@ fn draw_schematic_node(
             pen_tip_color,
             pen_tip_radius,
             morph_t,
+            screentone,
             ..
         } => {
             vector::draw_vector_path(
@@ -3551,6 +3557,7 @@ fn draw_schematic_node(
                 pen_tip_color.as_deref(),
                 *pen_tip_radius,
                 morph_t,
+                screentone.as_ref(),
                 timing.real_time,
                 cam_xform,
                 xform,
@@ -4973,6 +4980,60 @@ beats:
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
         let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
         scene.validate().expect("sfx_text validates");
+
+        let single = render_single_frame_with_subtitles(&scene, 0.5, None, None);
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 13, 18, 4, None, |f, pix| {
+            if f == 15 {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
+    }
+
+    #[test]
+    fn step4_2_screentone_manga_bw_rayon_deterministic() {
+        let yaml = r##"
+title: "Manga Screentone QA"
+width: 640
+height: 360
+fps: 30
+theme: manga_bw
+environment:
+  - kind: vector_path
+    id: panel_dot
+    at: [180, 180]
+    d: "M -90 -90 L 90 -90 L 90 90 L -90 90 Z"
+    fill: "#F7F4EC"
+    screentone:
+      kind: halftone_dot
+      density: 0.45
+      lpi: 18.0
+      angle_deg: 45.0
+      color: "#0A0A0D"
+    stroke: { color: "#0A0A0D", width: 4.0 }
+  - kind: vector_path
+    id: panel_hatch
+    at: [460, 180]
+    d: "M -90 -90 L 90 -90 L 90 90 L -90 90 Z"
+    fill: "#F7F4EC"
+    screentone:
+      kind: cross_hatch
+      spacing: 10.0
+      angle_a: 40.0
+      angle_b: -40.0
+      wobble: 0.4
+      color: "#0A0A0D"
+    stroke: { color: "#0A0A0D", width: 4.0 }
+beats:
+  - { label: "HOLD", duration: 1.0, verbs: [] }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        scene.validate().expect("manga_bw screentone scene validates");
 
         let single = render_single_frame_with_subtitles(&scene, 0.5, None, None);
         let clock = TimelineClock::build(&scene);

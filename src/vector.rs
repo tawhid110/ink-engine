@@ -4,8 +4,8 @@
 //! 100% pure-CPU zero-dependency Rust targeting `tiny-skia 0.12`.
 
 use crate::schema::{
-    LayerMeta, PaintSpec, Scene, SchematicNode, StrokeLineCap, StrokeLineJoin, StrokeSpec,
-    VectorFillRule,
+    LayerMeta, PaintSpec, Scene, SchematicNode, ScreentoneKind, StrokeLineCap, StrokeLineJoin,
+    StrokeSpec, VectorFillRule,
 };
 use crate::subtitles::parse_subtitle_color;
 use crate::timeline::Track;
@@ -1049,6 +1049,7 @@ pub fn draw_vector_path(
     pen_tip_color: Option<&str>,
     pen_tip_radius: f32,
     morph_t: &Track<f32>,
+    screentone: Option<&ScreentoneKind>,
     t: f32,
     cam_xform: Transform,
     xform: Transform,
@@ -1147,6 +1148,19 @@ pub fn draw_vector_path(
             if let Some(paint) = build_paint(fill_spec) {
                 pixmap.fill_path(active_path, &paint, skia_fill_rule, draw_xf, active_mask);
             }
+        }
+    }
+
+    if let Some(st_kind) = screentone {
+        if !is_trimmed || te >= 0.999 {
+            let mut st_mask = Mask::new(pixmap.width(), pixmap.height()).expect("valid tone mask");
+            st_mask.fill_path(active_path, skia_fill_rule, true, draw_xf);
+            if let Some(am) = active_mask {
+                for (dm, sm) in st_mask.data_mut().iter_mut().zip(am.data().iter()) {
+                    *dm = ((*dm as u16 * *sm as u16) / 255) as u8;
+                }
+            }
+            crate::screentone::draw_screentone_masked(pixmap, &st_mask, st_kind, draw_xf);
         }
     }
 

@@ -484,6 +484,11 @@ fn build_far_parallax_layer(w: u32, h: u32, cfg: &ThemeConfig, preset: DepthPres
                     Color::from_rgba8(112, 100, 82, 255),
                     Color::from_rgba8(228, 216, 192, 255),
                 ),
+                Theme::MangaBw => (
+                    Color::from_rgba8(58, 58, 64, 255),
+                    Color::from_rgba8(32, 32, 36, 255),
+                    Color::from_rgba8(228, 226, 220, 255),
+                ),
             };
 
             // Soft atmospheric horizon haze band

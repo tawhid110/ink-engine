@@ -905,6 +905,7 @@ pub fn import_svg_str(
                 pen_tip_radius: 0.0,
                 morph_to: None,
                 morph_t: crate::timeline::Track::default(),
+                screentone: None,
                 meta: base_meta.clone(),
             });
         }
