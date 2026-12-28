@@ -70,6 +70,7 @@ Every AI coding agent implementing **any** sub-step below MUST follow these inva
 | `text.rs` | `TextRenderer`, `fontdue` Latin + `rustybuzz` Bangla shaping |
 | `timeline.rs` | Generic keyframe curves (`Linear`, `EaseIn/Out/InOut`, `Overshoot`, `Hold`, `CubicBezier`, `Spring`) & `TransformTrack` |
 | `transition.rs` | Multi-scene transition compositors (`hard_cut`, `crossfade`, `flash_white`, `flash_black`, `whip_pan`, `iris_wipe`, `diagonal_slash_wipe`, `zoom_through`) |
+| `vector.rs` | Pure-Rust SVG 1.1 path `d` parser, `Arc<VectorPathCache>`, multi-stop linear/radial gradients & `clip_to` rendering |
 | `vfx.rs` | Slash arcs, sparks, dust puffs, speedlines, impact flash |
 | `weather.rs` | Anime weather VFX (`storm_clouds`, branching emissive `lightning` + ambient flash, 3-plane `rain` + splash ripples, `sakura` / `snow` / `embers` 3D-tumbled drift with DOF bokeh) |
 | `audio.rs` | Pure-Rust 44.1 kHz stereo procedural `--auto-sfx` Foley synthesizer |
@@ -100,7 +101,7 @@ Copy-paste prompt template:
 | | **2.3** | Manga & Manhwa Speech Bubbles | `v2.0` | `[ ]` | 1.1 |
 | | **2.4** | Kinetic Floating Comic SFX Typography | `v2.0` | `[ ]` | 1.1, 1.2 |
 | **3** | **3.1** | Transparent RGBA PNG `sprite` Prop & Cache | `v2.0` | `[x]` | 1.1, 1.2 |
-| | **3.2** | Arbitrary Vector Paths & Multi-Stop Gradients | `v2.0` | `[ ]` | 1.1 |
+| | **3.2** | Arbitrary Vector Paths & Multi-Stop Gradients | `v2.0` | `[x]` | 1.1 |
 | | **3.3** | Animated Stroke Draw-On & Path Morphing | `v2.0` | `[ ]` | 1.2, 3.2 |
 | | **3.4** | Multi-Layer SVG Asset Importer | `v2.0` | `[ ]` | 3.2, 3.3 |
 | **4** | **4.1** | Variable-Width G-Pen & Brush Rasterizer | `v2.2` | `[ ]` | 3.2 |

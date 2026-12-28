@@ -18,6 +18,7 @@ use crate::schema::{BlendMode2D, Easing, LayerMeta, Scene, SchematicNode, Theme}
 use crate::subtitles::{draw_subtitles, SubtitleTrack};
 use crate::text::{FontStyle, TextRenderer};
 use crate::transition;
+use crate::vector::{self, VectorPathCache};
 use crate::vfx;
 use crate::weather;
 use rayon::prelude::*;
@@ -35,6 +36,7 @@ pub struct PreparedShot {
     pub theme: Theme,
     pub backdrop: Arc<BackdropCache>,
     pub particle_bakes: Arc<ParticleBakeCache>,
+    pub vector_paths: Arc<VectorPathCache>,
     pub t_start: f32,
     pub t_end: f32,
     pub transition_in: crate::schema::TransitionSpec,
@@ -58,6 +60,7 @@ impl PreparedShot {
             let preset = local.resolved_depth_preset(theme);
             let backdrop = Arc::new(BackdropCache::new_with_depth(out_w, out_h, &cfg, preset));
             let particle_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(&local));
+            let vector_paths = Arc::new(VectorPathCache::preparse_for_scene(&local));
             let clock = TimelineClock::build(&local);
             out.push(PreparedShot {
                 shot_scene: local,
@@ -65,6 +68,7 @@ impl PreparedShot {
                 theme,
                 backdrop,
                 particle_bakes,
+                vector_paths,
                 t_start: shot.t_start,
                 t_end: shot.t_end,
                 transition_in: shot.transition_in.clone(),
@@ -81,6 +85,7 @@ pub struct WorkerScratch {
     pub backdrop: Arc<BackdropCache>,
     pub assets: Arc<AssetCache>,
     pub particle_bakes: Arc<ParticleBakeCache>,
+    pub vector_paths: Arc<VectorPathCache>,
     pub prepared_shots: Arc<Vec<PreparedShot>>,
     pub hatch_mask: Mask,
     pub glow: Option<GlowScratch>,
@@ -101,6 +106,7 @@ impl WorkerScratch {
         backdrop: Arc<BackdropCache>,
         assets: Arc<AssetCache>,
         particle_bakes: Arc<ParticleBakeCache>,
+        vector_paths: Arc<VectorPathCache>,
         prepared_shots: Arc<Vec<PreparedShot>>,
     ) -> Self {
         let cfg = ThemeConfig::for_theme(theme);
@@ -119,6 +125,7 @@ impl WorkerScratch {
             backdrop,
             assets,
             particle_bakes,
+            vector_paths,
             prepared_shots,
             hatch_mask,
             glow,
@@ -136,6 +143,7 @@ impl WorkerScratch {
         self.cfg = ThemeConfig::for_theme(shot.theme);
         self.backdrop = Arc::clone(&shot.backdrop);
         self.particle_bakes = Arc::clone(&shot.particle_bakes);
+        self.vector_paths = Arc::clone(&shot.vector_paths);
         if self.cfg.glow_gain.is_some() && self.glow.is_none() {
             self.glow = Some(GlowScratch::new((out_w / 2).max(1), (out_h / 2).max(1)));
         }
@@ -241,6 +249,7 @@ impl RenderContext {
         let preset = scene.resolved_depth_preset(theme);
         let backdrop = Arc::new(BackdropCache::new_with_depth(out_w, out_h, &cfg, preset));
         let particle_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(scene));
+        let vector_paths = Arc::new(VectorPathCache::preparse_for_scene(scene));
         let prepared_shots = PreparedShot::build_all(scene, out_w, out_h, theme_override);
         let scratch = WorkerScratch::new_with_shots(
             out_w,
@@ -249,6 +258,7 @@ impl RenderContext {
             backdrop,
             assets,
             particle_bakes,
+            vector_paths,
             prepared_shots,
         );
         let pixmap = Pixmap::new(out_w, out_h).expect("valid output resolution");
@@ -319,6 +329,7 @@ pub fn render_frame_into_pixmap(
         let prev_cfg = scratch.cfg.clone();
         let prev_backdrop = Arc::clone(&scratch.backdrop);
         let prev_bakes = Arc::clone(&scratch.particle_bakes);
+        let prev_vectors = Arc::clone(&scratch.vector_paths);
 
         // Check if global_t falls inside any transition window between shot[i-1] and shot[i].
         let mut active_transition: Option<(usize, f32)> = None;
@@ -410,6 +421,7 @@ pub fn render_frame_into_pixmap(
         scratch.cfg = prev_cfg;
         scratch.backdrop = prev_backdrop;
         scratch.particle_bakes = prev_bakes;
+        scratch.vector_paths = prev_vectors;
         return;
     }
 
@@ -574,6 +586,7 @@ fn render_single_scene_into_pixmap(
     let scene_fps = scene.fps as f32;
     let shared_assets = Arc::clone(&scratch.assets);
     let shared_bakes = Arc::clone(&scratch.particle_bakes);
+    let shared_vectors = Arc::clone(&scratch.vector_paths);
     for item in world_items {
         match item.kind {
             WorldDrawKind::Schematic(idx) => {
@@ -598,6 +611,8 @@ fn render_single_scene_into_pixmap(
                         &mut sc.text,
                         &shared_assets,
                         &shared_bakes,
+                        &shared_vectors,
+                        scene,
                         &mut sc.sprite_scratch,
                         &mut sc.shadow_cache,
                         node,
@@ -609,6 +624,7 @@ fn render_single_scene_into_pixmap(
                         scene_fps,
                         &sc.cfg,
                         boil_step,
+                        cam_xform,
                         ixf,
                         igxf,
                     );
@@ -628,6 +644,8 @@ fn render_single_scene_into_pixmap(
                                 &mut scratch.text,
                                 &shared_assets,
                                 &shared_bakes,
+                                &shared_vectors,
+                                scene,
                                 &mut scratch.sprite_scratch,
                                 &mut scratch.shadow_cache,
                                 node,
@@ -639,6 +657,7 @@ fn render_single_scene_into_pixmap(
                                 scene_fps,
                                 &scratch.cfg,
                                 boil_step,
+                                glow_xform,
                                 igxf,
                                 igxf,
                             );
@@ -983,6 +1002,8 @@ fn render_single_scene_into_pixmap(
                     &mut sc.text,
                     &shared_assets,
                     &shared_bakes,
+                    &shared_vectors,
+                    scene,
                     &mut sc.sprite_scratch,
                     &mut sc.shadow_cache,
                     node,
@@ -994,6 +1015,7 @@ fn render_single_scene_into_pixmap(
                     scene_fps,
                     &sc.cfg,
                     boil_step,
+                    base_nx,
                     ixf,
                     igxf,
                 );
@@ -2090,6 +2112,8 @@ fn draw_schematic_node(
     text: &mut TextRenderer,
     assets: &AssetCache,
     particle_bakes: &ParticleBakeCache,
+    vector_paths: &VectorPathCache,
+    scene: &Scene,
     sprite_scratch: &mut Option<Pixmap>,
     shadow_cache: &mut std::collections::HashMap<(String, String, u32), (Pixmap, u32)>,
     node: &SchematicNode,
@@ -2101,6 +2125,7 @@ fn draw_schematic_node(
     scene_fps: f32,
     cfg: &ThemeConfig,
     boil_step: u32,
+    cam_xform: Transform,
     xform: Transform,
     glow_xform: Transform,
 ) {
@@ -3481,6 +3506,35 @@ fn draw_schematic_node(
                 xform,
             );
         }
+        SchematicNode::VectorPath {
+            id,
+            at,
+            scale,
+            rot_deg,
+            fill,
+            stroke,
+            clip_to,
+            fill_rule,
+            ..
+        } => {
+            vector::draw_vector_path(
+                pixmap,
+                scratch_mask,
+                vector_paths,
+                scene,
+                id,
+                *at,
+                *scale,
+                *rot_deg,
+                fill.as_ref(),
+                stroke.as_ref(),
+                clip_to.as_deref(),
+                *fill_rule,
+                timing.real_time,
+                cam_xform,
+                xform,
+            );
+        }
     }
 }
 
@@ -3577,6 +3631,7 @@ where
         preset,
     ));
     let shared_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(scene));
+    let shared_vectors = Arc::new(VectorPathCache::preparse_for_scene(scene));
     let shared_shots = PreparedShot::build_all(scene, scene.width, scene.height, theme_override);
     // Bounded batch (`batch_size = num_threads`) keeps Peak RAM tightly bounded on 1080p runs.
     let batch_size = num_threads.min(total_frames as usize).max(1);
@@ -3595,6 +3650,7 @@ where
         let bd = Arc::clone(&shared_backdrop);
         let assets = Arc::clone(&shared_assets);
         let bakes = Arc::clone(&shared_bakes);
+        let vectors = Arc::clone(&shared_vectors);
         let shots = Arc::clone(&shared_shots);
         pool.install(|| {
             batch_pixmaps[..count]
@@ -3609,6 +3665,7 @@ where
                             Arc::clone(&bd),
                             Arc::clone(&assets),
                             Arc::clone(&bakes),
+                            Arc::clone(&vectors),
                             Arc::clone(&shots),
                         )
                     },
@@ -4535,5 +4592,60 @@ scenes:
         let shot3 = render_single_frame_with_subtitles(&scene, 2.6, None, None);
         assert_ne!(shot1.data(), shot2.data(), "theme cut 1->2 must change pixels");
         assert_ne!(shot2.data(), shot3.data(), "theme cut 2->3 must change pixels");
+    }
+
+    #[test]
+    fn step3_2_vector_path_clip_and_rayon_deterministic() {
+        let yaml = r##"
+title: "Vector Path Clip & Determinism"
+width: 640
+height: 360
+fps: 30
+theme: kurzgesagt_vector
+postfx:
+  bloom: { enabled: true, threshold: 0.6, intensity: 0.5, radius: 1.0 }
+environment:
+  - kind: vector_path
+    id: badge
+    at: [320, 180]
+    d: "M -90 -90 H 90 A 20 20 0 0 1 110 -70 V 70 A 20 20 0 0 1 90 90 H -90 A 20 20 0 0 1 -110 70 V -70 A 20 20 0 0 1 -90 -90 Z"
+    fill:
+      radial_gradient:
+        center: [0, 0]
+        radius: 130
+        stops: [[0.0, "#38E8FF"], [0.6, "#6366F1"], [1.0, "#1E1B4B"]]
+    stroke: { color: "#FFFFFF", width: 4 }
+    emissive: 0.6
+  - kind: vector_path
+    id: stripe
+    at: [320, 180]
+    clip_to: badge
+    d: "M -180 60 L 180 -90 L 180 -35 L -180 115 Z"
+    fill: "#FF3B7F"
+beats:
+  - { label: "HOLD", duration: 1.0, verbs: [] }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        scene.validate().expect("vector scene validates");
+
+        let single = render_single_frame_with_subtitles(&scene, 0.5, None, None);
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 13, 18, 4, None, |f, pix| {
+            if f == 15 {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
+
+        // Corner far outside the clipped badge must NOT have stripe pink (#FF3B7F)
+        let corner_idx = (10 * 640 + 10) * 4;
+        assert!(
+            single.data()[corner_idx] < 120,
+            "clip_to stripe must not leak outside badge"
+        );
     }
 }

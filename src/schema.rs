@@ -1166,6 +1166,70 @@ pub struct CameraBeat {
     pub follow_actor: Option<String>,
 }
 
+fn default_vec_scale() -> [f32; 2] {
+    [1.0, 1.0]
+}
+fn default_stroke_width() -> f32 {
+    3.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorFillRule {
+    #[default]
+    Winding,
+    EvenOdd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrokeLineCap {
+    Butt,
+    #[default]
+    Round,
+    Square,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrokeLineJoin {
+    Miter,
+    #[default]
+    Round,
+    Bevel,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaintSpec {
+    Solid(String),
+    LinearGradient {
+        from: [f32; 2],
+        to: [f32; 2],
+        stops: Vec<(f32, String)>,
+    },
+    RadialGradient {
+        center: [f32; 2],
+        radius: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focal: Option<[f32; 2]>,
+        stops: Vec<(f32, String)>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StrokeSpec {
+    pub color: PaintSpec,
+    #[serde(default = "default_stroke_width")]
+    pub width: f32,
+    #[serde(default)]
+    pub line_cap: StrokeLineCap,
+    #[serde(default)]
+    pub line_join: StrokeLineJoin,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dash: Vec<f32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SchematicNode {
@@ -1544,6 +1608,25 @@ pub enum SchematicNode {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    VectorPath {
+        id: String,
+        d: String,
+        at: [f32; 2],
+        #[serde(default = "default_vec_scale")]
+        scale: [f32; 2],
+        #[serde(default)]
+        rot_deg: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<PaintSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stroke: Option<StrokeSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip_to: Option<String>,
+        #[serde(default)]
+        fill_rule: VectorFillRule,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
 }
 
 impl SchematicNode {
@@ -1569,7 +1652,8 @@ impl SchematicNode {
             | SchematicNode::StormClouds { id, .. }
             | SchematicNode::Lightning { id, .. }
             | SchematicNode::Rain { id, .. }
-            | SchematicNode::Sakura { id, .. } => id.as_str(),
+            | SchematicNode::Sakura { id, .. }
+            | SchematicNode::VectorPath { id, .. } => id.as_str(),
         }
     }
 
@@ -1595,7 +1679,8 @@ impl SchematicNode {
             | SchematicNode::StormClouds { meta, .. }
             | SchematicNode::Lightning { meta, .. }
             | SchematicNode::Rain { meta, .. }
-            | SchematicNode::Sakura { meta, .. } => meta,
+            | SchematicNode::Sakura { meta, .. }
+            | SchematicNode::VectorPath { meta, .. } => meta,
         }
     }
 
@@ -1621,7 +1706,8 @@ impl SchematicNode {
             | SchematicNode::StormClouds { meta, .. }
             | SchematicNode::Lightning { meta, .. }
             | SchematicNode::Rain { meta, .. }
-            | SchematicNode::Sakura { meta, .. } => meta,
+            | SchematicNode::Sakura { meta, .. }
+            | SchematicNode::VectorPath { meta, .. } => meta,
         }
     }
 
@@ -1635,7 +1721,8 @@ impl SchematicNode {
             | SchematicNode::SynapseReceptor { center, .. }
             | SchematicNode::Sprite { center, .. }
             | SchematicNode::ParticleEmitter { center, .. }
-            | SchematicNode::AttractorSwarm { center, .. } => *center,
+            | SchematicNode::AttractorSwarm { center, .. }
+            | SchematicNode::VectorPath { at: center, .. } => *center,
             SchematicNode::StormClouds { .. }
             | SchematicNode::Rain { .. }
             | SchematicNode::Sakura { .. } => [0.0, 0.0],
@@ -2556,6 +2643,52 @@ impl Scene {
                     }
                     if let Err(e) = crate::subtitles::parse_subtitle_color(color) {
                         errs.push(format!("{}: invalid color '{}' ({})", lbl, color, e));
+                    }
+                }
+                SchematicNode::VectorPath {
+                    id,
+                    d,
+                    at,
+                    scale,
+                    rot_deg,
+                    fill,
+                    stroke,
+                    clip_to,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] vector_path '{}'", i, id);
+                    if let Err(e) = crate::vector::parse_svg_path(d) {
+                        errs.push(format!("{}: {}", lbl, e));
+                    }
+                    if !at[0].is_finite() || !at[1].is_finite() {
+                        errs.push(format!("{}: at must be finite", lbl));
+                    }
+                    if !scale[0].is_finite() || !scale[1].is_finite() {
+                        errs.push(format!("{}: scale must be finite", lbl));
+                    }
+                    if !rot_deg.is_finite() {
+                        errs.push(format!("{}: rot_deg must be finite", lbl));
+                    }
+                    if let Some(f) = fill {
+                        crate::vector::validate_paint_spec(f, &format!("{}.fill", lbl), &mut errs);
+                    }
+                    if let Some(st) = stroke {
+                        crate::vector::validate_paint_spec(&st.color, &format!("{}.stroke.color", lbl), &mut errs);
+                        if !st.width.is_finite() || st.width <= 0.0 {
+                            errs.push(format!("{}: stroke.width must be finite and > 0.0 (got {})", lbl, st.width));
+                        }
+                    }
+                    if let Some(cid) = clip_to {
+                        if cid == id {
+                            errs.push(format!("{}: clip_to cannot reference itself ('{}')", lbl, cid));
+                        } else {
+                            let exists = self.schematics.iter().any(|n| {
+                                matches!(n, SchematicNode::VectorPath { id: nid, .. } if nid == cid)
+                            });
+                            if !exists {
+                                errs.push(format!("{}: clip_to target '{}' is not an existing vector_path id", lbl, cid));
+                            }
+                        }
                     }
                 }
                 SchematicNode::Sakura {

@@ -18,6 +18,7 @@ mod subtitles;
 mod text;
 mod timeline;
 mod transition;
+mod vector;
 mod vfx;
 mod weather;
 

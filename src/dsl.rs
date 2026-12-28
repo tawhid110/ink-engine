@@ -4,8 +4,9 @@ use crate::schema::{
     AccentColor, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset, AttractorKind,
     BioAction, BioAgent, BioKind, BreakEvent, BreakMode, CameraBeat, CameraTracks, ColorRampKind,
     DepthPreset, DropShadow, Easing, EmitterShape, GaitMode, Headgear, KenBurns, LayerMeta,
-    ParticleDrawShape, ParticleMotion, PostFxSpec, ReceptorMode, Scene, SceneShot, SchematicNode,
-    SpriteFilterQuality, Theme, TransitionSpec, WeatherDriftStyle,
+    ParticleDrawShape, ParticleMotion, PaintSpec, PostFxSpec, ReceptorMode, Scene, SceneShot,
+    SchematicNode, SpriteFilterQuality, StrokeLineCap, StrokeLineJoin, StrokeSpec, Theme,
+    TransitionSpec, VectorFillRule, WeatherDriftStyle,
 };
 use crate::timeline::{CurveKind, Keyframe, Track};
 use serde::{Deserialize, Serialize};
@@ -321,6 +322,106 @@ pub struct BeatSheet {
     pub beats: Vec<Beat>,
     #[serde(default)]
     pub scenes: Vec<BeatSheetShot>,
+}
+
+fn default_vec_scale() -> ScaleArg {
+    ScaleArg::Uniform(1.0)
+}
+fn default_stroke_width() -> f32 {
+    3.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ScaleArg {
+    Uniform(f32),
+    Pair([f32; 2]),
+}
+
+impl ScaleArg {
+    fn to_pair(&self) -> [f32; 2] {
+        match *self {
+            ScaleArg::Uniform(s) => [s, s],
+            ScaleArg::Pair(p) => p,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DslPaintSpec {
+    Solid(String),
+    Gradient(DslGradientPaint),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DslGradientPaint {
+    Solid(String),
+    LinearGradient {
+        from: [f32; 2],
+        to: [f32; 2],
+        stops: Vec<(f32, String)>,
+    },
+    RadialGradient {
+        center: [f32; 2],
+        radius: f32,
+        #[serde(default)]
+        focal: Option<[f32; 2]>,
+        stops: Vec<(f32, String)>,
+    },
+}
+
+impl DslPaintSpec {
+    fn to_schema(&self) -> PaintSpec {
+        match self {
+            DslPaintSpec::Solid(s) => PaintSpec::Solid(s.clone()),
+            DslPaintSpec::Gradient(DslGradientPaint::Solid(s)) => PaintSpec::Solid(s.clone()),
+            DslPaintSpec::Gradient(DslGradientPaint::LinearGradient { from, to, stops }) => {
+                PaintSpec::LinearGradient {
+                    from: *from,
+                    to: *to,
+                    stops: stops.clone(),
+                }
+            }
+            DslPaintSpec::Gradient(DslGradientPaint::RadialGradient {
+                center,
+                radius,
+                focal,
+                stops,
+            }) => PaintSpec::RadialGradient {
+                center: *center,
+                radius: *radius,
+                focal: *focal,
+                stops: stops.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DslStrokeSpec {
+    pub color: DslPaintSpec,
+    #[serde(default = "default_stroke_width")]
+    pub width: f32,
+    #[serde(default)]
+    pub line_cap: StrokeLineCap,
+    #[serde(default)]
+    pub line_join: StrokeLineJoin,
+    #[serde(default)]
+    pub dash: Vec<f32>,
+}
+
+impl DslStrokeSpec {
+    fn to_schema(&self) -> StrokeSpec {
+        StrokeSpec {
+            color: self.color.to_schema(),
+            width: self.width,
+            line_cap: self.line_cap,
+            line_join: self.line_join,
+            dash: self.dash.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -718,6 +819,25 @@ pub enum EnvProp {
         dof_foreground: bool,
         #[serde(default)]
         seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    VectorPath {
+        id: String,
+        d: String,
+        at: AnchorRef,
+        #[serde(default = "default_vec_scale")]
+        scale: ScaleArg,
+        #[serde(default)]
+        rot_deg: f32,
+        #[serde(default)]
+        fill: Option<DslPaintSpec>,
+        #[serde(default)]
+        stroke: Option<DslStrokeSpec>,
+        #[serde(default)]
+        clip_to: Option<String>,
+        #[serde(default)]
+        fill_rule: VectorFillRule,
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
@@ -2137,6 +2257,34 @@ pub fn compile_beatsheet_with_base_dir(
                     secondary_color: secondary_color.clone(),
                     dof_foreground: *dof_foreground,
                     seed: *seed,
+                    meta: meta.clone(),
+                });
+            }
+            EnvProp::VectorPath {
+                id,
+                d,
+                at,
+                scale,
+                rot_deg,
+                fill,
+                stroke,
+                clip_to,
+                fill_rule,
+                meta,
+            } => {
+                let pos = spatial.resolve(at)?;
+                let key = id_key(id).to_string();
+                spatial.entity_pos.insert(key.clone(), pos);
+                schematics.push(SchematicNode::VectorPath {
+                    id: key,
+                    d: d.clone(),
+                    at: pos,
+                    scale: scale.to_pair(),
+                    rot_deg: *rot_deg,
+                    fill: fill.as_ref().map(DslPaintSpec::to_schema),
+                    stroke: stroke.as_ref().map(DslStrokeSpec::to_schema),
+                    clip_to: clip_to.as_ref().map(|c| id_key(c).to_string()),
+                    fill_rule: *fill_rule,
                     meta: meta.clone(),
                 });
             }
@@ -4373,5 +4521,44 @@ scenes:
         let mut overlap = scene.clone();
         overlap.scenes[1].t_start = 1.0;
         assert!(overlap.validate().is_err());
+    }
+
+    #[test]
+    fn vector_path_dsl_compiles_gradients_and_validates_clip_to() {
+        let yaml = r##"
+title: "Vector Path DSL"
+aspect: square
+theme: kurzgesagt_vector
+environment:
+  - kind: vector_path
+    id: wing_l
+    at: [540, 540]
+    scale: 1.2
+    d: "M 0 0 C -180 -220 -380 -120 -260 40 C -320 140 -140 240 0 40 Z"
+    fill:
+      linear_gradient:
+        from: [-300, -180]
+        to: [0, 200]
+        stops: [[0.0, "#38E8FF"], [0.5, "#6366F1"], [1.0, "#FF3B7F"]]
+    stroke: { color: "#FFFFFF", width: 4 }
+  - kind: vector_path
+    id: sheen
+    at: [540, 540]
+    clip_to: wing_l
+    d: "M -360 -20 L 0 -160 L 0 -90 L -360 50 Z"
+    fill: "#FFFFFF"
+    opacity: 0.35
+beats:
+  - { label: "HOLD", duration: 1.0, verbs: [] }
+"##;
+        let sheet: BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = compile_beatsheet(&sheet).unwrap();
+        assert_eq!(scene.schematics.len(), 2);
+
+        let mut bad_clip = scene.clone();
+        if let SchematicNode::VectorPath { clip_to, .. } = &mut bad_clip.schematics[1] {
+            *clip_to = Some("missing_path".to_string());
+        }
+        assert!(bad_clip.validate().is_err());
     }
 }
