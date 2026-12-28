@@ -3,7 +3,7 @@ use crate::noise;
 use crate::physics::{
     locomotion_inv_progress, locomotion_stride_len, resolve_gait, ResolvedGait, SlashArc, Vec2,
 };
-use crate::schema::{ActionKind, ActorSpec, Theme};
+use crate::schema::{ActionBackdropStyle, ActionKind, ActorSpec, Theme};
 use std::f32::consts::PI;
 use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform,
@@ -1327,5 +1327,333 @@ mod tests {
         let star = build_impact_star_polygon(Vec2::new(100.0, 200.0), 90.0, 50.0, 12.0, 0.2);
         assert_eq!(star.len(), 8);
         assert!(star.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+    }
+
+    #[test]
+    fn action_backdrop_shuchusen_respects_inner_radius_and_boil_quantization() {
+        let mut p1 = Pixmap::new(320, 320).unwrap();
+        let mut p2 = Pixmap::new(320, 320).unwrap();
+        let mut p3 = Pixmap::new(320, 320).unwrap();
+        let cfg = ThemeConfig::for_theme(Theme::MangaBw);
+        let center = [160.0, 160.0];
+        let inner_r = 72.0;
+
+        draw_action_backdrop(
+            &mut p1,
+            ActionBackdropStyle::Shuchusen,
+            center,
+            inner_r,
+            120,
+            7.0,
+            0.45,
+            12.0,
+            0.0,
+            0.0,
+            36,
+            Some("#0A0A0D"),
+            None,
+            12.0,
+            7,
+            0.01,
+            &cfg,
+            Transform::identity(),
+        );
+        draw_action_backdrop(
+            &mut p2,
+            ActionBackdropStyle::Shuchusen,
+            center,
+            inner_r,
+            120,
+            7.0,
+            0.45,
+            12.0,
+            0.0,
+            0.0,
+            36,
+            Some("#0A0A0D"),
+            None,
+            12.0,
+            7,
+            0.05,
+            &cfg,
+            Transform::identity(),
+        );
+        draw_action_backdrop(
+            &mut p3,
+            ActionBackdropStyle::Shuchusen,
+            center,
+            inner_r,
+            120,
+            7.0,
+            0.45,
+            12.0,
+            0.0,
+            0.0,
+            36,
+            Some("#0A0A0D"),
+            None,
+            12.0,
+            7,
+            0.12,
+            &cfg,
+            Transform::identity(),
+        );
+
+        // At 12 fps, t=0.01 and t=0.05 both map to boil frame 0 -> byte-identical!
+        assert_eq!(p1.data(), p2.data(), "12 fps boil must quantize t=0.01 and t=0.05 identically");
+        assert_ne!(p1.data(), p3.data(), "boil frame 1 must step distinctly from frame 0");
+
+        // Strictly zero drawn pixels strictly inside inner_radius - 2.0
+        let d = p1.data();
+        let mut inside_ink = 0usize;
+        let mut outside_ink = 0usize;
+        for y in 0..320usize {
+            for x in 0..320usize {
+                let dx = x as f32 + 0.5 - center[0];
+                let dy = y as f32 + 0.5 - center[1];
+                let r = (dx * dx + dy * dy).sqrt();
+                let a = d[(y * 320 + x) * 4 + 3];
+                if r < inner_r - 2.0 && a > 0 {
+                    inside_ink += 1;
+                } else if r > inner_r + 12.0 && a > 0 {
+                    outside_ink += 1;
+                }
+            }
+        }
+        assert_eq!(inside_ink, 0, "Shuchusen must never intrude inside inner_radius");
+        assert!(outside_ink > 500, "Shuchusen must draw crisp radial lines outside inner_radius");
+    }
+}
+
+#[inline]
+fn hash01(seed: u32, a: u32, b: u32) -> f32 {
+    let v = boil_hash(seed, a, b);
+    v * 0.5 + 0.5
+}
+
+/// Renders procedural manga/manhwa action backdrops (`Shuchusen`, `Kokasen`, `BetaFlash`, `SplitToneShock`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_action_backdrop(
+    pixmap: &mut Pixmap,
+    style: ActionBackdropStyle,
+    center: [f32; 2],
+    inner_radius: f32,
+    line_count: u32,
+    thickness: f32,
+    density_jitter: f32,
+    boil_fps: f32,
+    angle_deg: f32,
+    speed: f32,
+    spike_count: u32,
+    color_opt: Option<&str>,
+    bg_color_opt: Option<&str>,
+    divider_width: f32,
+    seed: u64,
+    t: f32,
+    cfg: &ThemeConfig,
+    xform: Transform,
+) {
+    let w = pixmap.width() as f32;
+    let h = pixmap.height() as f32;
+    let diag = (w * w + h * h).sqrt() * 1.15;
+    let boil_idx = if boil_fps > 0.0 && boil_fps.is_finite() {
+        (t.max(0.0) * boil_fps).floor() as u32
+    } else {
+        0
+    };
+    let s32 = (seed as u32).wrapping_add(boil_idx.wrapping_mul(7919));
+
+    let fg = color_opt
+        .and_then(|c| crate::vector::resolve_paint_color(c).ok())
+        .unwrap_or(cfg.ink);
+    let bg_default = match style {
+        ActionBackdropStyle::SplitToneShock => cfg.crimson,
+        ActionBackdropStyle::BetaFlash => Color::from_rgba8(247, 244, 236, 255),
+        _ => Color::from_rgba8(247, 244, 236, 0),
+    };
+    let bg = bg_color_opt
+        .and_then(|c| crate::vector::resolve_paint_color(c).ok())
+        .unwrap_or(bg_default);
+
+    let cx = center[0];
+    let cy = center[1];
+    let inner_r = inner_radius.max(0.0);
+
+    match style {
+        ActionBackdropStyle::Shuchusen => {
+            if bg_color_opt.is_some() && bg.alpha() > 0.001 {
+                let mut bp = Paint::default();
+                bp.set_color(bg);
+                bp.anti_alias = true;
+                if let Some(rect) = Rect::from_xywh(0.0, 0.0, w, h) {
+                    pixmap.fill_rect(rect, &bp, Transform::identity(), None);
+                }
+            }
+            let n = line_count.clamp(1, 1000);
+            let jit = density_jitter.clamp(0.0, 1.0);
+            let mut paint = Paint::default();
+            paint.set_color(fg);
+            paint.anti_alias = true;
+            let mut pb = PathBuilder::new();
+            for i in 0..n {
+                let base_ang = (i as f32 / n as f32) * 2.0 * PI;
+                let step = (2.0 * PI) / n as f32;
+                let ang_j = (hash01(s32, i, 1) - 0.5) * step * (0.4 + 1.2 * jit);
+                let ang = base_ang + ang_j;
+                let dir_x = ang.cos();
+                let dir_y = ang.sin();
+                let perp_x = -dir_y;
+                let perp_y = dir_x;
+
+                let r_extra = hash01(s32, i, 2) * jit * inner_r.max(80.0) * 0.95;
+                let r_in = inner_r + r_extra;
+                let r_out = diag + inner_r;
+                let hw_outer = (thickness * (0.35 + 1.35 * hash01(s32, i, 3))) * 0.5;
+
+                let tip_x = cx + dir_x * r_in;
+                let tip_y = cy + dir_y * r_in;
+                let bx = cx + dir_x * r_out;
+                let by = cy + dir_y * r_out;
+                pb.move_to(tip_x, tip_y);
+                pb.line_to(bx + perp_x * hw_outer, by + perp_y * hw_outer);
+                pb.line_to(bx - perp_x * hw_outer, by - perp_y * hw_outer);
+                pb.close();
+            }
+            if let Some(path) = pb.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
+            }
+        }
+        ActionBackdropStyle::Kokasen => {
+            if bg_color_opt.is_some() && bg.alpha() > 0.001 {
+                let mut bp = Paint::default();
+                bp.set_color(bg);
+                if let Some(rect) = Rect::from_xywh(0.0, 0.0, w, h) {
+                    pixmap.fill_rect(rect, &bp, Transform::identity(), None);
+                }
+            }
+            let n = line_count.clamp(1, 1000);
+            let ang = angle_deg.to_radians();
+            let dir_x = ang.cos();
+            let dir_y = ang.sin();
+            let perp_x = -dir_y;
+            let perp_y = dir_x;
+            let span = diag;
+            let sc_x = w * 0.5;
+            let sc_y = h * 0.5;
+            let scroll = t * speed;
+            let mut paint = Paint::default();
+            paint.set_color(fg);
+            paint.anti_alias = true;
+            let mut pb = PathBuilder::new();
+            for i in 0..n {
+                let v = ((i as f32 + 0.5) / n as f32 - 0.5) * span * 1.1;
+                let v_jit = (hash01(s32, i, 11) - 0.5) * (span / n as f32) * density_jitter;
+                let lane = v + v_jit;
+                let seg_len = 220.0 + hash01(s32, i, 12) * (span * 0.55);
+                let spd_mul = 0.65 + 0.85 * hash01(s32, i, 13);
+                let period = span + seg_len;
+                let u_raw = hash01(seed as u32, i, 14) * period + scroll * spd_mul;
+                let u = u_raw.rem_euclid(period) - period * 0.5;
+                let hw = (thickness * (0.28 + 1.1 * hash01(s32, i, 15))) * 0.5;
+
+                let ox = sc_x + perp_x * lane;
+                let oy = sc_y + perp_y * lane;
+                let u0 = u - seg_len * 0.5;
+                let um = u;
+                let u1 = u + seg_len * 0.5;
+
+                pb.move_to(ox + dir_x * u0, oy + dir_y * u0);
+                pb.line_to(ox + dir_x * um + perp_x * hw, oy + dir_y * um + perp_y * hw);
+                pb.line_to(ox + dir_x * u1, oy + dir_y * u1);
+                pb.line_to(ox + dir_x * um - perp_x * hw, oy + dir_y * um - perp_y * hw);
+                pb.close();
+            }
+            if let Some(path) = pb.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
+            }
+        }
+        ActionBackdropStyle::BetaFlash => {
+            if bg.alpha() > 0.001 {
+                let mut bp = Paint::default();
+                bp.set_color(bg);
+                if let Some(rect) = Rect::from_xywh(0.0, 0.0, w, h) {
+                    pixmap.fill_rect(rect, &bp, Transform::identity(), None);
+                }
+            }
+            let spikes = spike_count.clamp(4, 500);
+            let total = spikes * 2;
+            let mut pb = PathBuilder::new();
+            // Outer screen coverage with inner starburst cutout using EvenOdd fill!
+            pb.move_to(-diag, -diag);
+            pb.line_to(w + diag, -diag);
+            pb.line_to(w + diag, h + diag);
+            pb.line_to(-diag, h + diag);
+            pb.close();
+
+            for i in 0..total {
+                let ang = (i as f32 / total as f32) * 2.0 * PI
+                    + (hash01(s32, i, 21) - 0.5) * (PI / spikes as f32) * 0.55;
+                let r = if i % 2 == 0 {
+                    inner_r + hash01(s32, i, 22) * inner_r * 0.35 * density_jitter.max(0.2)
+                } else {
+                    inner_r + (diag * 0.42).max(160.0) * (0.45 + 0.55 * hash01(s32, i, 23))
+                };
+                let px = cx + ang.cos() * r;
+                let py = cy + ang.sin() * r;
+                if i == 0 {
+                    pb.move_to(px, py);
+                } else {
+                    pb.line_to(px, py);
+                }
+            }
+            pb.close();
+            if let Some(path) = pb.finish() {
+                let mut paint = Paint::default();
+                paint.set_color(fg);
+                paint.anti_alias = true;
+                pixmap.fill_path(&path, &paint, FillRule::EvenOdd, xform, None);
+            }
+        }
+        ActionBackdropStyle::SplitToneShock => {
+            let ang = angle_deg.to_radians();
+            let dir_x = ang.cos();
+            let dir_y = ang.sin();
+            let nx = -dir_y;
+            let ny = dir_x;
+            let far = diag;
+
+            let draw_half = |pm: &mut Pixmap, side: f32, col: Color| {
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx - dir_x * far, cy - dir_y * far);
+                pb.line_to(cx + dir_x * far, cy + dir_y * far);
+                pb.line_to(cx + dir_x * far + nx * far * side, cy + dir_y * far + ny * far * side);
+                pb.line_to(cx - dir_x * far + nx * far * side, cy - dir_y * far + ny * far * side);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    let mut paint = Paint::default();
+                    paint.set_color(col);
+                    paint.anti_alias = true;
+                    pm.fill_path(&p, &paint, FillRule::Winding, xform, None);
+                }
+            };
+            draw_half(pixmap, 1.0, fg);
+            draw_half(pixmap, -1.0, bg);
+
+            if divider_width > 0.25 {
+                let hw = divider_width * 0.5;
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx - dir_x * far + nx * hw, cy - dir_y * far + ny * hw);
+                pb.line_to(cx + dir_x * far + nx * hw, cy + dir_y * far + ny * hw);
+                pb.line_to(cx + dir_x * far - nx * hw, cy + dir_y * far - ny * hw);
+                pb.line_to(cx - dir_x * far - nx * hw, cy - dir_y * far - ny * hw);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    let mut paint = Paint::default();
+                    paint.set_color(Color::from_rgba8(247, 244, 236, 255));
+                    paint.anti_alias = true;
+                    pixmap.fill_path(&p, &paint, FillRule::Winding, xform, None);
+                }
+            }
+        }
     }
 }

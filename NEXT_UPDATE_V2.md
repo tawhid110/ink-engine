@@ -110,7 +110,7 @@ Copy-paste prompt template:
 | | **3.4** | Multi-Layer SVG Asset Importer | `v2.0` | `[x]` | 3.2, 3.3 |
 | **4** | **4.1** | Variable-Width G-Pen & Brush Rasterizer | `v2.2` | `[x]` | 3.2 |
 | | **4.2** | Manga Screentones & Procedural Hatching | `v2.2` | `[x]` | 3.2 |
-| | **4.3** | Dramatic Action Backdrops (*Shūchūsen* / Speedlines) | `v2.2` | `[ ]` | 1.1, 4.1 |
+| | **4.3** | Dramatic Action Backdrops (*Shūchūsen* / Speedlines) | `v2.2` | `[x]` | 1.1, 4.1 |
 | | **4.4** | 2D Cel Lighting, Rim-Glow & God-Rays | `v2.2` | `[ ]` | 1.1, 3.1 |
 | **5** | **5.1** | Multi-Pass Quarter-Res Bloom & Emissive Buffer | `v2.2` | `[x]` | 1.1 |
 | | **5.2** | Chromatic Aberration, Zoom Blur, Flares & Grading | `v2.2` | `[ ]` | 5.1 |

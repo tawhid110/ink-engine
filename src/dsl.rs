@@ -1,12 +1,13 @@
 use crate::bio;
 use crate::physics::{self, Vec2};
 use crate::schema::{
-    AccentColor, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset, AttractorKind,
-    BioAction, BioAgent, BioKind, BreakEvent, BreakMode, BubbleVariant, CameraBeat, CameraTracks,
-    ColorRampKind, DepthPreset, DropShadow, Easing, EmitterShape, GaitMode, Headgear, KenBurns,
-    LayerMeta, NibPreset, ParticleDrawShape, ParticleMotion, PaintSpec, PostFxSpec, ReceptorMode,
-    Scene, SceneShot, SchematicNode, ScreentoneKind, SpriteFilterQuality, StrokeLineCap,
-    StrokeLineJoin, StrokeSpec, Theme, TransitionSpec, VectorFillRule, WeatherDriftStyle,
+    AccentColor, ActionBackdropStyle, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset,
+    AttractorKind, BioAction, BioAgent, BioKind, BreakEvent, BreakMode, BubbleVariant, CameraBeat,
+    CameraTracks, ColorRampKind, DepthPreset, DropShadow, Easing, EmitterShape, GaitMode, Headgear,
+    KenBurns, LayerMeta, NibPreset, ParticleDrawShape, ParticleMotion, PaintSpec, PostFxSpec,
+    ReceptorMode, Scene, SceneShot, SchematicNode, ScreentoneKind, SpriteFilterQuality,
+    StrokeLineCap, StrokeLineJoin, StrokeSpec, Theme, TransitionSpec, VectorFillRule,
+    WeatherDriftStyle,
 };
 use crate::timeline::{CurveKind, Keyframe, Track};
 use serde::{Deserialize, Serialize};
@@ -935,6 +936,39 @@ pub enum EnvProp {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    ActionBackdrop {
+        id: String,
+        #[serde(default)]
+        style: ActionBackdropStyle,
+        #[serde(default)]
+        center: Option<AnchorRef>,
+        #[serde(default = "default_backdrop_inner_radius")]
+        inner_radius: f32,
+        #[serde(default = "default_backdrop_line_count")]
+        line_count: u32,
+        #[serde(default = "default_backdrop_thickness")]
+        thickness: f32,
+        #[serde(default = "default_backdrop_jitter")]
+        density_jitter: f32,
+        #[serde(default = "default_backdrop_boil_fps")]
+        boil_fps: f32,
+        #[serde(default = "default_backdrop_angle")]
+        angle_deg: f32,
+        #[serde(default = "default_backdrop_speed")]
+        speed: f32,
+        #[serde(default = "default_backdrop_spikes")]
+        spike_count: u32,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        bg_color: Option<String>,
+        #[serde(default = "default_backdrop_divider")]
+        divider_width: f32,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -975,6 +1009,34 @@ pub enum CastMember {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+}
+
+fn default_backdrop_inner_radius() -> f32 {
+    180.0
+}
+fn default_backdrop_line_count() -> u32 {
+    140
+}
+fn default_backdrop_thickness() -> f32 {
+    8.0
+}
+fn default_backdrop_jitter() -> f32 {
+    0.45
+}
+fn default_backdrop_boil_fps() -> f32 {
+    12.0
+}
+fn default_backdrop_angle() -> f32 {
+    -18.0
+}
+fn default_backdrop_speed() -> f32 {
+    2400.0
+}
+fn default_backdrop_spikes() -> u32 {
+    42
+}
+fn default_backdrop_divider() -> f32 {
+    14.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2570,6 +2632,63 @@ pub fn compile_beatsheet_with_base_dir(
                     meta: meta.clone(),
                 });
             }
+            EnvProp::ActionBackdrop {
+                id,
+                style,
+                center,
+                inner_radius,
+                line_count,
+                thickness,
+                density_jitter,
+                boil_fps,
+                angle_deg,
+                speed,
+                spike_count,
+                color,
+                bg_color,
+                divider_width,
+                seed,
+                meta,
+            } => {
+                let default_c = [spatial.w * 0.5, spatial.h * 0.5];
+                let (c_pt, center_target_id, center_offset) = match center {
+                    None => (default_c, None, None),
+                    Some(cref) => {
+                        if let Some((tid, off)) = extract_entity_tail_ref(cref) {
+                            let resolved = spatial
+                                .entity_pos
+                                .get(&tid)
+                                .map(|ep| [ep[0] + off[0], ep[1] + off[1]])
+                                .unwrap_or(default_c);
+                            (resolved, Some(tid), Some(off))
+                        } else {
+                            (spatial.resolve(cref)?, None, None)
+                        }
+                    }
+                };
+                let key = id_key(id).to_string();
+                spatial.entity_pos.insert(key.clone(), c_pt);
+                schematics.push(SchematicNode::ActionBackdrop {
+                    id: key,
+                    style: *style,
+                    center: c_pt,
+                    center_target_id,
+                    center_offset,
+                    inner_radius: *inner_radius,
+                    line_count: *line_count,
+                    thickness: *thickness,
+                    density_jitter: *density_jitter,
+                    boil_fps: *boil_fps,
+                    angle_deg: *angle_deg,
+                    speed: *speed,
+                    spike_count: *spike_count,
+                    color: color.clone(),
+                    bg_color: bg_color.clone(),
+                    divider_width: *divider_width,
+                    seed: *seed,
+                    meta: meta.clone(),
+                });
+            }
             EnvProp::SfxText {
                 id,
                 at,
@@ -2681,21 +2800,34 @@ pub fn compile_beatsheet_with_base_dir(
         }
     }
 
-    // Resolve deferred `@entity` tail targets for speech bubbles now that upfront `cast` is registered.
+    // Resolve deferred `@entity` tail targets for speech bubbles & action backdrops now that upfront `cast` is registered.
     for node in &mut schematics {
-        if let SchematicNode::SpeechBubble {
-            tail_to,
-            tail_target_id: Some(ref tid),
-            tail_offset,
-            ..
-        } = node
-        {
-            if tail_to.is_none() {
-                if let Some(&ep) = spatial.entity_pos.get(tid) {
-                    let off = tail_offset.unwrap_or([0.0, 0.0]);
-                    *tail_to = Some([ep[0] + off[0], ep[1] + off[1]]);
+        match node {
+            SchematicNode::SpeechBubble {
+                tail_to,
+                tail_target_id: Some(ref tid),
+                tail_offset,
+                ..
+            } => {
+                if tail_to.is_none() {
+                    if let Some(&ep) = spatial.entity_pos.get(tid) {
+                        let off = tail_offset.unwrap_or([0.0, 0.0]);
+                        *tail_to = Some([ep[0] + off[0], ep[1] + off[1]]);
+                    }
                 }
             }
+            SchematicNode::ActionBackdrop {
+                center,
+                center_target_id: Some(ref tid),
+                center_offset,
+                ..
+            } => {
+                if let Some(&ep) = spatial.entity_pos.get(tid) {
+                    let off = center_offset.unwrap_or([0.0, 0.0]);
+                    *center = [ep[0] + off[0], ep[1] + off[1]];
+                }
+            }
+            _ => {}
         }
     }
 

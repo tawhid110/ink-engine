@@ -1361,6 +1361,49 @@ fn default_sand_grain() -> f32 {
     2.0
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionBackdropStyle {
+    Shuchusen,
+    Kokasen,
+    BetaFlash,
+    SplitToneShock,
+}
+
+impl Default for ActionBackdropStyle {
+    fn default() -> Self {
+        ActionBackdropStyle::Shuchusen
+    }
+}
+
+fn default_backdrop_inner_radius() -> f32 {
+    180.0
+}
+fn default_backdrop_line_count() -> u32 {
+    140
+}
+fn default_backdrop_thickness() -> f32 {
+    8.0
+}
+fn default_backdrop_jitter() -> f32 {
+    0.45
+}
+fn default_backdrop_boil_fps() -> f32 {
+    12.0
+}
+fn default_backdrop_angle() -> f32 {
+    -18.0
+}
+fn default_backdrop_speed() -> f32 {
+    2400.0
+}
+fn default_backdrop_spikes() -> u32 {
+    42
+}
+fn default_backdrop_divider() -> f32 {
+    14.0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScreentoneKind {
@@ -1873,6 +1916,42 @@ pub enum SchematicNode {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    ActionBackdrop {
+        id: String,
+        #[serde(default)]
+        style: ActionBackdropStyle,
+        center: [f32; 2],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center_target_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center_offset: Option<[f32; 2]>,
+        #[serde(default = "default_backdrop_inner_radius")]
+        inner_radius: f32,
+        #[serde(default = "default_backdrop_line_count")]
+        line_count: u32,
+        #[serde(default = "default_backdrop_thickness")]
+        thickness: f32,
+        #[serde(default = "default_backdrop_jitter")]
+        density_jitter: f32,
+        #[serde(default = "default_backdrop_boil_fps")]
+        boil_fps: f32,
+        #[serde(default = "default_backdrop_angle")]
+        angle_deg: f32,
+        #[serde(default = "default_backdrop_speed")]
+        speed: f32,
+        #[serde(default = "default_backdrop_spikes")]
+        spike_count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bg_color: Option<String>,
+        #[serde(default = "default_backdrop_divider")]
+        divider_width: f32,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
 }
 
 impl SchematicNode {
@@ -1901,7 +1980,8 @@ impl SchematicNode {
             | SchematicNode::Sakura { id, .. }
             | SchematicNode::VectorPath { id, .. }
             | SchematicNode::SpeechBubble { id, .. }
-            | SchematicNode::SfxText { id, .. } => id.as_str(),
+            | SchematicNode::SfxText { id, .. }
+            | SchematicNode::ActionBackdrop { id, .. } => id.as_str(),
         }
     }
 
@@ -1930,7 +2010,8 @@ impl SchematicNode {
             | SchematicNode::Sakura { meta, .. }
             | SchematicNode::VectorPath { meta, .. }
             | SchematicNode::SpeechBubble { meta, .. }
-            | SchematicNode::SfxText { meta, .. } => meta,
+            | SchematicNode::SfxText { meta, .. }
+            | SchematicNode::ActionBackdrop { meta, .. } => meta,
         }
     }
 
@@ -1959,7 +2040,8 @@ impl SchematicNode {
             | SchematicNode::Sakura { meta, .. }
             | SchematicNode::VectorPath { meta, .. }
             | SchematicNode::SpeechBubble { meta, .. }
-            | SchematicNode::SfxText { meta, .. } => meta,
+            | SchematicNode::SfxText { meta, .. }
+            | SchematicNode::ActionBackdrop { meta, .. } => meta,
         }
     }
 
@@ -1976,7 +2058,8 @@ impl SchematicNode {
             | SchematicNode::AttractorSwarm { center, .. }
             | SchematicNode::VectorPath { at: center, .. }
             | SchematicNode::SpeechBubble { at: center, .. }
-            | SchematicNode::SfxText { at: center, .. } => *center,
+            | SchematicNode::SfxText { at: center, .. }
+            | SchematicNode::ActionBackdrop { center, .. } => *center,
             SchematicNode::StormClouds { .. }
             | SchematicNode::Rain { .. }
             | SchematicNode::Sakura { .. } => [0.0, 0.0],
@@ -3168,6 +3251,61 @@ impl Scene {
                     if let Some(sc) = secondary_color {
                         if let Err(e) = crate::subtitles::parse_subtitle_color(sc) {
                             errs.push(format!("{}: invalid secondary_color '{}' ({})", lbl, sc, e));
+                        }
+                    }
+                }
+                SchematicNode::ActionBackdrop {
+                    id,
+                    center,
+                    inner_radius,
+                    line_count,
+                    thickness,
+                    density_jitter,
+                    boil_fps,
+                    angle_deg,
+                    speed,
+                    spike_count,
+                    color,
+                    bg_color,
+                    divider_width,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] action_backdrop '{}'", i, id);
+                    if !center[0].is_finite() || !center[1].is_finite() {
+                        errs.push(format!("{}: center must be finite", lbl));
+                    }
+                    if !inner_radius.is_finite() || *inner_radius < 0.0 {
+                        errs.push(format!("{}: inner_radius must be finite and >= 0.0", lbl));
+                    }
+                    if *line_count == 0 || *line_count > 1000 {
+                        errs.push(format!("{}: line_count must be in 1..=1000 (got {})", lbl, line_count));
+                    }
+                    if !thickness.is_finite() || *thickness <= 0.0 {
+                        errs.push(format!("{}: thickness must be finite and > 0.0", lbl));
+                    }
+                    if !density_jitter.is_finite() || !(0.0..=1.0).contains(density_jitter) {
+                        errs.push(format!("{}: density_jitter must be in 0.0..=1.0", lbl));
+                    }
+                    if !boil_fps.is_finite() || *boil_fps < 0.0 {
+                        errs.push(format!("{}: boil_fps must be finite and >= 0.0", lbl));
+                    }
+                    if !angle_deg.is_finite() || !speed.is_finite() {
+                        errs.push(format!("{}: angle_deg/speed must be finite", lbl));
+                    }
+                    if *spike_count < 4 || *spike_count > 500 {
+                        errs.push(format!("{}: spike_count must be in 4..=500 (got {})", lbl, spike_count));
+                    }
+                    if !divider_width.is_finite() || *divider_width < 0.0 {
+                        errs.push(format!("{}: divider_width must be finite and >= 0.0", lbl));
+                    }
+                    if let Some(c) = color {
+                        if let Err(e) = crate::vector::resolve_paint_color(c) {
+                            errs.push(format!("{}: invalid color '{}' ({})", lbl, c, e));
+                        }
+                    }
+                    if let Some(bc) = bg_color {
+                        if let Err(e) = crate::vector::resolve_paint_color(bc) {
+                            errs.push(format!("{}: invalid bg_color '{}' ({})", lbl, bc, e));
                         }
                     }
                 }

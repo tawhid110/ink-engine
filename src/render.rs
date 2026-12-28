@@ -3622,6 +3622,73 @@ fn draw_schematic_node(
                 xform,
             );
         }
+        SchematicNode::ActionBackdrop {
+            style,
+            center,
+            center_target_id,
+            center_offset,
+            inner_radius,
+            line_count,
+            thickness,
+            density_jitter,
+            boil_fps,
+            angle_deg,
+            speed,
+            spike_count,
+            color,
+            bg_color,
+            divider_width,
+            seed,
+            ..
+        } => {
+            let off = center_offset.unwrap_or([0.0, 0.0]);
+            let live_center = if let Some(tid) = center_target_id {
+                let actor_pt = scene
+                    .actors
+                    .iter()
+                    .find(|a| a.id == *tid)
+                    .map(|a| {
+                        let pose = eval_kinematic_state_pub(a, timing.real_time, ground_y);
+                        [pose.head.x + off[0], pose.head.y + off[1]]
+                    });
+                let bio_pt = actor_pt.or_else(|| {
+                    scene.bio_agents.iter().find(|b| b.id == *tid).map(|b| {
+                        let st = bio::evaluate_bio_state(b, timing.real_time);
+                        [st.pos.x + off[0], st.pos.y + off[1]]
+                    })
+                });
+                let prop_pt = bio_pt.or_else(|| {
+                    scene.schematics.iter().find(|n| n.id() == tid).map(|n| {
+                        let base = n.anchor_origin();
+                        let pos = n.meta().keyframes.pos.eval(timing.real_time, base);
+                        [pos[0] + off[0], pos[1] + off[1]]
+                    })
+                });
+                prop_pt.unwrap_or(*center)
+            } else {
+                *center
+            };
+            vfx::draw_action_backdrop(
+                pixmap,
+                *style,
+                live_center,
+                *inner_radius,
+                *line_count,
+                *thickness,
+                *density_jitter,
+                *boil_fps,
+                *angle_deg,
+                *speed,
+                *spike_count,
+                color.as_deref(),
+                bg_color.as_deref(),
+                *divider_width,
+                *seed,
+                timing.real_time,
+                cfg,
+                xform,
+            );
+        }
         SchematicNode::SfxText {
             at,
             text: body_text,
@@ -5046,5 +5113,53 @@ beats:
         })
         .unwrap();
         assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
+    }
+
+    #[test]
+    fn step4_3_action_backdrop_rayon_deterministic() {
+        let yaml = r##"
+title: "Action Backdrop QA"
+width: 640
+height: 360
+fps: 30
+theme: manga_bw
+environment:
+  - kind: action_backdrop
+    id: focus
+    style: shuchusen
+    center: "@hero"
+    inner_radius: 90
+    line_count: 110
+    boil_fps: 12
+    z_index: -5
+cast:
+  - { type: actor, id: hero, at: [320, 300], height: 220, accent: crimson, style: stylized_ink }
+beats:
+  - { label: "FOCUS", duration: 1.0, verbs: [] }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let single = render_single_frame_with_subtitles(&scene, 0.25, None, None);
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 6, 10, 4, None, |f, pix| {
+            if f == 7 || f == 8 {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        let exact = render_single_frame_with_subtitles(&scene, 7.0 / 30.0, None, None);
+        let mut hit7: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 6, 10, 4, None, |f, pix| {
+            if f == 7 {
+                hit7 = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(exact.data(), hit7.unwrap().as_slice());
+        assert_eq!(single.width(), 640);
+        assert!(rayon_hit.is_some());
     }
 }

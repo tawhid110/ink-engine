@@ -54,6 +54,8 @@ scenes: []                 # optional multi-scene shots (replaces top-level `bea
 | `blueprint` | Deep navy grid, cyan/amber chalk lines, clamped glow | On | No | Engineering, physics & CAD schematics |
 | `manga_bw` | Stark `#0A0A0D` ink, `#F7F4EC` paper tooth, `#E63946` spot crimson | Off | Foreground ink only | Shonen/seinen manga, dramatic duels & halftone panels |
 
+- **Action Backdrops (v2 Step 4.3):** `{ kind: action_backdrop, id, style: shuchusen|kokasen|beta_flash|split_tone_shock, center?, inner_radius?, line_count?, thickness?, density_jitter?, boil_fps?, angle_deg?, speed?, spike_count?, color?, bg_color?, divider_width?, z_index? }` — supports live `@entity + [dx, dy]` `center` tracking and 12 fps stepped ink boil.
+
 - `depth_preset: auto` selects:
   - `microscopic` when any `bio_agents`, `vessel`, `tissue_layer`, `neuron`, `synapse_receptor`, or `dna_helix` exist
   - `blueprint_cad` in `blueprint` theme
