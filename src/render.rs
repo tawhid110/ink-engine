@@ -499,7 +499,8 @@ fn render_single_scene_into_pixmap(
             .iter()
             .any(|b| b.meta.effective_emissive(timing.real_time) > 1e-3);
     let bloom_active = bloom_intensity > 1e-4 && (scene.postfx.bloom.enabled || has_emissive);
-    if bloom_active {
+    let cinema_active = scene.postfx.has_cinema_fx(timing.real_time);
+    if bloom_active || cinema_active {
         let pf = match &mut scratch.postfx {
             Some(p) if p.matches_size(out_w, out_h) => p,
             slot => {
@@ -1126,7 +1127,33 @@ fn render_single_scene_into_pixmap(
         weather::apply_lightning_ambient_flash(pixmap, rgb, strength);
     }
 
-    // 11a''. Subtle analog paper-tooth grain (MangaBw theme)
+    // 11a''. Cinema post-FX: zoom blur, RGB split, anamorphic flare, grade + vignette + grain (Step 5.2)
+    if cinema_active {
+        if let Some(ref mut pf) = scratch.postfx {
+            let zb = scene.postfx.effective_zoom_blur(timing.real_time);
+            pf.apply_zoom_blur(pixmap, zb, scene.postfx.zoom_blur_focal);
+            let ca = scene.postfx.effective_ca(timing.real_time) * res_scale;
+            pf.apply_chromatic_aberration(pixmap, ca);
+            let flare = scene.postfx.effective_lens_flare(timing.real_time);
+            pf.apply_anamorphic_flare(
+                pixmap,
+                flare,
+                scene.postfx.lens_flare_anchor,
+                scene.postfx.lens_flare_color.as_deref(),
+            );
+            let vig = scene.postfx.effective_vignette(timing.real_time);
+            let grain = scene.postfx.effective_film_grain(timing.real_time);
+            PostFxScratch::apply_color_grade_vignette_grain(
+                pixmap,
+                &scene.postfx.color_grade,
+                vig,
+                grain,
+                frame,
+            );
+        }
+    }
+
+    // 11a'''. Subtle analog paper-tooth grain (MangaBw theme)
     crate::screentone::apply_paper_tooth(pixmap, theme);
 
     // 11b. Optional bilingual Bangla + English SRT subtitle pill (on top of scene + HUD + glow)
@@ -5262,6 +5289,42 @@ cast:
   - { type: actor, id: hero, at: [320, 300], height: 220, accent: crimson, style: kurzgesagt }
 beats:
   - { label: "LIGHT", duration: 1.0, verbs: [] }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let exact = render_single_frame_with_subtitles(&scene, 0.5, None, None);
+        let clock = TimelineClock::build(&scene);
+        let mut hit15: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 13, 18, 4, None, |f, pix| {
+            if f == 15 {
+                hit15 = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(exact.data(), hit15.unwrap().as_slice());
+    }
+
+    #[test]
+    fn step5_2_postfx_cinema_rayon_deterministic() {
+        let yaml = r##"
+title: "Cinema PostFX QA"
+width: 640
+height: 360
+fps: 30
+theme: kurzgesagt_vector
+postfx:
+  bloom: { enabled: true, threshold: 0.6, intensity: 0.55, radius: 1.0 }
+  chromatic_aberration: 3.5
+  zoom_blur: 0.35
+  lens_flare: 0.65
+  vignette: 0.55
+  film_grain: 0.03
+  color_grade: { preset: teal_orange }
+cast:
+  - { type: actor, id: hero, at: [320, 300], height: 220, accent: cyan, style: kurzgesagt }
+beats:
+  - { label: "CINEMA", duration: 1.0, verbs: [] }
 "##;
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
         let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();

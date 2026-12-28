@@ -1,4 +1,4 @@
-use crate::schema::{BloomCompositeMode, BloomSpec};
+use crate::schema::{BloomCompositeMode, BloomSpec, ColorGradePreset, ColorGradeSpec};
 use tiny_skia::Pixmap;
 
 /// Reusable per-worker scratch buffers for multi-pass HDR separable bloom & emissive accumulation.
@@ -19,6 +19,7 @@ pub struct PostFxScratch {
     tmp0: Vec<[f32; 3]>,
     tmp1: Vec<[f32; 3]>,
     tmp2: Vec<[f32; 3]>,
+    rgba_scratch: Vec<u8>,
 }
 
 impl PostFxScratch {
@@ -45,6 +46,7 @@ impl PostFxScratch {
             tmp0: vec![[0.0; 3]; w1 * h1],
             tmp1: vec![[0.0; 3]; w2 * h2],
             tmp2: vec![[0.0; 3]; w3 * h3],
+            rgba_scratch: Vec::new(),
         }
     }
 
@@ -313,6 +315,348 @@ impl PostFxScratch {
             }
         }
     }
+
+    fn ensure_rgba_scratch(&mut self, pixmap: &Pixmap) -> &[u8] {
+        let src = pixmap.data();
+        if self.rgba_scratch.len() != src.len() {
+            self.rgba_scratch.resize(src.len(), 0);
+        }
+        self.rgba_scratch.copy_from_slice(src);
+        &self.rgba_scratch
+    }
+
+    /// Radial zoom blur pulling 12 weighted samples toward normalized `focal_norm`.
+    /// Exact no-op when `amount <= 1e-4`.
+    pub fn apply_zoom_blur(&mut self, pixmap: &mut Pixmap, amount: f32, focal_norm: [f32; 2]) {
+        if amount <= 1e-4 || !amount.is_finite() {
+            return;
+        }
+        let w = pixmap.width() as usize;
+        let h = pixmap.height() as usize;
+        if w <= 1 || h <= 1 {
+            return;
+        }
+        let fx = focal_norm[0] * w as f32;
+        let fy = focal_norm[1] * h as f32;
+        let strength = amount.clamp(0.0, 1.0) * 0.16;
+        let src_len = w * h * 4;
+        if self.rgba_scratch.len() != src_len {
+            self.rgba_scratch.resize(src_len, 0);
+        }
+        self.rgba_scratch.copy_from_slice(pixmap.data());
+        let src = &self.rgba_scratch;
+        let dst = pixmap.data_mut();
+        const SAMPLES: usize = 12;
+        let w_max = (w - 1) as f32;
+        let h_max = (h - 1) as f32;
+        for y in 0..h {
+            let dy = fy - (y as f32 + 0.5);
+            let row = y * w;
+            for x in 0..w {
+                let dx = fx - (x as f32 + 0.5);
+                let mut acc_r = 0.0f32;
+                let mut acc_g = 0.0f32;
+                let mut acc_b = 0.0f32;
+                let mut acc_a = 0.0f32;
+                let mut wsum = 0.0f32;
+                for s in 0..SAMPLES {
+                    let frac = s as f32 / (SAMPLES - 1) as f32;
+                    let wt = 1.0 - frac * 0.6;
+                    let sx = (x as f32 + dx * frac * strength).clamp(0.0, w_max);
+                    let sy = (y as f32 + dy * frac * strength).clamp(0.0, h_max);
+                    let p = sample_rgba_bilinear(src, w, h, sx, sy);
+                    acc_r += p[0] * wt;
+                    acc_g += p[1] * wt;
+                    acc_b += p[2] * wt;
+                    acc_a += p[3] * wt;
+                    wsum += wt;
+                }
+                let inv = 1.0 / wsum;
+                let i = (row + x) * 4;
+                dst[i] = (acc_r * inv).round().clamp(0.0, 255.0) as u8;
+                dst[i + 1] = (acc_g * inv).round().clamp(0.0, 255.0) as u8;
+                dst[i + 2] = (acc_b * inv).round().clamp(0.0, 255.0) as u8;
+                dst[i + 3] = (acc_a * inv).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    /// Radial chromatic aberration (RGB split) shifting R outward and B inward with clamped
+    /// bilinear sampling. Exact byte-identical no-op when `amount_px <= 1e-4`.
+    pub fn apply_chromatic_aberration(&mut self, pixmap: &mut Pixmap, amount_px: f32) {
+        if amount_px <= 1e-4 || !amount_px.is_finite() {
+            return;
+        }
+        let w = pixmap.width() as usize;
+        let h = pixmap.height() as usize;
+        if w <= 1 || h <= 1 {
+            return;
+        }
+        let cx = w as f32 * 0.5;
+        let cy = h as f32 * 0.5;
+        let inv_diag = 1.0 / (cx * cx + cy * cy).sqrt().max(1.0);
+        let shift_max = amount_px.clamp(0.0, 40.0);
+        self.ensure_rgba_scratch(pixmap);
+        let src = &self.rgba_scratch;
+        let dst = pixmap.data_mut();
+        let w_max = (w - 1) as f32;
+        let h_max = (h - 1) as f32;
+        for y in 0..h {
+            let dy = y as f32 - cy;
+            let row = y * w;
+            for x in 0..w {
+                let dx = x as f32 - cx;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let scale = dist * inv_diag;
+                let (ox, oy) = if dist > 1e-4 {
+                    (dx / dist * shift_max * (0.25 + 0.75 * scale), dy / dist * shift_max * (0.25 + 0.75 * scale))
+                } else {
+                    (shift_max * 0.25, 0.0)
+                };
+                let pr = sample_rgba_bilinear(src, w, h, (x as f32 + ox).clamp(0.0, w_max), (y as f32 + oy).clamp(0.0, h_max));
+                let pb = sample_rgba_bilinear(src, w, h, (x as f32 - ox).clamp(0.0, w_max), (y as f32 - oy).clamp(0.0, h_max));
+                let i = (row + x) * 4;
+                dst[i] = pr[0].round().clamp(0.0, 255.0) as u8;
+                dst[i + 2] = pb[2].round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    /// Anamorphic horizontal lens flare streak + subtle ghost rings.
+    /// Uses explicit `anchor` if provided, otherwise automatically detects the brightest peak.
+    pub fn apply_anamorphic_flare(
+        &self,
+        pixmap: &mut Pixmap,
+        intensity: f32,
+        anchor: Option<[f32; 2]>,
+        color_opt: Option<&str>,
+    ) {
+        if intensity <= 1e-4 || !intensity.is_finite() {
+            return;
+        }
+        let w = pixmap.width() as usize;
+        let h = pixmap.height() as usize;
+        if w == 0 || h == 0 {
+            return;
+        }
+        let (fx, fy) = match anchor {
+            Some(a) => (
+                if a[0].abs() <= 1.5 { a[0] * w as f32 } else { a[0] },
+                if a[1].abs() <= 1.5 { a[1] * h as f32 } else { a[1] },
+            ),
+            None => {
+                // Find brightest peak from stride-4 luminance scan.
+                let d = pixmap.data();
+                let mut best_lum = -1i32;
+                let mut bx = w / 2;
+                let mut by = h / 2;
+                for y in (0..h).step_by(4) {
+                    for x in (0..w).step_by(4) {
+                        let i = (y * w + x) * 4;
+                        let lum = d[i] as i32 * 3 + d[i + 1] as i32 * 6 + d[i + 2] as i32;
+                        if lum > best_lum {
+                            best_lum = lum;
+                            bx = x;
+                            by = y;
+                        }
+                    }
+                }
+                (bx as f32, by as f32)
+            }
+        };
+        let col = color_opt
+            .and_then(|s| crate::vector::resolve_paint_color(s).ok())
+            .map(|c| [c.red(), c.green(), c.blue()])
+            .unwrap_or([0.48, 0.94, 1.0]);
+        let strength = intensity.clamp(0.0, 2.5);
+        let sigma_x = (w as f32 * 0.28).max(40.0);
+        let sigma_y = (h as f32 * 0.012).max(2.5);
+        let inv_sx = 1.0 / sigma_x;
+        let inv_sy = 1.0 / sigma_y;
+        let cx = w as f32 * 0.5;
+        let cy = h as f32 * 0.5;
+        let g1x = cx + (cx - fx) * 0.55;
+        let g1y = cy + (cy - fy) * 0.55;
+        let g2x = cx + (cx - fx) * 1.05;
+        let g2y = cy + (cy - fy) * 1.05;
+        let r1 = (w.min(h) as f32 * 0.055).max(12.0);
+        let r2 = (w.min(h) as f32 * 0.095).max(20.0);
+
+        let data = pixmap.data_mut();
+        for y in 0..h {
+            let dy = (y as f32 - fy).abs();
+            let vy = (-dy * inv_sy * 1.6).exp();
+            let dy1 = y as f32 - g1y;
+            let dy2 = y as f32 - g2y;
+            let row = y * w;
+            for x in 0..w {
+                let mut f = 0.0f32;
+                if vy > 0.002 {
+                    let dx = (x as f32 - fx).abs();
+                    let hx = (-dx * inv_sx * 1.8).exp();
+                    let core = (-(dx * dx + dy * dy) / (sigma_y * sigma_y * 28.0)).exp();
+                    f += (hx * vy * 0.85 + core * 0.9) * strength;
+                }
+                let d1 = ((x as f32 - g1x).powi(2) + dy1 * dy1).sqrt();
+                if d1 < r1 {
+                    let u = d1 / r1;
+                    f += (1.0 - u * u) * 0.16 * strength;
+                }
+                let d2 = ((x as f32 - g2x).powi(2) + dy2 * dy2).sqrt();
+                if d2 < r2 {
+                    let ring = (1.0 - ((d2 - r2 * 0.78).abs() / (r2 * 0.22))).max(0.0);
+                    f += ring * 0.12 * strength;
+                }
+                if f > 0.002 {
+                    let i = (row + x) * 4;
+                    let sr = data[i] as f32 / 255.0;
+                    let sg = data[i + 1] as f32 / 255.0;
+                    let sb = data[i + 2] as f32 / 255.0;
+                    let (or, og, ob) = soft_hdr_rolloff(
+                        sr + col[0] * f,
+                        sg + col[1] * f,
+                        sb + col[2] * f,
+                    );
+                    data[i] = (or * 255.0).round() as u8;
+                    data[i + 1] = (og * 255.0).round() as u8;
+                    data[i + 2] = (ob * 255.0).round() as u8;
+                }
+            }
+        }
+    }
+
+    /// Fused color grade (presets + lift/gamma/gain/sat/contrast/temp/tint), smooth vignette,
+    /// and deterministic `(frame_idx, x, y)` film grain. Exact byte-identity at default/zero.
+    pub fn apply_color_grade_vignette_grain(
+        pixmap: &mut Pixmap,
+        grade: &ColorGradeSpec,
+        vignette: f32,
+        grain: f32,
+        frame_idx: u32,
+    ) {
+        let do_grade = !grade.is_identity();
+        let do_vig = vignette > 1e-4 && vignette.is_finite();
+        let do_grain = grain > 1e-4 && grain.is_finite();
+        if !do_grade && !do_vig && !do_grain {
+            return;
+        }
+
+        let (p_lift, p_gamma, p_gain, p_sat, p_con, p_temp, p_tint) = match grade.preset {
+            ColorGradePreset::None => ([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0], 1.0, 1.0, 0.0, 0.0),
+            ColorGradePreset::TealOrange => ([-0.03, 0.01, 0.05], [0.98, 1.0, 1.02], [1.14, 1.01, 0.88], 1.15, 1.10, 0.14, -0.02),
+            ColorGradePreset::ColdStorm => ([-0.04, 0.0, 0.06], [0.96, 1.0, 1.08], [0.84, 0.96, 1.14], 0.82, 1.12, -0.22, 0.03),
+            ColorGradePreset::SepiaFlashback => ([0.04, 0.02, -0.02], [1.04, 1.0, 0.90], [1.12, 0.98, 0.78], 0.35, 0.96, 0.25, 0.04),
+            ColorGradePreset::CyberNeon => ([-0.03, -0.02, 0.06], [1.02, 0.96, 1.08], [1.12, 0.96, 1.22], 1.28, 1.16, -0.08, 0.14),
+        };
+        let lift = [
+            p_lift[0] + grade.lift[0],
+            p_lift[1] + grade.lift[1],
+            p_lift[2] + grade.lift[2],
+        ];
+        let inv_gamma = [
+            1.0 / (p_gamma[0] * grade.gamma[0]).max(0.05),
+            1.0 / (p_gamma[1] * grade.gamma[1]).max(0.05),
+            1.0 / (p_gamma[2] * grade.gamma[2]).max(0.05),
+        ];
+        let gain = [
+            p_gain[0] * grade.gain[0],
+            p_gain[1] * grade.gain[1],
+            p_gain[2] * grade.gain[2],
+        ];
+        let sat = (p_sat * grade.saturation).max(0.0);
+        let con = (p_con * grade.contrast).max(0.0);
+        let temp = p_temp + grade.temperature;
+        let tint = p_tint + grade.tint;
+
+        let w = pixmap.width() as usize;
+        let h = pixmap.height() as usize;
+        let inv_w = 1.0 / w.max(1) as f32;
+        let inv_h = 1.0 / h.max(1) as f32;
+        let data = pixmap.data_mut();
+        let inv_255 = 1.0 / 255.0;
+
+        for y in 0..h {
+            let ny = (y as f32 + 0.5) * inv_h - 0.5;
+            let row = y * w;
+            for x in 0..w {
+                let i = (row + x) * 4;
+                let mut r = data[i] as f32 * inv_255;
+                let mut g = data[i + 1] as f32 * inv_255;
+                let mut b = data[i + 2] as f32 * inv_255;
+
+                if do_grade {
+                    r = ((r + lift[0]).clamp(0.0, 1.0)).powf(inv_gamma[0]) * gain[0];
+                    g = ((g + lift[1]).clamp(0.0, 1.0)).powf(inv_gamma[1]) * gain[1];
+                    b = ((b + lift[2]).clamp(0.0, 1.0)).powf(inv_gamma[2]) * gain[2];
+                    r += temp * 0.14;
+                    b -= temp * 0.14;
+                    g += tint * 0.10;
+                    r = (r - 0.5) * con + 0.5;
+                    g = (g - 0.5) * con + 0.5;
+                    b = (b - 0.5) * con + 0.5;
+                    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    r = lum + (r - lum) * sat;
+                    g = lum + (g - lum) * sat;
+                    b = lum + (b - lum) * sat;
+                }
+
+                if do_vig {
+                    let nx = (x as f32 + 0.5) * inv_w - 0.5;
+                    let dist2 = (nx * nx + ny * ny) * 2.6;
+                    let vig = (1.0 - dist2 * vignette * 0.45).clamp(0.08, 1.0);
+                    r *= vig;
+                    g *= vig;
+                    b *= vig;
+                }
+
+                if do_grain {
+                    let n = grain_hash(frame_idx, x as u32, y as u32) * grain;
+                    r += n;
+                    g += n;
+                    b += n;
+                }
+
+                data[i] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
+                data[i + 1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
+                data[i + 2] = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+}
+
+#[inline]
+fn grain_hash(frame_idx: u32, x: u32, y: u32) -> f32 {
+    let mut h = frame_idx.wrapping_mul(0x9E37_79B9)
+        ^ x.wrapping_mul(0x85EB_CA6B)
+        ^ y.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    (h as f32 / u32::MAX as f32) * 2.0 - 1.0
+}
+
+#[inline]
+fn sample_rgba_bilinear(src: &[u8], w: usize, h: usize, u: f32, v: f32) -> [f32; 4] {
+    let x0 = u.floor().clamp(0.0, (w - 1) as f32) as usize;
+    let y0 = v.floor().clamp(0.0, (h - 1) as f32) as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let fx = (u - x0 as f32).clamp(0.0, 1.0);
+    let fy = (v - y0 as f32).clamp(0.0, 1.0);
+    let i00 = (y0 * w + x0) * 4;
+    let i10 = (y0 * w + x1) * 4;
+    let i01 = (y1 * w + x0) * 4;
+    let i11 = (y1 * w + x1) * 4;
+    let w00 = (1.0 - fx) * (1.0 - fy);
+    let w10 = fx * (1.0 - fy);
+    let w01 = (1.0 - fx) * fy;
+    let w11 = fx * fy;
+    [
+        src[i00] as f32 * w00 + src[i10] as f32 * w10 + src[i01] as f32 * w01 + src[i11] as f32 * w11,
+        src[i00 + 1] as f32 * w00 + src[i10 + 1] as f32 * w10 + src[i01 + 1] as f32 * w01 + src[i11 + 1] as f32 * w11,
+        src[i00 + 2] as f32 * w00 + src[i10 + 2] as f32 * w10 + src[i01 + 2] as f32 * w01 + src[i11 + 2] as f32 * w11,
+        src[i00 + 3] as f32 * w00 + src[i10 + 3] as f32 * w10 + src[i01 + 3] as f32 * w01 + src[i11 + 3] as f32 * w11,
+    ]
 }
 
 #[inline]
@@ -551,5 +895,42 @@ mod tests {
         // Far corner (x=120, y=120) stays completely untouched.
         let corner = pm.pixel(120, 120).unwrap();
         assert_eq!((corner.red(), corner.green(), corner.blue()), (8, 10, 20));
+    }
+
+    #[test]
+    fn cinema_passes_zero_amount_are_byte_identical_and_grain_deterministic() {
+        let mut pm = Pixmap::new(96, 64).unwrap();
+        pm.fill(Color::from_rgba8(64, 128, 200, 255));
+        let orig = pm.data().to_vec();
+        let mut pf = PostFxScratch::new(96, 64);
+
+        pf.apply_zoom_blur(&mut pm, 0.0, [0.5, 0.5]);
+        assert_eq!(pm.data(), orig.as_slice());
+
+        pf.apply_chromatic_aberration(&mut pm, 0.0);
+        assert_eq!(pm.data(), orig.as_slice());
+
+        pf.apply_anamorphic_flare(&mut pm, 0.0, None, None);
+        assert_eq!(pm.data(), orig.as_slice());
+
+        PostFxScratch::apply_color_grade_vignette_grain(&mut pm, &ColorGradeSpec::default(), 0.0, 0.0, 5);
+        assert_eq!(pm.data(), orig.as_slice());
+
+        // Edge-clamping safety on extreme CA split
+        pf.apply_chromatic_aberration(&mut pm, 12.0);
+        assert_eq!(pm.data().len(), orig.len());
+
+        // Deterministic grain per frame_idx
+        let mut g1 = Pixmap::new(64, 64).unwrap();
+        let mut g2 = Pixmap::new(64, 64).unwrap();
+        let mut g3 = Pixmap::new(64, 64).unwrap();
+        g1.fill(Color::from_rgba8(120, 120, 120, 255));
+        g2.fill(Color::from_rgba8(120, 120, 120, 255));
+        g3.fill(Color::from_rgba8(120, 120, 120, 255));
+        PostFxScratch::apply_color_grade_vignette_grain(&mut g1, &ColorGradeSpec::default(), 0.0, 0.05, 7);
+        PostFxScratch::apply_color_grade_vignette_grain(&mut g2, &ColorGradeSpec::default(), 0.0, 0.05, 7);
+        PostFxScratch::apply_color_grade_vignette_grain(&mut g3, &ColorGradeSpec::default(), 0.0, 0.05, 8);
+        assert_eq!(g1.data(), g2.data());
+        assert_ne!(g1.data(), g3.data());
     }
 }

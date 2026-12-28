@@ -1094,6 +1094,10 @@ pub enum AnimProp {
     BloomIntensity,
     #[serde(alias = "rgb_split")]
     ChromaticAberration,
+    ZoomBlur,
+    LensFlare,
+    Vignette,
+    FilmGrain,
     Zoom,
     Shake,
     FovDeg,
@@ -3815,9 +3819,49 @@ pub fn compile_beatsheet_with_base_dir(
                                     curve: CurveKind::Linear,
                                 });
                             }
+                            AnimProp::ZoomBlur => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "postfx.zoom_blur")?,
+                                    None => postfx.zoom_blur_track.eval(t_start, postfx.zoom_blur),
+                                }
+                                .max(0.0);
+                                let end_v = anim_value_to_scalar(to, "postfx.zoom_blur")?.max(0.0);
+                                postfx.zoom_blur_track.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                postfx.zoom_blur_track.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                            }
+                            AnimProp::LensFlare => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "postfx.lens_flare")?,
+                                    None => postfx.lens_flare_track.eval(t_start, postfx.lens_flare),
+                                }
+                                .max(0.0);
+                                let end_v = anim_value_to_scalar(to, "postfx.lens_flare")?.max(0.0);
+                                postfx.lens_flare_track.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                postfx.lens_flare_track.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                            }
+                            AnimProp::Vignette => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "postfx.vignette")?,
+                                    None => postfx.vignette_track.eval(t_start, postfx.vignette),
+                                }
+                                .max(0.0);
+                                let end_v = anim_value_to_scalar(to, "postfx.vignette")?.max(0.0);
+                                postfx.vignette_track.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                postfx.vignette_track.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                            }
+                            AnimProp::FilmGrain => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "postfx.film_grain")?,
+                                    None => postfx.film_grain_track.eval(t_start, postfx.film_grain),
+                                }
+                                .max(0.0);
+                                let end_v = anim_value_to_scalar(to, "postfx.film_grain")?.max(0.0);
+                                postfx.film_grain_track.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                postfx.film_grain_track.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                            }
                             other => {
                                 return Err(format!(
-                                    "animate: property '{:?}' is not supported on postfx (use bloom_intensity or chromatic_aberration)",
+                                    "animate: property '{:?}' is not supported on postfx (use bloom_intensity, chromatic_aberration, zoom_blur, lens_flare, vignette, or film_grain)",
                                     other
                                 ));
                             }

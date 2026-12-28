@@ -579,6 +579,112 @@ pub struct PostFxSpec {
     pub bloom_intensity_track: Track<f32>,
     #[serde(default, skip_serializing_if = "Track::is_empty")]
     pub chromatic_aberration_track: Track<f32>,
+    #[serde(default = "default_zoom_blur_focal")]
+    pub zoom_blur_focal: [f32; 2],
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub zoom_blur_track: Track<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens_flare_anchor: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens_flare_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub lens_flare_track: Track<f32>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub vignette_track: Track<f32>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub film_grain_track: Track<f32>,
+    #[serde(default, skip_serializing_if = "ColorGradeSpec::is_identity")]
+    pub color_grade: ColorGradeSpec,
+}
+
+fn default_zoom_blur_focal() -> [f32; 2] {
+    [0.5, 0.5]
+}
+fn default_ones_rgb() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+fn default_one_grade() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorGradePreset {
+    #[default]
+    None,
+    TealOrange,
+    ColdStorm,
+    SepiaFlashback,
+    CyberNeon,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColorGradeSpec {
+    #[serde(default)]
+    pub preset: ColorGradePreset,
+    #[serde(default)]
+    pub lift: [f32; 3],
+    #[serde(default = "default_ones_rgb")]
+    pub gamma: [f32; 3],
+    #[serde(default = "default_ones_rgb")]
+    pub gain: [f32; 3],
+    #[serde(default = "default_one_grade")]
+    pub saturation: f32,
+    #[serde(default = "default_one_grade")]
+    pub contrast: f32,
+    #[serde(default)]
+    pub temperature: f32,
+    #[serde(default)]
+    pub tint: f32,
+}
+
+impl Default for ColorGradeSpec {
+    fn default() -> Self {
+        Self {
+            preset: ColorGradePreset::None,
+            lift: [0.0, 0.0, 0.0],
+            gamma: [1.0, 1.0, 1.0],
+            gain: [1.0, 1.0, 1.0],
+            saturation: 1.0,
+            contrast: 1.0,
+            temperature: 0.0,
+            tint: 0.0,
+        }
+    }
+}
+
+impl ColorGradeSpec {
+    pub fn is_identity(&self) -> bool {
+        self.preset == ColorGradePreset::None
+            && self.lift == [0.0, 0.0, 0.0]
+            && self.gamma == [1.0, 1.0, 1.0]
+            && self.gain == [1.0, 1.0, 1.0]
+            && (self.saturation - 1.0).abs() <= 1e-4
+            && (self.contrast - 1.0).abs() <= 1e-4
+            && self.temperature.abs() <= 1e-4
+            && self.tint.abs() <= 1e-4
+    }
+
+    pub fn validate(&self, errs: &mut Vec<String>) {
+        if !self.lift.iter().all(|v| v.is_finite()) {
+            errs.push("postfx.color_grade.lift must be finite".to_string());
+        }
+        if !self.gamma.iter().all(|v| v.is_finite() && *v > 0.0) {
+            errs.push("postfx.color_grade.gamma must be finite and > 0".to_string());
+        }
+        if !self.gain.iter().all(|v| v.is_finite() && *v >= 0.0) {
+            errs.push("postfx.color_grade.gain must be finite and >= 0".to_string());
+        }
+        if !self.saturation.is_finite() || self.saturation < 0.0 {
+            errs.push("postfx.color_grade.saturation must be finite and >= 0".to_string());
+        }
+        if !self.contrast.is_finite() || self.contrast < 0.0 {
+            errs.push("postfx.color_grade.contrast must be finite and >= 0".to_string());
+        }
+        if !self.temperature.is_finite() || !self.tint.is_finite() {
+            errs.push("postfx.color_grade.temperature/tint must be finite".to_string());
+        }
+    }
 }
 
 impl PostFxSpec {
@@ -597,6 +703,37 @@ impl PostFxSpec {
         } else {
             base.max(0.0)
         }
+    }
+
+    pub fn effective_ca(&self, t: f32) -> f32 {
+        self.chromatic_aberration_track
+            .eval(t, self.chromatic_aberration)
+            .max(0.0)
+    }
+
+    pub fn effective_zoom_blur(&self, t: f32) -> f32 {
+        self.zoom_blur_track.eval(t, self.zoom_blur).max(0.0)
+    }
+
+    pub fn effective_lens_flare(&self, t: f32) -> f32 {
+        self.lens_flare_track.eval(t, self.lens_flare).max(0.0)
+    }
+
+    pub fn effective_vignette(&self, t: f32) -> f32 {
+        self.vignette_track.eval(t, self.vignette).clamp(0.0, 1.5)
+    }
+
+    pub fn effective_film_grain(&self, t: f32) -> f32 {
+        self.film_grain_track.eval(t, self.film_grain).clamp(0.0, 0.35)
+    }
+
+    pub fn has_cinema_fx(&self, t: f32) -> bool {
+        self.effective_ca(t) > 1e-4
+            || self.effective_zoom_blur(t) > 1e-4
+            || self.effective_lens_flare(t) > 1e-4
+            || self.effective_vignette(t) > 1e-4
+            || self.effective_film_grain(t) > 1e-4
+            || !self.color_grade.is_identity()
     }
 
     pub fn validate(&self, errs: &mut Vec<String>) {
@@ -625,6 +762,20 @@ impl PostFxSpec {
                 b.radius
             ));
         }
+        if !self.zoom_blur_focal[0].is_finite() || !self.zoom_blur_focal[1].is_finite() {
+            errs.push("postfx.zoom_blur_focal must be finite".to_string());
+        }
+        if let Some(a) = self.lens_flare_anchor {
+            if !a[0].is_finite() || !a[1].is_finite() {
+                errs.push("postfx.lens_flare_anchor must be finite".to_string());
+            }
+        }
+        if let Some(ref c) = self.lens_flare_color {
+            if let Err(e) = crate::vector::resolve_paint_color(c) {
+                errs.push(format!("postfx.lens_flare_color: invalid color '{}' ({})", c, e));
+            }
+        }
+        self.color_grade.validate(errs);
         self.bloom.intensity_track.validate_finite(
             "postfx.bloom.intensity_track",
             |v| v.is_finite() && *v >= 0.0,
@@ -637,6 +788,26 @@ impl PostFxSpec {
         );
         self.chromatic_aberration_track.validate_finite(
             "postfx.chromatic_aberration_track",
+            |v| v.is_finite() && *v >= 0.0,
+            errs,
+        );
+        self.zoom_blur_track.validate_finite(
+            "postfx.zoom_blur_track",
+            |v| v.is_finite() && *v >= 0.0,
+            errs,
+        );
+        self.lens_flare_track.validate_finite(
+            "postfx.lens_flare_track",
+            |v| v.is_finite() && *v >= 0.0,
+            errs,
+        );
+        self.vignette_track.validate_finite(
+            "postfx.vignette_track",
+            |v| v.is_finite() && *v >= 0.0,
+            errs,
+        );
+        self.film_grain_track.validate_finite(
+            "postfx.film_grain_track",
             |v| v.is_finite() && *v >= 0.0,
             errs,
         );

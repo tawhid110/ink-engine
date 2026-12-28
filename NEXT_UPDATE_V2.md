@@ -114,7 +114,7 @@ Copy-paste prompt template:
 | | **4.3** | Dramatic Action Backdrops (*Shūchūsen* / Speedlines) | `v2.2` | `[x]` | 1.1, 4.1 |
 | | **4.4** | 2D Cel Lighting, Rim-Glow & God-Rays | `v2.2` | `[x]` | 1.1, 3.1 |
 | **5** | **5.1** | Multi-Pass Quarter-Res Bloom & Emissive Buffer | `v2.2` | `[x]` | 1.1 |
-| | **5.2** | Chromatic Aberration, Zoom Blur, Flares & Grading | `v2.2` | `[ ]` | 5.1 |
+| | **5.2** | Chromatic Aberration, Zoom Blur, Flares & Grading | `v2.2` | `[x]` | 5.1 |
 | | **5.3** | Z-Depth Camera Depth-of-Field (Rack Focus) | `v2.2` | `[ ]` | 1.4, 5.1 |
 | **6** | **6.1** | Deterministic 5,000-Particle Engine | `v2.2` | `[x]` | 1.1, 5.1 |
 | | **6.2** | Math Attractors & Glowing Rainbow Ribbons (Lorenz) | `v2.2` | `[x]` | 6.1 |
