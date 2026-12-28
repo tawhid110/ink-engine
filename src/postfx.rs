@@ -146,6 +146,33 @@ impl PostFxScratch {
         }
     }
 
+    /// Adds a half-resolution linear RGB slice (e.g. rim-light emissive mask) into `emissive_f32`.
+    pub fn add_halfres_rgb(&mut self, buf: &[[f32; 3]], bw: usize, bh: usize, weight: f32) {
+        if weight <= 1e-4 {
+            return;
+        }
+        let copy_w = bw.min(self.w1);
+        let copy_h = bh.min(self.h1);
+        let mut any = false;
+        for y in 0..copy_h {
+            let drow = y * self.w1;
+            let srow = y * bw;
+            for x in 0..copy_w {
+                let s = buf[srow + x];
+                if s[0] > 1e-5 || s[1] > 1e-5 || s[2] > 1e-5 {
+                    let dst = &mut self.emissive_f32[drow + x];
+                    dst[0] += s[0] * weight;
+                    dst[1] += s[1] * weight;
+                    dst[2] += s[2] * weight;
+                    any = true;
+                }
+            }
+        }
+        if any {
+            self.emissive_dirty = true;
+        }
+    }
+
     fn extract_and_combine_half_res(
         &mut self,
         pixmap: &Pixmap,

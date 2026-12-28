@@ -186,7 +186,22 @@ fn draw_with_layer_meta<F>(
 ) where
     F: FnOnce(&mut Pixmap, &mut WorkerScratch, bool),
 {
-    if blend_mode == BlendMode2D::Normal && alpha >= 0.999 {
+    draw_with_layer_fx(pixmap, scratch, alpha, blend_mode, None, 1.0, draw_fn);
+}
+
+fn draw_with_layer_fx<F>(
+    pixmap: &mut Pixmap,
+    scratch: &mut WorkerScratch,
+    alpha: f32,
+    blend_mode: BlendMode2D,
+    lighting: Option<&crate::schema::LightingSpec>,
+    res_scale: f32,
+    draw_fn: F,
+) where
+    F: FnOnce(&mut Pixmap, &mut WorkerScratch, bool),
+{
+    let apply_light = lighting.is_some_and(|l| l.enabled);
+    if !apply_light && blend_mode == BlendMode2D::Normal && alpha >= 0.999 {
         draw_fn(pixmap, scratch, true);
         return;
     }
@@ -198,6 +213,11 @@ fn draw_with_layer_meta<F>(
     };
     layer_pix.data_mut().fill(0);
     draw_fn(&mut layer_pix, scratch, alpha > 0.5);
+    if let Some(lspec) = lighting.filter(|l| l.enabled) {
+        let mut pf = scratch.postfx.take();
+        crate::lighting::apply_layer_cel_lighting(&mut layer_pix, pf.as_mut(), lspec, res_scale);
+        scratch.postfx = pf;
+    }
     let paint = PixmapPaint {
         opacity: alpha.clamp(0.0, 1.0),
         blend_mode: blend_mode.to_skia(),
@@ -605,8 +625,27 @@ fn render_single_scene_into_pixmap(
                 let ixf = z_cam.pre_concat(local_xf);
                 let igxf = z_glow.pre_concat(local_xf);
                 let suppress_legacy_glow = bloom_active && emissive > 1e-3;
-                let used_layer_scratch = meta.blend_mode != BlendMode2D::Normal || alpha < 0.999;
-                draw_with_layer_meta(pixmap, scratch, alpha, meta.blend_mode, |dst, sc, allow_glow| {
+                let node_light = if scene.lighting.enabled
+                    && !matches!(
+                        node,
+                        SchematicNode::ActionBackdrop { .. }
+                            | SchematicNode::StormClouds { .. }
+                            | SchematicNode::Rain { .. }
+                            | SchematicNode::Sakura { .. }
+                            | SchematicNode::Lightning { .. }
+                            | SchematicNode::ParticleEmitter { .. }
+                            | SchematicNode::AttractorSwarm { .. }
+                            | SchematicNode::SpeechBubble { .. }
+                            | SchematicNode::SfxText { .. }
+                    ) {
+                    Some(&scene.lighting)
+                } else {
+                    None
+                };
+                let used_layer_scratch = node_light.is_some()
+                    || meta.blend_mode != BlendMode2D::Normal
+                    || alpha < 0.999;
+                draw_with_layer_fx(pixmap, scratch, alpha, meta.blend_mode, node_light, res_scale, |dst, sc, allow_glow| {
                     draw_schematic_node(
                         dst,
                         &mut sc.hatch_mask,
@@ -695,11 +734,18 @@ fn render_single_scene_into_pixmap(
                 let z_glow = Transform::from_scale(0.5, 0.5).pre_concat(z_cam);
                 let ixf = z_cam.pre_concat(local_xf);
                 let igxf = z_glow.pre_concat(local_xf);
-                draw_with_layer_meta(
+                let bio_light = if scene.lighting.enabled {
+                    Some(&scene.lighting)
+                } else {
+                    None
+                };
+                draw_with_layer_fx(
                     pixmap,
                     scratch,
                     alpha,
                     agent.meta.blend_mode,
+                    bio_light,
+                    res_scale,
                     |dst, sc, allow_glow| {
                         bio::draw_bio_agent(
                             dst,
@@ -758,11 +804,18 @@ fn render_single_scene_into_pixmap(
                 let z_glow = Transform::from_scale(0.5, 0.5).pre_concat(z_cam);
                 let ixf = z_cam.pre_concat(local_xf);
                 let igxf = z_glow.pre_concat(local_xf);
-                draw_with_layer_meta(
+                let actor_light = if scene.lighting.enabled {
+                    Some(&scene.lighting)
+                } else {
+                    None
+                };
+                draw_with_layer_fx(
                     pixmap,
                     scratch,
                     alpha,
                     actor.meta.blend_mode,
+                    actor_light,
+                    res_scale,
                     |dst, sc, allow_glow| {
                         if pose.active_gait == Some(ResolvedGait::FlashStep) {
                             let min_t = pose.active_dash_start.unwrap_or(0.0);
@@ -808,8 +861,9 @@ fn render_single_scene_into_pixmap(
                     },
                 );
                 if bloom_active && emissive > 1e-3 {
-                    let used_layer_scratch =
-                        actor.meta.blend_mode != BlendMode2D::Normal || alpha < 0.999;
+                    let used_layer_scratch = actor_light.is_some()
+                        || actor.meta.blend_mode != BlendMode2D::Normal
+                        || alpha < 0.999;
                     if let Some(mut pf) = scratch.postfx.take() {
                         if used_layer_scratch {
                             if let Some(ref layer_pix) = scratch.layer_scratch {
@@ -1032,6 +1086,20 @@ fn render_single_scene_into_pixmap(
                 );
             },
         );
+    }
+
+    // 10b. Volumetric god-rays (Step 4.4) drawn behind glow/bloom so shafts feel atmospheric
+    if scene.lighting.enabled {
+        if let Some(ref gr) = scene.lighting.god_rays {
+            crate::lighting::draw_god_rays(
+                pixmap,
+                gr,
+                timing.real_time,
+                scene.width as f32,
+                scene.height as f32,
+                res_scale,
+            );
+        }
     }
 
     let cfg = &scratch.cfg;
@@ -5161,5 +5229,52 @@ beats:
         assert_eq!(exact.data(), hit7.unwrap().as_slice());
         assert_eq!(single.width(), 640);
         assert!(rayon_hit.is_some());
+    }
+
+    #[test]
+    fn step4_4_lighting_cel_rim_godrays_rayon_deterministic() {
+        let yaml = r##"
+title: "Cel Lighting & God Rays QA"
+width: 640
+height: 360
+fps: 30
+theme: kurzgesagt_vector
+lighting:
+  enabled: true
+  light_angle_deg: -140
+  rim_color: "#38E8FF"
+  rim_width: 6.0
+  rim_intensity: 1.0
+  cel_shadow_color: "#0A0E24"
+  cel_shadow_offset: 10.0
+  cel_shadow_opacity: 0.52
+  god_rays:
+    enabled: true
+    origin: [0.1, -0.05]
+    color: "#FFE8B8"
+    intensity: 0.35
+    ray_count: 8
+    angle_deg: 48
+    spread_deg: 65
+postfx:
+  bloom: { enabled: true, threshold: 0.65, intensity: 0.65, radius: 1.1 }
+cast:
+  - { type: actor, id: hero, at: [320, 300], height: 220, accent: crimson, style: kurzgesagt }
+beats:
+  - { label: "LIGHT", duration: 1.0, verbs: [] }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let exact = render_single_frame_with_subtitles(&scene, 0.5, None, None);
+        let clock = TimelineClock::build(&scene);
+        let mut hit15: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 13, 18, 4, None, |f, pix| {
+            if f == 15 {
+                hit15 = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(exact.data(), hit15.unwrap().as_slice());
     }
 }

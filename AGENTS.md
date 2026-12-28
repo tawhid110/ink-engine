@@ -77,6 +77,7 @@ Installed binary: **`C:\Users\hp\.cargo\bin\ink_engine.exe`** (`ink_engine 1.1.0
 - `title`: string (required)
 - `camera_tracks`: optional `{ target?, zoom?, shake? }` continuous keyframe tracks overriding camera beats
 - `postfx`: optional `{ bloom: { enabled, threshold, soft_knee, intensity, radius, mode: screen|add, intensity_track? }, bloom_intensity_track?, chromatic_aberration_track? }` (multi-pass 1/2 → 1/4 → 1/8 HDR separable bloom + per-entity `emissive` buffer)
+- `lighting`: optional `{ enabled, light_angle_deg, ambient_color, ambient_strength, rim_color, rim_width, rim_intensity, cel_shadow_color, cel_shadow_offset, cel_shadow_opacity, god_rays?: { enabled, origin, color, intensity, ray_count, spread_deg, angle_deg, length, drift_speed, seed, dust_motes } }` (2D cel shadow band + emissive silhouette rim-glow + volumetric shafts)
 - `theme`: `kurzgesagt_vector` (default) | `tinted_engraving` | `engraving` | `blueprint` | `manga_bw`
 - `aspect`: optional `landscape` (aliases `"16:9"`, `"16x9"`, `"widescreen"` → `1920×1080`, `ground_y: 840`) | `shorts` (aliases `"9:16"`, `"9x16"`, `"portrait"`, `"reels"` → `1080×1920`, `ground_y: 1380`) | `square` (aliases `"1:1"`, `"1x1"` → `1080×1080`, `ground_y: 840`)
 - `width`, `height`, `ground_y`: optional overrides (default from `aspect`, defaulting to `landscape`)

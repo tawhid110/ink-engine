@@ -1288,6 +1288,7 @@ mod tests {
             schematics: vec![],
             bio_agents: vec![],
             postfx: crate::schema::PostFxSpec::default(),
+            lighting: crate::schema::LightingSpec::default(),
             scenes: vec![],
             base_dir: None,
             actors: vec![
@@ -1507,6 +1508,7 @@ mod tests {
             schematics: vec![],
             bio_agents: vec![],
             postfx: crate::schema::PostFxSpec::default(),
+            lighting: crate::schema::LightingSpec::default(),
             scenes: vec![],
             base_dir: None,
             actors: vec![ActorSpec {

@@ -4,8 +4,8 @@ use crate::schema::{
     AccentColor, ActionBackdropStyle, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset,
     AttractorKind, BioAction, BioAgent, BioKind, BreakEvent, BreakMode, BubbleVariant, CameraBeat,
     CameraTracks, ColorRampKind, DepthPreset, DropShadow, Easing, EmitterShape, GaitMode, Headgear,
-    KenBurns, LayerMeta, NibPreset, ParticleDrawShape, ParticleMotion, PaintSpec, PostFxSpec,
-    ReceptorMode, Scene, SceneShot, SchematicNode, ScreentoneKind, SpriteFilterQuality,
+    KenBurns, LayerMeta, LightingSpec, NibPreset, ParticleDrawShape, ParticleMotion, PaintSpec,
+    PostFxSpec, ReceptorMode, Scene, SceneShot, SchematicNode, ScreentoneKind, SpriteFilterQuality,
     StrokeLineCap, StrokeLineJoin, StrokeSpec, Theme, TransitionSpec, VectorFillRule,
     WeatherDriftStyle,
 };
@@ -283,6 +283,8 @@ pub struct BeatSheetShot {
     #[serde(default)]
     pub postfx: PostFxSpec,
     #[serde(default)]
+    pub lighting: LightingSpec,
+    #[serde(default)]
     pub environment: Vec<EnvProp>,
     #[serde(default)]
     pub cast: Vec<CastMember>,
@@ -315,6 +317,8 @@ pub struct BeatSheet {
     pub camera_tracks: CameraTracks,
     #[serde(default)]
     pub postfx: PostFxSpec,
+    #[serde(default)]
+    pub lighting: LightingSpec,
     #[serde(default)]
     pub environment: Vec<EnvProp>,
     #[serde(default)]
@@ -1799,6 +1803,7 @@ pub fn compile_beatsheet_with_base_dir(
                 depth_preset: shot.depth_preset.unwrap_or(sheet.depth_preset),
                 camera_tracks: shot.camera_tracks.clone(),
                 postfx: shot.postfx.clone(),
+                lighting: shot.lighting.clone(),
                 environment: shot.environment.clone(),
                 cast: shot.cast.clone(),
                 beats: local_beats,
@@ -1828,6 +1833,7 @@ pub fn compile_beatsheet_with_base_dir(
                 actors: local_scene.actors,
                 bio_agents: local_scene.bio_agents,
                 postfx: local_scene.postfx,
+                lighting: local_scene.lighting,
             });
         }
 
@@ -1847,6 +1853,7 @@ pub fn compile_beatsheet_with_base_dir(
             actors: Vec::new(),
             bio_agents: Vec::new(),
             postfx: PostFxSpec::default(),
+            lighting: LightingSpec::default(),
             scenes: compiled_shots,
             base_dir: base_dir.map(Path::to_path_buf),
         };
@@ -1879,6 +1886,7 @@ pub fn compile_beatsheet_with_base_dir(
     let mut schematics: Vec<SchematicNode> = Vec::new();
     let mut camera_tracks: CameraTracks = sheet.camera_tracks.clone();
     let mut postfx: PostFxSpec = sheet.postfx.clone();
+    let lighting: LightingSpec = sheet.lighting.clone();
     let mut primary_vessel_points: Option<Vec<[f32; 2]>> = None;
     let mut primary_vessel_flow_speed: f32 = 0.0;
 
@@ -4419,6 +4427,7 @@ pub fn compile_beatsheet_with_base_dir(
         actors,
         bio_agents,
         postfx,
+        lighting,
         scenes: Vec::new(),
         base_dir: base_dir.map(Path::to_path_buf),
     };

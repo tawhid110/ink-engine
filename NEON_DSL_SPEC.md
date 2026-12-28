@@ -19,6 +19,7 @@ parallax: true             # default true; false renders flat backdrop
 depth_preset: auto         # auto | industrial | microscopic | blueprint_cad | none
 camera_tracks: {}          # optional continuous Track overrides: { target?, zoom?, shake? }
 postfx: {}                 # optional { bloom: { enabled, threshold, soft_knee, intensity, radius, mode: screen|add } }
+lighting: {}               # optional { enabled, light_angle_deg, rim_color, rim_width, rim_intensity, cel_shadow_color, cel_shadow_offset, cel_shadow_opacity, god_rays? }
 environment: []            # optional list of EnvProp (tagged by `kind`)
 cast: []                   # optional upfront entities (`type: actor` | `type: bio`)
 beats: []                  # required (>= 1 beat) for single-scene mode

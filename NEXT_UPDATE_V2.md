@@ -64,6 +64,7 @@ Every AI coding agent implementing **any** sub-step below MUST follow these inva
 | `brush.rs` | Variable-width Mangaka `g_pen`, `maru_pen`, `brush_ink`, and `dry_brush` ribbon rasterizer |
 | `fracture.rs` | Voronoi glass shatter, lysis bubbles, shard floor bounces |
 | `ink.rs` | `ThemeConfig`, palette & hatching primitives |
+| `lighting.rs` | 2D directional cel shadows, glowing silhouette rim-light, and volumetric god-rays with drifting dust motes |
 | `manhwa.rs` | Manga & manhwa comic speech bubbles (`speech`, `shout_spiky`, `thought_cloud`, `whisper_dashed`, `narrator_box`) with live `@entity` tail tracking |
 | `noise.rs` | Deterministic hash/FBM/curl noise, trauma shake |
 | `particles.rs` | 5,000-particle emitter engine & `f64` RK4 chaos attractor swarms (`Arc<ParticleBakeCache>`) |
@@ -111,7 +112,7 @@ Copy-paste prompt template:
 | **4** | **4.1** | Variable-Width G-Pen & Brush Rasterizer | `v2.2` | `[x]` | 3.2 |
 | | **4.2** | Manga Screentones & Procedural Hatching | `v2.2` | `[x]` | 3.2 |
 | | **4.3** | Dramatic Action Backdrops (*Shūchūsen* / Speedlines) | `v2.2` | `[x]` | 1.1, 4.1 |
-| | **4.4** | 2D Cel Lighting, Rim-Glow & God-Rays | `v2.2` | `[ ]` | 1.1, 3.1 |
+| | **4.4** | 2D Cel Lighting, Rim-Glow & God-Rays | `v2.2` | `[x]` | 1.1, 3.1 |
 | **5** | **5.1** | Multi-Pass Quarter-Res Bloom & Emissive Buffer | `v2.2` | `[x]` | 1.1 |
 | | **5.2** | Chromatic Aberration, Zoom Blur, Flares & Grading | `v2.2` | `[ ]` | 5.1 |
 | | **5.3** | Z-Depth Camera Depth-of-Field (Rack Focus) | `v2.2` | `[ ]` | 1.4, 5.1 |

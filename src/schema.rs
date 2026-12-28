@@ -1106,6 +1106,202 @@ impl TransitionSpec {
 }
 
 /// An independent shot inside a multi-scene `Scene`.
+fn default_light_angle() -> f32 {
+    -135.0
+}
+fn default_ambient_color() -> String {
+    "#0F172A".to_string()
+}
+fn default_rim_color() -> String {
+    "#38E8FF".to_string()
+}
+fn default_rim_width() -> f32 {
+    6.0
+}
+fn default_rim_intensity() -> f32 {
+    0.9
+}
+fn default_cel_shadow_color() -> String {
+    "#0B1228".to_string()
+}
+fn default_cel_shadow_offset() -> f32 {
+    12.0
+}
+fn default_cel_shadow_opacity() -> f32 {
+    0.48
+}
+fn default_godray_origin() -> [f32; 2] {
+    [0.14, -0.04]
+}
+fn default_godray_color() -> String {
+    "#FFE8B8".to_string()
+}
+fn default_godray_intensity() -> f32 {
+    0.32
+}
+fn default_godray_count() -> u32 {
+    9
+}
+fn default_godray_spread() -> f32 {
+    68.0
+}
+fn default_godray_angle() -> f32 {
+    55.0
+}
+fn default_godray_length() -> f32 {
+    1600.0
+}
+fn default_godray_drift() -> f32 {
+    0.35
+}
+fn default_godray_motes() -> u32 {
+    24
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GodRaySpec {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_godray_origin")]
+    pub origin: [f32; 2],
+    #[serde(default = "default_godray_color")]
+    pub color: String,
+    #[serde(default = "default_godray_intensity")]
+    pub intensity: f32,
+    #[serde(default = "default_godray_count")]
+    pub ray_count: u32,
+    #[serde(default = "default_godray_spread")]
+    pub spread_deg: f32,
+    #[serde(default = "default_godray_angle")]
+    pub angle_deg: f32,
+    #[serde(default = "default_godray_length")]
+    pub length: f32,
+    #[serde(default = "default_godray_drift")]
+    pub drift_speed: f32,
+    #[serde(default)]
+    pub seed: u64,
+    #[serde(default = "default_godray_motes")]
+    pub dust_motes: u32,
+}
+
+impl Default for GodRaySpec {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            origin: default_godray_origin(),
+            color: default_godray_color(),
+            intensity: default_godray_intensity(),
+            ray_count: default_godray_count(),
+            spread_deg: default_godray_spread(),
+            angle_deg: default_godray_angle(),
+            length: default_godray_length(),
+            drift_speed: default_godray_drift(),
+            seed: 42,
+            dust_motes: default_godray_motes(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LightingSpec {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_light_angle")]
+    pub light_angle_deg: f32,
+    #[serde(default = "default_ambient_color")]
+    pub ambient_color: String,
+    #[serde(default)]
+    pub ambient_strength: f32,
+    #[serde(default = "default_rim_color")]
+    pub rim_color: String,
+    #[serde(default = "default_rim_width")]
+    pub rim_width: f32,
+    #[serde(default = "default_rim_intensity")]
+    pub rim_intensity: f32,
+    #[serde(default = "default_cel_shadow_color")]
+    pub cel_shadow_color: String,
+    #[serde(default = "default_cel_shadow_offset")]
+    pub cel_shadow_offset: f32,
+    #[serde(default = "default_cel_shadow_opacity")]
+    pub cel_shadow_opacity: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub god_rays: Option<GodRaySpec>,
+}
+
+impl Default for LightingSpec {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            light_angle_deg: default_light_angle(),
+            ambient_color: default_ambient_color(),
+            ambient_strength: 0.0,
+            rim_color: default_rim_color(),
+            rim_width: default_rim_width(),
+            rim_intensity: default_rim_intensity(),
+            cel_shadow_color: default_cel_shadow_color(),
+            cel_shadow_offset: default_cel_shadow_offset(),
+            cel_shadow_opacity: default_cel_shadow_opacity(),
+            god_rays: None,
+        }
+    }
+}
+
+impl LightingSpec {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self, errs: &mut Vec<String>) {
+        if !self.light_angle_deg.is_finite() {
+            errs.push("lighting.light_angle_deg must be finite".to_string());
+        }
+        if !self.ambient_strength.is_finite() || !(0.0..=1.0).contains(&self.ambient_strength) {
+            errs.push(format!("lighting.ambient_strength must be in 0.0..=1.0 (got {})", self.ambient_strength));
+        }
+        if !self.rim_width.is_finite() || self.rim_width < 0.0 {
+            errs.push(format!("lighting.rim_width must be finite and >= 0.0 (got {})", self.rim_width));
+        }
+        if !self.rim_intensity.is_finite() || !(0.0..=3.0).contains(&self.rim_intensity) {
+            errs.push(format!("lighting.rim_intensity must be in 0.0..=3.0 (got {})", self.rim_intensity));
+        }
+        if !self.cel_shadow_offset.is_finite() || self.cel_shadow_offset < 0.0 {
+            errs.push(format!("lighting.cel_shadow_offset must be finite and >= 0.0 (got {})", self.cel_shadow_offset));
+        }
+        if !self.cel_shadow_opacity.is_finite() || !(0.0..=1.0).contains(&self.cel_shadow_opacity) {
+            errs.push(format!("lighting.cel_shadow_opacity must be in 0.0..=1.0 (got {})", self.cel_shadow_opacity));
+        }
+        for (lbl, col) in [
+            ("lighting.ambient_color", &self.ambient_color),
+            ("lighting.rim_color", &self.rim_color),
+            ("lighting.cel_shadow_color", &self.cel_shadow_color),
+        ] {
+            if let Err(e) = crate::vector::resolve_paint_color(col) {
+                errs.push(format!("{}: invalid color '{}' ({})", lbl, col, e));
+            }
+        }
+        if let Some(ref gr) = self.god_rays {
+            if !gr.origin[0].is_finite() || !gr.origin[1].is_finite() {
+                errs.push("lighting.god_rays.origin must be finite".to_string());
+            }
+            if !gr.intensity.is_finite() || !(0.0..=1.5).contains(&gr.intensity) {
+                errs.push(format!("lighting.god_rays.intensity must be in 0.0..=1.5 (got {})", gr.intensity));
+            }
+            if gr.ray_count > 64 {
+                errs.push(format!("lighting.god_rays.ray_count must be <= 64 (got {})", gr.ray_count));
+            }
+            if !gr.spread_deg.is_finite() || !gr.angle_deg.is_finite() || !gr.length.is_finite() || gr.length < 0.0 {
+                errs.push("lighting.god_rays geometry fields must be finite and length >= 0".to_string());
+            }
+            if !gr.drift_speed.is_finite() {
+                errs.push("lighting.god_rays.drift_speed must be finite".to_string());
+            }
+            if let Err(e) = crate::vector::resolve_paint_color(&gr.color) {
+                errs.push(format!("lighting.god_rays.color: invalid color '{}' ({})", gr.color, e));
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SceneShot {
     pub id: String,
@@ -1133,6 +1329,8 @@ pub struct SceneShot {
     pub bio_agents: Vec<BioAgent>,
     #[serde(default, skip_serializing_if = "PostFxSpec::is_default")]
     pub postfx: PostFxSpec,
+    #[serde(default, skip_serializing_if = "LightingSpec::is_default")]
+    pub lighting: LightingSpec,
 }
 
 impl SceneShot {
@@ -1157,6 +1355,7 @@ impl SceneShot {
             actors: self.actors.clone(),
             bio_agents: self.bio_agents.clone(),
             postfx: self.postfx.clone(),
+            lighting: self.lighting.clone(),
             scenes: Vec::new(),
             base_dir: parent.base_dir.clone(),
         }
@@ -1192,6 +1391,8 @@ pub struct Scene {
     pub bio_agents: Vec<BioAgent>,
     #[serde(default, skip_serializing_if = "PostFxSpec::is_default")]
     pub postfx: PostFxSpec,
+    #[serde(default, skip_serializing_if = "LightingSpec::is_default")]
+    pub lighting: LightingSpec,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenes: Vec<SceneShot>,
     #[serde(skip)]
@@ -3316,6 +3517,7 @@ impl Scene {
 
         self.camera_tracks.validate(&mut errs);
         self.postfx.validate(&mut errs);
+        self.lighting.validate(&mut errs);
 
         let mut bio_ids = HashSet::new();
         for (i, agent) in self.bio_agents.iter().enumerate() {
@@ -3763,6 +3965,7 @@ impl Scene {
             }],
             bio_agents: vec![],
             postfx: PostFxSpec::default(),
+            lighting: LightingSpec::default(),
             scenes: vec![],
             base_dir: None,
         }

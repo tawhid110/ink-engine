@@ -17,6 +17,11 @@ serde_yaml = "0.9"
 rayon = "1"
 rustybuzz = "0.20"
 
+[profile.dev]
+opt-level = 1
+debug = 0
+incremental = true
+
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
