@@ -617,9 +617,7 @@ pub struct CameraState {
     pub fov_deg: f32,
     pub cam_z: f32,
     pub tilt_deg: f32,
-    #[allow(dead_code)]
     pub focus_z: f32,
-    #[allow(dead_code)]
     pub aperture: f32,
     pub d_ref: f32,
 }

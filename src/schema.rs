@@ -595,6 +595,44 @@ pub struct PostFxSpec {
     pub film_grain_track: Track<f32>,
     #[serde(default, skip_serializing_if = "ColorGradeSpec::is_identity")]
     pub color_grade: ColorGradeSpec,
+    #[serde(default, skip_serializing_if = "DofSpec::is_default")]
+    pub dof: DofSpec,
+}
+
+fn default_dof_max_blur() -> f32 {
+    18.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DofSpec {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_dof_max_blur")]
+    pub max_blur_px: f32,
+}
+
+impl Default for DofSpec {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_blur_px: default_dof_max_blur(),
+        }
+    }
+}
+
+impl DofSpec {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self, errs: &mut Vec<String>) {
+        if !self.max_blur_px.is_finite() || !(0.0..=64.0).contains(&self.max_blur_px) {
+            errs.push(format!(
+                "postfx.dof.max_blur_px must be in 0.0..=64.0 (got {})",
+                self.max_blur_px
+            ));
+        }
+    }
 }
 
 fn default_zoom_blur_focal() -> [f32; 2] {
@@ -776,6 +814,7 @@ impl PostFxSpec {
             }
         }
         self.color_grade.validate(errs);
+        self.dof.validate(errs);
         self.bloom.intensity_track.validate_finite(
             "postfx.bloom.intensity_track",
             |v| v.is_finite() && *v >= 0.0,

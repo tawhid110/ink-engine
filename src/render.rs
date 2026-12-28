@@ -186,7 +186,7 @@ fn draw_with_layer_meta<F>(
 ) where
     F: FnOnce(&mut Pixmap, &mut WorkerScratch, bool),
 {
-    draw_with_layer_fx(pixmap, scratch, alpha, blend_mode, None, 1.0, draw_fn);
+    draw_with_layer_fx(pixmap, scratch, alpha, blend_mode, None, 0.0, 1.0, draw_fn);
 }
 
 fn draw_with_layer_fx<F>(
@@ -195,13 +195,15 @@ fn draw_with_layer_fx<F>(
     alpha: f32,
     blend_mode: BlendMode2D,
     lighting: Option<&crate::schema::LightingSpec>,
+    dof_blur_px: f32,
     res_scale: f32,
     draw_fn: F,
 ) where
     F: FnOnce(&mut Pixmap, &mut WorkerScratch, bool),
 {
     let apply_light = lighting.is_some_and(|l| l.enabled);
-    if !apply_light && blend_mode == BlendMode2D::Normal && alpha >= 0.999 {
+    let apply_dof = dof_blur_px >= 0.75;
+    if !apply_light && !apply_dof && blend_mode == BlendMode2D::Normal && alpha >= 0.999 {
         draw_fn(pixmap, scratch, true);
         return;
     }
@@ -217,6 +219,9 @@ fn draw_with_layer_fx<F>(
         let mut pf = scratch.postfx.take();
         crate::lighting::apply_layer_cel_lighting(&mut layer_pix, pf.as_mut(), lspec, res_scale);
         scratch.postfx = pf;
+    }
+    if apply_dof {
+        crate::postfx::blur_premul_pixmap(&mut layer_pix, dof_blur_px);
     }
     let paint = PixmapPaint {
         opacity: alpha.clamp(0.0, 1.0),
@@ -643,10 +648,28 @@ fn render_single_scene_into_pixmap(
                 } else {
                     None
                 };
+                let node_dof = if scene.postfx.dof.enabled
+                    && cam.aperture > 1e-4
+                    && !matches!(
+                        node,
+                        SchematicNode::ActionBackdrop { .. }
+                            | SchematicNode::SpeechBubble { .. }
+                            | SchematicNode::SfxText { .. }
+                    ) {
+                    crate::postfx::compute_coc_blur_px(
+                        meta.z,
+                        cam.focus_z,
+                        cam.aperture,
+                        scene.postfx.dof.max_blur_px,
+                    ) * res_scale
+                } else {
+                    0.0
+                };
                 let used_layer_scratch = node_light.is_some()
+                    || node_dof >= 0.75
                     || meta.blend_mode != BlendMode2D::Normal
                     || alpha < 0.999;
-                draw_with_layer_fx(pixmap, scratch, alpha, meta.blend_mode, node_light, res_scale, |dst, sc, allow_glow| {
+                draw_with_layer_fx(pixmap, scratch, alpha, meta.blend_mode, node_light, node_dof, res_scale, |dst, sc, allow_glow| {
                     draw_schematic_node(
                         dst,
                         &mut sc.hatch_mask,
@@ -740,12 +763,23 @@ fn render_single_scene_into_pixmap(
                 } else {
                     None
                 };
+                let bio_dof = if scene.postfx.dof.enabled && cam.aperture > 1e-4 {
+                    crate::postfx::compute_coc_blur_px(
+                        agent.meta.z,
+                        cam.focus_z,
+                        cam.aperture,
+                        scene.postfx.dof.max_blur_px,
+                    ) * res_scale
+                } else {
+                    0.0
+                };
                 draw_with_layer_fx(
                     pixmap,
                     scratch,
                     alpha,
                     agent.meta.blend_mode,
                     bio_light,
+                    bio_dof,
                     res_scale,
                     |dst, sc, allow_glow| {
                         bio::draw_bio_agent(
@@ -810,12 +844,23 @@ fn render_single_scene_into_pixmap(
                 } else {
                     None
                 };
+                let actor_dof = if scene.postfx.dof.enabled && cam.aperture > 1e-4 {
+                    crate::postfx::compute_coc_blur_px(
+                        actor.meta.z,
+                        cam.focus_z,
+                        cam.aperture,
+                        scene.postfx.dof.max_blur_px,
+                    ) * res_scale
+                } else {
+                    0.0
+                };
                 draw_with_layer_fx(
                     pixmap,
                     scratch,
                     alpha,
                     actor.meta.blend_mode,
                     actor_light,
+                    actor_dof,
                     res_scale,
                     |dst, sc, allow_glow| {
                         if pose.active_gait == Some(ResolvedGait::FlashStep) {
@@ -863,6 +908,7 @@ fn render_single_scene_into_pixmap(
                 );
                 if bloom_active && emissive > 1e-3 {
                     let used_layer_scratch = actor_light.is_some()
+                        || actor_dof >= 0.75
                         || actor.meta.blend_mode != BlendMode2D::Normal
                         || alpha < 0.999;
                     if let Some(mut pf) = scratch.postfx.take() {
@@ -5328,6 +5374,45 @@ beats:
 "##;
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
         let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let exact = render_single_frame_with_subtitles(&scene, 0.5, None, None);
+        let clock = TimelineClock::build(&scene);
+        let mut hit15: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 13, 18, 4, None, |f, pix| {
+            if f == 15 {
+                hit15 = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(exact.data(), hit15.unwrap().as_slice());
+    }
+
+    #[test]
+    fn step5_3_dof_rack_focus_rayon_deterministic() {
+        let yaml = r##"
+title: "DOF Rack Focus QA"
+width: 640
+height: 360
+fps: 30
+theme: blueprint
+postfx:
+  dof: { enabled: true, max_blur_px: 16.0 }
+environment:
+  - { kind: vector_path, id: fg, at: [180, 180], d: "M -55 -55 H 55 V 55 H -55 Z", fill: "#38E8FF", z: -260 }
+  - { kind: vector_path, id: bg, at: [460, 180], d: "M -55 -55 H 55 V 55 H -55 Z", fill: "#FFD166", z: 260 }
+beats:
+  - label: "RACK"
+    duration: 1.0
+    camera: { fov_deg: 50, focus_z: -260, aperture: 1.2 }
+    verbs:
+      - { verb: animate, target: camera, prop: focus_z, from: -260, to: 260, curve: ease_in_out }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let f_start = render_single_frame_with_subtitles(&scene, 0.05, None, None);
+        let f_end = render_single_frame_with_subtitles(&scene, 0.95, None, None);
+        assert_ne!(f_start.data(), f_end.data(), "rack focus must shift blur plane");
+
         let exact = render_single_frame_with_subtitles(&scene, 0.5, None, None);
         let clock = TimelineClock::build(&scene);
         let mut hit15: Option<Vec<u8>> = None;

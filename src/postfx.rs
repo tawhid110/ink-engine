@@ -659,6 +659,179 @@ fn sample_rgba_bilinear(src: &[u8], w: usize, h: usize, u: f32, v: f32) -> [f32;
     ]
 }
 
+/// Computes symmetric Circle-of-Confusion blur radius (px) from layer depth relative to `focus_z`.
+#[inline]
+pub fn compute_coc_blur_px(layer_z: f32, focus_z: f32, aperture: f32, max_blur_px: f32) -> f32 {
+    if !aperture.is_finite() || aperture <= 1e-4 || !max_blur_px.is_finite() || max_blur_px <= 0.0 {
+        return 0.0;
+    }
+    ((layer_z - focus_z).abs() * aperture * 0.04).clamp(0.0, max_blur_px)
+}
+
+/// Premultiplied-safe separable 3-pass box blur across all 4 RGBA channels identically
+/// (prevents dark fringing on transparent silhouettes). Uses 2x downsample for `blur_px > 6.0`.
+pub fn blur_premul_pixmap(pm: &mut Pixmap, blur_px: f32) {
+    if blur_px < 0.75 || !blur_px.is_finite() {
+        return;
+    }
+    let w = pm.width() as usize;
+    let h = pm.height() as usize;
+    if w <= 1 || h <= 1 {
+        return;
+    }
+    let data = pm.data_mut();
+    let inv_255 = 1.0 / 255.0;
+
+    if blur_px > 6.0 {
+        let hw = w.div_ceil(2).max(1);
+        let hh = h.div_ceil(2).max(1);
+        let mut buf = vec![[0.0f32; 4]; hw * hh];
+        for y in 0..hh {
+            let y0 = (y * 2).min(h - 1);
+            let y1 = (y0 + 1).min(h - 1);
+            for x in 0..hw {
+                let x0 = (x * 2).min(w - 1);
+                let x1 = (x0 + 1).min(w - 1);
+                let i00 = (y0 * w + x0) * 4;
+                let i10 = (y0 * w + x1) * 4;
+                let i01 = (y1 * w + x0) * 4;
+                let i11 = (y1 * w + x1) * 4;
+                let s = 0.25 * inv_255;
+                buf[y * hw + x] = [
+                    (data[i00] as f32 + data[i10] as f32 + data[i01] as f32 + data[i11] as f32) * s,
+                    (data[i00 + 1] as f32 + data[i10 + 1] as f32 + data[i01 + 1] as f32 + data[i11 + 1] as f32) * s,
+                    (data[i00 + 2] as f32 + data[i10 + 2] as f32 + data[i01 + 2] as f32 + data[i11 + 2] as f32) * s,
+                    (data[i00 + 3] as f32 + data[i10 + 3] as f32 + data[i01 + 3] as f32 + data[i11 + 3] as f32) * s,
+                ];
+            }
+        }
+        let mut tmp = vec![[0.0f32; 4]; hw * hh];
+        let r = ((blur_px * 0.35).round() as usize).clamp(1, 20);
+        box_blur_rgba_3pass(&mut buf, &mut tmp, hw, hh, r);
+
+        let hw_f = hw.saturating_sub(1) as f32;
+        let hh_f = hh.saturating_sub(1) as f32;
+        let inv_w = 1.0 / w.max(1) as f32;
+        let inv_h = 1.0 / h.max(1) as f32;
+        for y in 0..h {
+            let v = ((y as f32 + 0.5) * inv_h) * hh_f;
+            let row = y * w;
+            for x in 0..w {
+                let u = ((x as f32 + 0.5) * inv_w) * hw_f;
+                let p = sample_rgba_f32_bilinear(&buf, hw, hh, u, v);
+                let a = p[3].clamp(0.0, 1.0);
+                let i = (row + x) * 4;
+                data[i] = (p[0].clamp(0.0, a) * 255.0).round() as u8;
+                data[i + 1] = (p[1].clamp(0.0, a) * 255.0).round() as u8;
+                data[i + 2] = (p[2].clamp(0.0, a) * 255.0).round() as u8;
+                data[i + 3] = (a * 255.0).round() as u8;
+            }
+        }
+    } else {
+        let mut buf = vec![[0.0f32; 4]; w * h];
+        for (dst, sp) in buf.iter_mut().zip(data.chunks_exact(4)) {
+            *dst = [
+                sp[0] as f32 * inv_255,
+                sp[1] as f32 * inv_255,
+                sp[2] as f32 * inv_255,
+                sp[3] as f32 * inv_255,
+            ];
+        }
+        let mut tmp = vec![[0.0f32; 4]; w * h];
+        let r = ((blur_px * 0.65).round() as usize).clamp(1, 6);
+        box_blur_rgba_3pass(&mut buf, &mut tmp, w, h, r);
+        for (dst, p) in data.chunks_exact_mut(4).zip(buf.iter()) {
+            let a = p[3].clamp(0.0, 1.0);
+            dst[0] = (p[0].clamp(0.0, a) * 255.0).round() as u8;
+            dst[1] = (p[1].clamp(0.0, a) * 255.0).round() as u8;
+            dst[2] = (p[2].clamp(0.0, a) * 255.0).round() as u8;
+            dst[3] = (a * 255.0).round() as u8;
+        }
+    }
+}
+
+fn box_blur_rgba_3pass(
+    buf: &mut [[f32; 4]],
+    tmp: &mut [[f32; 4]],
+    w: usize,
+    h: usize,
+    radius: usize,
+) {
+    if radius == 0 || w <= 1 || h <= 1 {
+        return;
+    }
+    let inv_k = 1.0 / ((radius * 2 + 1) as f32);
+    let r_i = radius as isize;
+    let w_max = (w - 1) as isize;
+    let h_max = (h - 1) as isize;
+
+    for _ in 0..3 {
+        for y in 0..h {
+            let row = y * w;
+            let mut sum = [0.0f32; 4];
+            for k in -r_i..=r_i {
+                let p = buf[row + k.clamp(0, w_max) as usize];
+                sum[0] += p[0];
+                sum[1] += p[1];
+                sum[2] += p[2];
+                sum[3] += p[3];
+            }
+            for x in 0..w {
+                tmp[row + x] = [sum[0] * inv_k, sum[1] * inv_k, sum[2] * inv_k, sum[3] * inv_k];
+                let po = buf[row + (x as isize - r_i).clamp(0, w_max) as usize];
+                let pn = buf[row + (x as isize + r_i + 1).clamp(0, w_max) as usize];
+                sum[0] += pn[0] - po[0];
+                sum[1] += pn[1] - po[1];
+                sum[2] += pn[2] - po[2];
+                sum[3] += pn[3] - po[3];
+            }
+        }
+        for x in 0..w {
+            let mut sum = [0.0f32; 4];
+            for k in -r_i..=r_i {
+                let p = tmp[k.clamp(0, h_max) as usize * w + x];
+                sum[0] += p[0];
+                sum[1] += p[1];
+                sum[2] += p[2];
+                sum[3] += p[3];
+            }
+            for y in 0..h {
+                buf[y * w + x] = [sum[0] * inv_k, sum[1] * inv_k, sum[2] * inv_k, sum[3] * inv_k];
+                let po = tmp[(y as isize - r_i).clamp(0, h_max) as usize * w + x];
+                let pn = tmp[(y as isize + r_i + 1).clamp(0, h_max) as usize * w + x];
+                sum[0] += pn[0] - po[0];
+                sum[1] += pn[1] - po[1];
+                sum[2] += pn[2] - po[2];
+                sum[3] += pn[3] - po[3];
+            }
+        }
+    }
+}
+
+#[inline]
+fn sample_rgba_f32_bilinear(buf: &[[f32; 4]], w: usize, h: usize, u: f32, v: f32) -> [f32; 4] {
+    let x0 = u.floor().clamp(0.0, (w - 1) as f32) as usize;
+    let y0 = v.floor().clamp(0.0, (h - 1) as f32) as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let fx = (u - x0 as f32).clamp(0.0, 1.0);
+    let fy = (v - y0 as f32).clamp(0.0, 1.0);
+    let p00 = buf[y0 * w + x0];
+    let p10 = buf[y0 * w + x1];
+    let p01 = buf[y1 * w + x0];
+    let p11 = buf[y1 * w + x1];
+    let w00 = (1.0 - fx) * (1.0 - fy);
+    let w10 = fx * (1.0 - fy);
+    let w01 = (1.0 - fx) * fy;
+    let w11 = fx * fy;
+    [
+        p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11,
+        p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11,
+        p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11,
+        p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11,
+    ]
+}
+
 #[inline]
 fn soft_hdr_rolloff(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     let max_c = r.max(g).max(b);
@@ -932,5 +1105,33 @@ mod tests {
         PostFxScratch::apply_color_grade_vignette_grain(&mut g3, &ColorGradeSpec::default(), 0.0, 0.05, 8);
         assert_eq!(g1.data(), g2.data());
         assert_ne!(g1.data(), g3.data());
+    }
+
+    #[test]
+    fn dof_coc_symmetric_and_premul_blur_has_zero_dark_fringe() {
+        assert_eq!(compute_coc_blur_px(200.0, 200.0, 1.5, 18.0), 0.0);
+        assert_eq!(compute_coc_blur_px(200.0, 0.0, 0.0, 18.0), 0.0);
+        let front = compute_coc_blur_px(-150.0, 50.0, 1.0, 18.0);
+        let back = compute_coc_blur_px(250.0, 50.0, 1.0, 18.0);
+        assert!((front - back).abs() < 1e-4 && front > 1.0);
+
+        // Pure white disc on transparent canvas -> blurred edge MUST stay pure white (r==g==b==a, zero dark fringe!)
+        let mut pm = Pixmap::new(128, 128).unwrap();
+        let c = PathBuilder::from_circle(64.0, 64.0, 24.0).unwrap();
+        let mut p = Paint::default();
+        p.set_color(Color::from_rgba8(255, 255, 255, 255));
+        pm.fill_path(&c, &p, FillRule::Winding, Transform::identity(), None);
+        blur_premul_pixmap(&mut pm, 10.0);
+        let mut semi_checked = 0usize;
+        for px in pm.data().chunks_exact(4) {
+            let a = px[3];
+            if a > 10 && a < 245 {
+                assert!((px[0] as i32 - a as i32).abs() <= 2, "dark fringe detected: {:?}", px);
+                assert!((px[1] as i32 - a as i32).abs() <= 2, "dark fringe detected: {:?}", px);
+                assert!((px[2] as i32 - a as i32).abs() <= 2, "dark fringe detected: {:?}", px);
+                semi_checked += 1;
+            }
+        }
+        assert!(semi_checked > 50, "expected semi-transparent blurred edge pixels");
     }
 }
