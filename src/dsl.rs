@@ -4,9 +4,9 @@ use crate::schema::{
     AccentColor, ActionEvent, ActionKind, ActorSpec, ActorStyle, AspectPreset, AttractorKind,
     BioAction, BioAgent, BioKind, BreakEvent, BreakMode, BubbleVariant, CameraBeat, CameraTracks,
     ColorRampKind, DepthPreset, DropShadow, Easing, EmitterShape, GaitMode, Headgear, KenBurns,
-    LayerMeta, ParticleDrawShape, ParticleMotion, PaintSpec, PostFxSpec, ReceptorMode, Scene,
-    SceneShot, SchematicNode, SpriteFilterQuality, StrokeLineCap, StrokeLineJoin, StrokeSpec,
-    Theme, TransitionSpec, VectorFillRule, WeatherDriftStyle,
+    LayerMeta, NibPreset, ParticleDrawShape, ParticleMotion, PaintSpec, PostFxSpec, ReceptorMode,
+    Scene, SceneShot, SchematicNode, SpriteFilterQuality, StrokeLineCap, StrokeLineJoin,
+    StrokeSpec, Theme, TransitionSpec, VectorFillRule, WeatherDriftStyle,
 };
 use crate::timeline::{CurveKind, Keyframe, Track};
 use serde::{Deserialize, Serialize};
@@ -428,6 +428,8 @@ pub struct DslStrokeSpec {
     pub line_join: StrokeLineJoin,
     #[serde(default)]
     pub dash: Vec<f32>,
+    #[serde(default)]
+    pub nib: Option<NibPreset>,
 }
 
 impl DslStrokeSpec {
@@ -438,6 +440,7 @@ impl DslStrokeSpec {
             line_cap: self.line_cap,
             line_join: self.line_join,
             dash: self.dash.clone(),
+            nib: self.nib,
         }
     }
 }

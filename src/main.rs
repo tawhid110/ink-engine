@@ -2,6 +2,7 @@ mod assets;
 mod audio;
 mod backdrop;
 mod bio;
+mod brush;
 mod character;
 mod dsl;
 mod fracture;

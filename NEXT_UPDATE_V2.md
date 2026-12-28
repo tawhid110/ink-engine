@@ -61,6 +61,7 @@ Every AI coding agent implementing **any** sub-step below MUST follow these inva
 | `backdrop.rs` | 4-theme backdrops + 2.5D parallax (`industrial`, `microscopic`, `blueprint_cad`) |
 | `character.rs` | Actor rendering, 2-bone IK locomotion, scarf, blade |
 | `bio.rs` | 8 `BioKind`s, `vessel`, `tissue_layer`, `cutaway_lens`, `neuron`, `synapse_receptor`, `dna_helix` |
+| `brush.rs` | Variable-width Mangaka `g_pen`, `maru_pen`, `brush_ink`, and `dry_brush` ribbon rasterizer |
 | `fracture.rs` | Voronoi glass shatter, lysis bubbles, shard floor bounces |
 | `ink.rs` | `ThemeConfig`, palette & hatching primitives |
 | `manhwa.rs` | Manga & manhwa comic speech bubbles (`speech`, `shout_spiky`, `thought_cloud`, `whisper_dashed`, `narrator_box`) with live `@entity` tail tracking |
@@ -106,7 +107,7 @@ Copy-paste prompt template:
 | | **3.2** | Arbitrary Vector Paths & Multi-Stop Gradients | `v2.0` | `[x]` | 1.1 |
 | | **3.3** | Animated Stroke Draw-On & Path Morphing | `v2.0` | `[x]` | 1.2, 3.2 |
 | | **3.4** | Multi-Layer SVG Asset Importer | `v2.0` | `[x]` | 3.2, 3.3 |
-| **4** | **4.1** | Variable-Width G-Pen & Brush Rasterizer | `v2.2` | `[ ]` | 3.2 |
+| **4** | **4.1** | Variable-Width G-Pen & Brush Rasterizer | `v2.2` | `[x]` | 3.2 |
 | | **4.2** | Manga Screentones & Procedural Hatching | `v2.2` | `[ ]` | 3.2 |
 | | **4.3** | Dramatic Action Backdrops (*Shūchūsen* / Speedlines) | `v2.2` | `[ ]` | 1.1, 4.1 |
 | | **4.4** | 2D Cel Lighting, Rim-Glow & God-Rays | `v2.2` | `[ ]` | 1.1, 3.1 |

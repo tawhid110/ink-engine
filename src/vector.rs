@@ -1158,29 +1158,43 @@ pub fn draw_vector_path(
                 Some(active_path)
             };
             if let (Some(sp), Some(paint)) = (stroke_target, build_paint(&stroke_spec.color)) {
-                let dash = if stroke_spec.dash.len() >= 2
-                    && stroke_spec.dash.iter().all(|v| v.is_finite() && *v > 0.0)
-                {
-                    StrokeDash::new(stroke_spec.dash.clone(), 0.0)
+                if let Some(nib) = stroke_spec.nib {
+                    let nib_seed = crate::noise::seed_from_str(id);
+                    crate::brush::draw_nib_stroke(
+                        pixmap,
+                        sp,
+                        &paint,
+                        stroke_spec.width,
+                        nib,
+                        nib_seed,
+                        draw_xf,
+                        active_mask,
+                    );
                 } else {
-                    None
-                };
-                let st = Stroke {
-                    width: stroke_spec.width,
-                    line_cap: match stroke_spec.line_cap {
-                        StrokeLineCap::Butt => LineCap::Butt,
-                        StrokeLineCap::Round => LineCap::Round,
-                        StrokeLineCap::Square => LineCap::Square,
-                    },
-                    line_join: match stroke_spec.line_join {
-                        StrokeLineJoin::Miter => LineJoin::Miter,
-                        StrokeLineJoin::Round => LineJoin::Round,
-                        StrokeLineJoin::Bevel => LineJoin::Bevel,
-                    },
-                    dash,
-                    ..Stroke::default()
-                };
-                pixmap.stroke_path(sp, &paint, &st, draw_xf, active_mask);
+                    let dash = if stroke_spec.dash.len() >= 2
+                        && stroke_spec.dash.iter().all(|v| v.is_finite() && *v > 0.0)
+                    {
+                        StrokeDash::new(stroke_spec.dash.clone(), 0.0)
+                    } else {
+                        None
+                    };
+                    let st = Stroke {
+                        width: stroke_spec.width,
+                        line_cap: match stroke_spec.line_cap {
+                            StrokeLineCap::Butt => LineCap::Butt,
+                            StrokeLineCap::Round => LineCap::Round,
+                            StrokeLineCap::Square => LineCap::Square,
+                        },
+                        line_join: match stroke_spec.line_join {
+                            StrokeLineJoin::Miter => LineJoin::Miter,
+                            StrokeLineJoin::Round => LineJoin::Round,
+                            StrokeLineJoin::Bevel => LineJoin::Bevel,
+                        },
+                        dash,
+                        ..Stroke::default()
+                    };
+                    pixmap.stroke_path(sp, &paint, &st, draw_xf, active_mask);
+                }
             }
         }
     }

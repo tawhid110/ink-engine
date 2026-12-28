@@ -885,6 +885,7 @@ pub fn import_svg_str(
                     line_cap: style.line_cap,
                     line_join: style.line_join,
                     dash: Vec::new(),
+                    nib: None,
                 })
             });
 
