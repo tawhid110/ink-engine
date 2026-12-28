@@ -613,16 +613,31 @@ fn draw_minimal_ink_actor(
     }
 
     if let Some(ref arc) = pose.slash_arc {
-        vfx::draw_multilayer_slash_smear(
-            pixmap,
-            glow_buf.as_deref_mut(),
-            arc,
-            accent,
-            cfg,
-            boil_step,
-            xform,
-            glow_xform,
-        );
+        if arc.element != crate::schema::ElementKind::None || arc.smear_echoes > 0 {
+            crate::sakuga::draw_sakuga_slash(
+                pixmap,
+                glow_buf.as_deref_mut(),
+                actor,
+                pose,
+                arc,
+                accent,
+                cfg,
+                boil_step,
+                xform,
+                glow_xform,
+            );
+        } else {
+            vfx::draw_multilayer_slash_smear(
+                pixmap,
+                glow_buf.as_deref_mut(),
+                arc,
+                accent,
+                cfg,
+                boil_step,
+                xform,
+                glow_xform,
+            );
+        }
     }
 }
 
@@ -974,18 +989,33 @@ fn draw_upgraded_actor(
         );
     }
 
-    // 9. Multi-layer anime crescent slash smear
+    // 9. Multi-layer anime crescent slash smear (or Sakuga elemental ribbon)
     if let Some(ref arc) = pose.slash_arc {
-        vfx::draw_multilayer_slash_smear(
-            pixmap,
-            glow_buf.as_deref_mut(),
-            arc,
-            accent,
-            cfg,
-            boil_step,
-            xform,
-            glow_xform,
-        );
+        if arc.element != crate::schema::ElementKind::None || arc.smear_echoes > 0 {
+            crate::sakuga::draw_sakuga_slash(
+                pixmap,
+                glow_buf.as_deref_mut(),
+                actor,
+                pose,
+                arc,
+                accent,
+                cfg,
+                boil_step,
+                xform,
+                glow_xform,
+            );
+        } else {
+            vfx::draw_multilayer_slash_smear(
+                pixmap,
+                glow_buf.as_deref_mut(),
+                arc,
+                accent,
+                cfg,
+                boil_step,
+                xform,
+                glow_xform,
+            );
+        }
     }
 }
 
@@ -1571,6 +1601,7 @@ mod tests {
                 bio_agents: vec![],
                 postfx: crate::schema::PostFxSpec::default(),
                 lighting: crate::schema::LightingSpec::default(),
+                impact_frames: vec![],
                 scenes: vec![],
                 base_dir: None,
                 actors: vec![ActorSpec {
@@ -1589,17 +1620,24 @@ mod tests {
                             t_start: 0.0,
                             t_end: 1.0,
                             facing: None,
+                            stepped_fps: None,
                             kind: ActionKind::Idle,
                         },
                         ActionEvent {
                             t_start: 1.0,
                             t_end: 2.0,
                             facing: None,
+                            stepped_fps: None,
                             kind: ActionKind::Slash {
                                 angle_deg: -25.0,
                                 radius: 180.0,
                                 hitstop_frames: 2,
                                 impact_flash_frames: 1,
+                                element: crate::schema::ElementKind::None,
+                                smear_echoes: 0,
+                                trail_dt: None,
+                                impact_frame_style: None,
+                                impact_spot_color: None,
                             },
                         },
                     ],
@@ -1670,6 +1708,7 @@ mod tests {
                     t_start: 0.0,
                     t_end: 2.0,
                     facing: Some(facing),
+                    stepped_fps: None,
                     kind: ActionKind::Dash {
                         to: [end_x, ground_y],
                         lean: 0.2,

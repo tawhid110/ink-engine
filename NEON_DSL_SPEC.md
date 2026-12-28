@@ -136,7 +136,7 @@ Enum accents: `primary`, `cyan`, `amber`, `crimson`.
 Every `environment[]` prop, `cast[]` member, `enter`, and `spawn_bio` accepts optional flattened fields:
 - `t_in?`, `t_out?` (visible on `[t_in, t_out)`), `fade_in` (`0.0`), `fade_out` (`0.0`)
 - `z_index` (`0`; higher draws on top; preserves v1.1 order on ties)
-- `opacity` (`1.0`), `blend_mode` (`normal` | `add` | `screen` | `multiply` | `overlay` | `soft_light` | `darken` | `lighten`), `emissive` (`0.0..=2.0`)
+- `opacity` (`1.0`), `blend_mode` (`normal` | `add` | `screen` | `multiply` | `overlay` | `soft_light` | `darken` | `lighten`), `emissive` (`0.0..=2.0`), `stepped_fps?` (`0<fps<=120`, e.g. `12` on-2s / `8` on-3s; `slash` peak boosts to `>=24` fps)
 - `keyframes`: `{ pos?, scale?, rot_deg?, opacity?, emissive? }` where each track accepts `[{ t, value, curve? }]` or `{ keys: [...] }`
 - `curve`: `linear` | `ease_in` | `ease_out` | `ease_in_out` | `overshoot` | `hold` | `{ cubic_bezier: { x1, y1, x2, y2 } }` | `{ spring: { stiffness, damping } }`
 
@@ -153,11 +153,13 @@ Every `environment[]` prop, `cast[]` member, `enter`, and `spawn_bio` accepts op
 | :--- | :--- |
 | `enter` | `actor`, `at`, `to?`, `height` (`250`), `facing` (`1`), `scarf_len` (`160`), `has_blade` (`true`), `accent`, `style?`, `headgear?`, `gait` (`auto`) |
 | `dash_to` | `actor`, `to`, `lean?` (`0.46`), `gait` (`auto` \| `walk` \| `run` \| `flash_step`) |
-| `slash` | `actor`, `target?`, `angle_deg?`, `radius` (`220`), `hitstop_frames` (`3`), `impact_flash_frames` (`2`) |
-| `clash` | `a`, `b`, `at?`, `radius` (`220`), `hitstop_frames` (`3`), `impact_flash_frames` (`2`) |
+| `slash` | `actor`, `target?`, `angle_deg?`, `radius` (`220`), `hitstop_frames` (`3`), `impact_flash_frames` (`2`), `element` (`none` \| `water` \| `fire` \| `lightning` \| `shadow`), `smear_echoes` (`0..=6`), `trail_dt` (`0.0..=0.5`), `impact_style?`, `spot_color?` |
+| `clash` | `a`, `b`, `at?`, `radius` (`220`), `hitstop_frames` (`3`), `impact_flash_frames` (`2`), `element?`, `smear_echoes?`, `trail_dt?`, `impact_style?`, `spot_color?` |
 | `block` | `actor`, `target?`, `depth?` (`0.32`) |
 | `knockback` | `actor`, `to`, `apex_height?` (`110`) |
-| `shatter_prop` | `target` (`glass_bottle` or `chamber`), `crack_lead` (`0`), `force` (`1.0`), `shard_count?`, `seed?` |
+| `shatter_prop` | `target` (`glass_bottle` or `chamber`), `crack_lead` (`0`), `force` (`1.0`), `shard_count?`, `seed?`, `impact_style?`, `spot_color?` |
+| `impact_burst` | `id?`, `at`, `style` (`yutapon_cubes` \| `kanada_smoke` \| `both`), `force` (`1.2`, `0.1..=5.0`), `count` (`28`, `1..=80`), `seed` (`1337`), `ground_y?` *(also valid in `environment[]`)* |
+| `impact_frame` | `style` (`bw_invert` \| `spot_color_flash` \| `halftone_blast` \| `ink_splatter`), `frames` (`2`, `1..=6`), `spot_color?`, `alternating_polarity` (`true`), `ca_decay_frames` (`2`, `<=12`), `center?`, `seed` (`1337`) |
 
 ### Bio / Immunology Verbs
 | `verb` | Fields & Defaults |
@@ -169,7 +171,7 @@ Every `environment[]` prop, `cast[]` member, `enter`, and `spawn_bio` accepts op
 | `degranulate` | `agent`, `target`, `count` (`0` → `14`) |
 | `engulf` | `agent`, `target`, `reach` (`0`) |
 | `divide` | `agent`, `split_offset: [dx, dy]` *(persists permanently)* |
-| `lyse` | `target` (`bio_agent` or `membrane_orb`), `crack_lead` (`0`), `force` (`1.0`), `shard_count?`, `seed?` |
+| `lyse` | `target` (`bio_agent` or `membrane_orb`), `crack_lead` (`0`), `force` (`1.0`), `shard_count?`, `seed?`, `impact_style?`, `spot_color?` |
 
 ### Neuro / Pharmacology / Genetics Verbs
 | `verb` | Fields & Defaults |

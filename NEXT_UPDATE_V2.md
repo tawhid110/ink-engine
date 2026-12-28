@@ -69,6 +69,7 @@ Every AI coding agent implementing **any** sub-step below MUST follow these inva
 | `noise.rs` | Deterministic hash/FBM/curl noise, trauma shake |
 | `particles.rs` | 5,000-particle emitter engine & `f64` RK4 chaos attractor swarms (`Arc<ParticleBakeCache>`) |
 | `physics.rs` | `TimelineClock`, easing, camera evaluation, action kinematics |
+| `sakuga.rs` | Stepped timing helper consumer, smear crescents, elemental ribbons (`water`/`fire`/`lightning`/`shadow`), Yutapon 3D debris cubes, Kanada 2-tone cel smoke, craters & Kurokoma impact frames |
 | `screentone.rs` | Manga screentones (`halftone_dot`, `gradient_tone`, `cross_hatch`, `sand_noise_tone`) and analog paper tooth for `Theme::MangaBw` |
 | `subtitles.rs` | `.srt` parser, responsive wrapping, Bangla/English pill rendering |
 | `svg_import.rs` | Pure-Rust zero-dependency multi-layer `.svg` importer (`<defs>` gradients, nested `<g>` transforms/styles, `#id` group targeting) |
@@ -119,10 +120,10 @@ Copy-paste prompt template:
 | **6** | **6.1** | Deterministic 5,000-Particle Engine | `v2.2` | `[x]` | 1.1, 5.1 |
 | | **6.2** | Math Attractors & Glowing Rainbow Ribbons (Lorenz) | `v2.2` | `[x]` | 6.1 |
 | | **6.3** | Anime Weather VFX (Clouds, Lightning, Rain, Sakura) | `v2.2` | `[x]` | 6.1, 5.1 |
-| **7** | **7.1** | Stepped On-2s / On-3s Clock & Pose-to-Pose Timing | `v2.5` | `[ ]` | 1.2 |
-| | **7.2** | Smear Frames & Elemental Blade Ribbons | `v2.5` | `[ ]` | 4.1, 5.1, 7.1 |
-| | **7.3** | Yutapon Debris Cubes & Kanada Cel Smoke | `v2.5` | `[ ]` | 1.4, 4.4, 7.1 |
-| | **7.4** | Kurokoma Impact Frame Engine | `v2.5` | `[ ]` | 4.2, 4.3, 5.2 |
+| **7** | **7.1** | Stepped On-2s / On-3s Clock & Pose-to-Pose Timing | `v2.5` | `[x]` | 1.2 |
+| | **7.2** | Smear Frames & Elemental Blade Ribbons | `v2.5` | `[x]` | 4.1, 5.1, 7.1 |
+| | **7.3** | Yutapon Debris Cubes & Kanada Cel Smoke | `v2.5` | `[x]` | 1.4, 4.4, 7.1 |
+| | **7.4** | Kurokoma Impact Frame Engine | `v2.5` | `[x]` | 4.2, 4.3, 5.2 |
 | **8** | **8.1** | Dynamic Manhwa Panels, Scroll & Pop-Out Layers | `v2.5` | `[ ]` | 1.3, 3.1, 4.2 |
 | | **8.2** | Hierarchical 2D Bone Rig (Vector + PNG Cutout) | `v2.5` | `[ ]` | 3.1, 7.1 |
 | | **8.3** | 2D Triangle Mesh Deform & Verlet Cloth/Aura Physics | `v2.5` | `[ ]` | 8.2 |

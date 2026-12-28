@@ -489,33 +489,6 @@ fn render_single_scene_into_pixmap(
         g.clear();
     }
 
-    // 2b. Lazily initialize & clear multi-pass HDR bloom emissive buffer when active
-    let bloom_intensity = scene.postfx.effective_bloom_intensity(timing.real_time);
-    let has_emissive = scene
-        .schematics
-        .iter()
-        .any(|n| n.meta().effective_emissive(timing.real_time) > 1e-3)
-        || scene
-            .actors
-            .iter()
-            .any(|a| a.meta.effective_emissive(timing.real_time) > 1e-3)
-        || scene
-            .bio_agents
-            .iter()
-            .any(|b| b.meta.effective_emissive(timing.real_time) > 1e-3);
-    let bloom_active = bloom_intensity > 1e-4 && (scene.postfx.bloom.enabled || has_emissive);
-    let cinema_active = scene.postfx.has_cinema_fx(timing.real_time);
-    if bloom_active || cinema_active {
-        let pf = match &mut scratch.postfx {
-            Some(p) if p.matches_size(out_w, out_h) => p,
-            slot => {
-                *slot = Some(PostFxScratch::new(out_w, out_h));
-                slot.as_mut().unwrap()
-            }
-        };
-        pf.clear_emissive();
-    }
-
     let scene_h_f = scene.height as f32;
     let cam_xform_for_z = |layer_z: f32| -> Transform {
         let p_scale = crate::physics::perspective_layer_scale(&cam, layer_z, scene_h_f);
@@ -532,6 +505,53 @@ fn render_single_scene_into_pixmap(
     };
     let cam_xform = cam_xform_for_z(0.0);
     let glow_xform = Transform::from_scale(0.5, 0.5).pre_concat(cam_xform);
+
+    // 2a. Resolve active Kurokoma impact / post-impact chromatic decay window (Step 7.4)
+    let active_kurokoma = crate::sakuga::resolve_active_impact_frame(
+        scene, clock, frame, cam_xform, out_w, out_h,
+    );
+    let kurokoma_ca_active = matches!(
+        active_kurokoma,
+        Some(crate::sakuga::ActiveImpactFrame::ChromaticDecay { .. })
+    );
+
+    // 2b. Lazily initialize & clear multi-pass HDR bloom emissive buffer when active
+    let bloom_intensity = scene.postfx.effective_bloom_intensity(timing.real_time);
+    let has_sakuga_emissive = scene.actors.iter().any(|a| {
+        a.meta.effective_alpha(timing.real_time) > 1e-4
+            && a.actions.iter().any(|act| {
+                matches!(
+                    act.kind,
+                    crate::schema::ActionKind::Slash { element, .. }
+                        if element != crate::schema::ElementKind::None
+                )
+            })
+    });
+    let has_emissive = has_sakuga_emissive
+        || scene
+            .schematics
+            .iter()
+            .any(|n| n.meta().effective_emissive(timing.real_time) > 1e-3)
+        || scene
+            .actors
+            .iter()
+            .any(|a| a.meta.effective_emissive(timing.real_time) > 1e-3)
+        || scene
+            .bio_agents
+            .iter()
+            .any(|b| b.meta.effective_emissive(timing.real_time) > 1e-3);
+    let bloom_active = bloom_intensity > 1e-4 && (scene.postfx.bloom.enabled || has_emissive);
+    let cinema_active = scene.postfx.has_cinema_fx(timing.real_time);
+    if bloom_active || cinema_active || kurokoma_ca_active {
+        let pf = match &mut scratch.postfx {
+            Some(p) if p.matches_size(out_w, out_h) => p,
+            slot => {
+                *slot = Some(PostFxScratch::new(out_w, out_h));
+                slot.as_mut().unwrap()
+            }
+        };
+        pf.clear_emissive();
+    }
 
     // Pre-evaluate deterministic actor VFX once per frame (pure function of scene/real_time)
     let actor_vfx: Vec<vfx::ActorVfxFrame> = scene
@@ -625,7 +645,8 @@ fn render_single_scene_into_pixmap(
                 let meta = node.meta();
                 let alpha = meta.effective_alpha(timing.real_time);
                 let emissive = meta.effective_emissive(timing.real_time);
-                let local_xf = entity_local_transform(meta, node.anchor_origin(), timing.real_time);
+                let entity_t = meta.quantize_time(timing.real_time);
+                let local_xf = entity_local_transform(meta, node.anchor_origin(), entity_t);
                 let z_cam = cam_xform_for_z(meta.z);
                 let z_glow = Transform::from_scale(0.5, 0.5).pre_concat(z_cam);
                 let ixf = z_cam.pre_concat(local_xf);
@@ -643,6 +664,7 @@ fn render_single_scene_into_pixmap(
                             | SchematicNode::AttractorSwarm { .. }
                             | SchematicNode::SpeechBubble { .. }
                             | SchematicNode::SfxText { .. }
+                            | SchematicNode::ImpactBurst { .. }
                     ) {
                     Some(&scene.lighting)
                 } else {
@@ -655,6 +677,7 @@ fn render_single_scene_into_pixmap(
                         SchematicNode::ActionBackdrop { .. }
                             | SchematicNode::SpeechBubble { .. }
                             | SchematicNode::SfxText { .. }
+                            | SchematicNode::ImpactBurst { .. }
                     ) {
                     crate::postfx::compute_coc_blur_px(
                         meta.z,
@@ -694,6 +717,7 @@ fn render_single_scene_into_pixmap(
                         scene_fps,
                         &sc.cfg,
                         boil_step,
+                        cam,
                         z_cam,
                         ixf,
                         igxf,
@@ -727,6 +751,7 @@ fn render_single_scene_into_pixmap(
                                 scene_fps,
                                 &scratch.cfg,
                                 boil_step,
+                                cam,
                                 glow_xform,
                                 igxf,
                                 igxf,
@@ -753,7 +778,8 @@ fn render_single_scene_into_pixmap(
                 let agent = &scene.bio_agents[idx];
                 let alpha = agent.meta.effective_alpha(timing.real_time);
                 let emissive = agent.meta.effective_emissive(timing.real_time);
-                let local_xf = entity_local_transform(&agent.meta, agent.pos, timing.real_time);
+                let bio_t = agent.meta.quantize_time(timing.real_time);
+                let local_xf = entity_local_transform(&agent.meta, agent.pos, bio_t);
                 let z_cam = cam_xform_for_z(agent.meta.z);
                 let z_glow = Transform::from_scale(0.5, 0.5).pre_concat(z_cam);
                 let ixf = z_cam.pre_concat(local_xf);
@@ -791,7 +817,7 @@ fn render_single_scene_into_pixmap(
                             },
                             agent,
                             idx as u32,
-                            timing.real_time,
+                            bio_t,
                             ground_y,
                             &sc.cfg,
                             ixf,
@@ -814,7 +840,7 @@ fn render_single_scene_into_pixmap(
                                 None,
                                 agent,
                                 idx as u32,
-                                timing.real_time,
+                                bio_t,
                                 ground_y,
                                 &scratch.cfg,
                                 igxf,
@@ -833,8 +859,9 @@ fn render_single_scene_into_pixmap(
                 let pose = evaluate_actor_pose(actor, actor_timing, scarf, scene);
                 let alpha = actor.meta.effective_alpha(timing.real_time);
                 let emissive = actor.meta.effective_emissive(timing.real_time);
+                let actor_t = actor.meta.quantize_time(timing.real_time);
                 let local_xf =
-                    entity_local_transform(&actor.meta, actor.base_pos, timing.real_time);
+                    entity_local_transform(&actor.meta, actor.base_pos, actor_t);
                 let z_cam = cam_xform_for_z(actor.meta.z);
                 let z_glow = Transform::from_scale(0.5, 0.5).pre_concat(z_cam);
                 let ixf = z_cam.pre_concat(local_xf);
@@ -934,6 +961,23 @@ fn render_single_scene_into_pixmap(
                             pf.accumulate_emissive_item(emissive * alpha);
                         }
                         scratch.postfx = Some(pf);
+                    }
+                } else if bloom_active {
+                    if let Some(ref arc) = pose.slash_arc {
+                        if arc.element != crate::schema::ElementKind::None {
+                            if let Some(mut pf) = scratch.postfx.take() {
+                                let e_pm = pf.begin_emissive_item();
+                                crate::sakuga::draw_sakuga_slash_emissive(
+                                    e_pm,
+                                    arc,
+                                    &scratch.cfg,
+                                    boil_step,
+                                    igxf,
+                                );
+                                pf.accumulate_emissive_item(1.15 * alpha);
+                                scratch.postfx = Some(pf);
+                            }
+                        }
                     }
                 }
             }
@@ -1127,6 +1171,7 @@ fn render_single_scene_into_pixmap(
                     scene_fps,
                     &sc.cfg,
                     boil_step,
+                    cam,
                     base_nx,
                     ixf,
                     igxf,
@@ -1198,6 +1243,11 @@ fn render_single_scene_into_pixmap(
             );
         }
     }
+    if let Some(crate::sakuga::ActiveImpactFrame::ChromaticDecay { amount_px }) = active_kurokoma {
+        if let Some(ref mut pf) = scratch.postfx {
+            pf.apply_chromatic_aberration(pixmap, amount_px * res_scale);
+        }
+    }
 
     // 11a'''. Subtle analog paper-tooth grain (MangaBw theme)
     crate::screentone::apply_paper_tooth(pixmap, theme);
@@ -1210,8 +1260,26 @@ fn render_single_scene_into_pixmap(
     // 12. Clip entire scene cleanly inside inner picture-frame border & draw double border (fixes BUG-03)
     scratch.backdrop.clip_and_draw_frame_border(pixmap, cfg);
 
-    // 13. 2-frame anime impact flash
-    if timing.impact_flash {
+    // 13. Kurokoma impact frames (Step 7.4) or legacy 2-frame anime impact flash
+    if let Some(crate::sakuga::ActiveImpactFrame::Impact {
+        style,
+        invert_polarity,
+        spot_color,
+        center_px,
+        seed,
+    }) = active_kurokoma
+    {
+        crate::sakuga::apply_kurokoma_impact_frame(
+            pixmap,
+            style,
+            invert_polarity,
+            spot_color,
+            center_px,
+            seed,
+            theme,
+            res_scale,
+        );
+    } else if timing.impact_flash {
         apply_impact_flash(pixmap, theme);
     }
 }
@@ -2281,6 +2349,7 @@ fn draw_schematic_node(
     scene_fps: f32,
     cfg: &ThemeConfig,
     boil_step: u32,
+    cam: CameraState,
     cam_xform: Transform,
     xform: Transform,
     glow_xform: Transform,
@@ -3865,6 +3934,34 @@ fn draw_schematic_node(
                 meta,
                 *seed ^ (idx as u64 + 17),
                 timing.real_time,
+                xform,
+            );
+        }
+        SchematicNode::ImpactBurst {
+            at,
+            t_trigger,
+            style,
+            force,
+            count,
+            seed,
+            ground_y: burst_ground_y,
+            meta,
+            ..
+        } => {
+            let entity_t = meta.quantize_time(timing.real_time);
+            let dt = entity_t - *t_trigger;
+            crate::sakuga::draw_impact_burst(
+                pixmap,
+                *at,
+                dt,
+                *style,
+                *force,
+                *count,
+                *seed ^ (idx as u64 + 31),
+                burst_ground_y.unwrap_or(ground_y),
+                cam,
+                scene.lighting.light_angle_deg,
+                cfg,
                 xform,
             );
         }

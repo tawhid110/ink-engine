@@ -1249,6 +1249,7 @@ mod tests {
                     t_start: 0.0,
                     t_end: 0.5,
                     facing: None,
+                    stepped_fps: None,
                     kind: ActionKind::JumpArc {
                         to: [880.0, 790.0],
                         apex_height: 150.0,
@@ -1259,17 +1260,24 @@ mod tests {
                     t_start: 0.5,
                     t_end: 1.0,
                     facing: None,
+                    stepped_fps: None,
                     kind: ActionKind::Slash {
                         angle_deg: -28.0,
                         radius: 230.0,
                         hitstop_frames: 5,
                         impact_flash_frames: 2,
+                        element: crate::schema::ElementKind::None,
+                        smear_echoes: 0,
+                        trail_dt: None,
+                        impact_frame_style: None,
+                        impact_spot_color: None,
                     },
                 },
                 ActionEvent {
                     t_start: 1.0,
                     t_end: 1.4,
                     facing: None,
+                    stepped_fps: None,
                     kind: ActionKind::Dash {
                         to: [1120.0, 840.0],
                         lean: 0.5,
@@ -1280,6 +1288,7 @@ mod tests {
                     t_start: 1.4,
                     t_end: 2.2,
                     facing: None,
+                    stepped_fps: None,
                     kind: ActionKind::LandSlam {
                         squash: 0.42,
                         dust_count: 18,

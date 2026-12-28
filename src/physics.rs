@@ -1,6 +1,52 @@
 use crate::noise;
-use crate::schema::{ActionEvent, ActionKind, ActorSpec, CameraBeat, Easing, GaitMode, Scene};
+use crate::schema::{
+    ActionEvent, ActionKind, ActorSpec, CameraBeat, Easing, ElementKind, GaitMode,
+    ImpactFrameStyle, Scene,
+};
 use std::f32::consts::PI;
+
+/// Quantizes continuous time `t` to a stepped animation clock (`on-2s` = 12fps, `on-3s` = 8fps).
+#[inline]
+pub fn quantize_stepped_time(t: f32, stepped_fps: Option<f32>) -> f32 {
+    match stepped_fps {
+        Some(fps) if fps.is_finite() && fps > 0.0 => (t.max(0.0) * fps).floor() / fps,
+        _ => t,
+    }
+}
+
+/// Resolves an actor's effective stepped FPS at `continuous_time`.
+/// - Active `ActionEvent::stepped_fps` overrides everything.
+/// - Otherwise `ActorSpec::meta.stepped_fps` sets the base cadence, boosting `ActionKind::Slash`
+///   peak windows (`u` in `0.12..=0.78`) to at least `24.0` fps (`on-1s` sakuga burst).
+/// - When both are `None`, returns `12.0` for 100% v1.1 backwards compatibility.
+pub fn resolve_actor_stepped_fps(actor: &ActorSpec, continuous_time: f32) -> f32 {
+    let active = actor
+        .actions
+        .iter()
+        .find(|a| continuous_time >= a.t_start && continuous_time <= a.t_end);
+    if let Some(act) = active {
+        if let Some(afps) = act.stepped_fps {
+            if afps.is_finite() && afps > 0.0 {
+                return afps;
+            }
+        }
+    }
+    if let Some(base_fps) = actor.meta.stepped_fps {
+        if base_fps.is_finite() && base_fps > 0.0 {
+            if let Some(act) = active {
+                if matches!(act.kind, ActionKind::Slash { .. }) {
+                    let dur = (act.t_end - act.t_start).max(1e-4);
+                    let u = ((continuous_time - act.t_start) / dur).clamp(0.0, 1.0);
+                    if (0.12..=0.78).contains(&u) {
+                        return base_fps.max(24.0);
+                    }
+                }
+            }
+            return base_fps;
+        }
+    }
+    12.0
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvedGait {
@@ -348,11 +394,25 @@ pub struct FrameTiming {
     pub speed_lines_intensity: f32,
 }
 
+/// Hitstop-accurate Kurokoma impact window recorded from `ActionKind::Slash` (Step 7.4).
+#[derive(Debug, Clone)]
+pub struct KurokomaWindow {
+    pub trigger_frame: u32,
+    pub frames: u32,
+    pub ca_decay_frames: u32,
+    pub style: ImpactFrameStyle,
+    pub spot_color: Option<String>,
+    pub alternating_polarity: bool,
+    pub pos: Vec2,
+    pub seed: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct TimelineClock {
     pub frames: Vec<FrameTiming>,
     pub actor_timings: Vec<Vec<ActorTiming>>, // [actor_idx][frame]
     pub actor_scarves: Vec<Vec<Vec<Vec2>>>,   // [actor_idx][frame][node] pre-baked in O(F)
+    pub kurokoma_windows: Vec<KurokomaWindow>,
 }
 
 impl TimelineClock {
@@ -368,6 +428,7 @@ impl TimelineClock {
             pos: Vec2,
         }
         let mut windows = Vec::new();
+        let mut kurokoma_windows = Vec::new();
         let mut actor_timings = Vec::with_capacity(scene.actors.len());
         let mut actor_scarves = Vec::with_capacity(scene.actors.len());
 
@@ -384,6 +445,9 @@ impl TimelineClock {
                 hitstop: u32,
                 flash: u32,
                 pos: Vec2,
+                impact_frame_style: Option<ImpactFrameStyle>,
+                impact_spot_color: Option<String>,
+                seed: u64,
             }
             let mut slash_events = Vec::new();
             let mut cur_pos = Vec2::from_arr(actor.base_pos);
@@ -397,6 +461,8 @@ impl TimelineClock {
                     ActionKind::Slash {
                         hitstop_frames,
                         impact_flash_frames,
+                        impact_frame_style,
+                        impact_spot_color,
                         ..
                     } => {
                         let impact_actor_t = act.t_start + (act.t_end - act.t_start) * 0.42;
@@ -408,6 +474,10 @@ impl TimelineClock {
                                 cur_pos.x + cur_facing * actor.height * 0.35,
                                 cur_pos.y - actor.height * 0.55,
                             ),
+                            impact_frame_style: *impact_frame_style,
+                            impact_spot_color: impact_spot_color.clone(),
+                            seed: ((impact_actor_t * 1000.0).round() as u64)
+                                .wrapping_add((actor_idx as u64 + 1) * 7919),
                         });
                     }
                     _ => {}
@@ -433,7 +503,8 @@ impl TimelineClock {
 
             for f in 0..total {
                 let continuous_time = actor_step as f32 / fps;
-                let actor_time = (continuous_time * 12.0).floor() / 12.0;
+                let eff_fps = resolve_actor_stepped_fps(actor, continuous_time);
+                let actor_time = quantize_stepped_time(continuous_time, Some(eff_fps));
 
                 if remaining_hitstop == 0 && next_slash_idx < slash_events.len() {
                     let ev = &slash_events[next_slash_idx];
@@ -444,6 +515,18 @@ impl TimelineClock {
                             flash: ev.flash,
                             pos: ev.pos,
                         });
+                        if let Some(style) = ev.impact_frame_style {
+                            kurokoma_windows.push(KurokomaWindow {
+                                trigger_frame: f,
+                                frames: ev.flash.max(2),
+                                ca_decay_frames: 2,
+                                style,
+                                spot_color: ev.impact_spot_color.clone(),
+                                alternating_polarity: true,
+                                pos: ev.pos,
+                                seed: ev.seed,
+                            });
+                        }
                         remaining_hitstop = ev.hitstop;
                         next_slash_idx += 1;
                     }
@@ -542,6 +625,7 @@ impl TimelineClock {
             frames,
             actor_timings,
             actor_scarves,
+            kurokoma_windows,
         }
     }
 
@@ -570,6 +654,12 @@ pub struct SlashArc {
     pub start_angle: f32,
     pub end_angle: f32,
     pub intensity: f32,
+    pub element: ElementKind,
+    pub smear_echoes: u8,
+    pub trail_dt: f32,
+    pub u: f32,
+    pub facing: f32,
+    pub seed: u32,
 }
 
 /// Facial / visor expression mood driven automatically by the active action.
@@ -880,7 +970,7 @@ fn eval_kinematic_state(actor: &ActorSpec, t: f32, ground_y: f32) -> ActorPose {
     let mut squash_y = 1.0f32;
     let mut airborne = false;
     let mut mood = ActorMood::Calm;
-    let mut slash_progress: Option<(f32, f32, f32)> = None; // (u, angle_deg, radius)
+    let mut slash_progress: Option<(f32, f32, f32, ElementKind, u8, f32, u32)> = None;
     let mut active_gait: Option<ResolvedGait> = None;
     let mut motion_speed_x = 0.0f32;
     let mut active_dash_start: Option<f32> = None;
@@ -995,7 +1085,12 @@ fn eval_kinematic_state(actor: &ActorSpec, t: f32, ground_y: f32) -> ActorPose {
                     }
                 }
                 ActionKind::Slash {
-                    angle_deg, radius, ..
+                    angle_deg,
+                    radius,
+                    element,
+                    smear_echoes,
+                    trail_dt,
+                    ..
                 } => {
                     mood = ActorMood::Intense;
                     root_pos = anchor_pos;
@@ -1005,7 +1100,15 @@ fn eval_kinematic_state(actor: &ActorSpec, t: f32, ground_y: f32) -> ActorPose {
                     lean = facing * (-0.25 + 0.85 * snap);
                     squash_x = 1.18;
                     squash_y = 0.90;
-                    slash_progress = Some((u, *angle_deg, *radius));
+                    let eff_trail_dt = trail_dt.unwrap_or_else(|| {
+                        if *element != ElementKind::None || *smear_echoes > 0 {
+                            0.11
+                        } else {
+                            0.0
+                        }
+                    });
+                    let seed = (act.t_start * 1000.0).round() as u32 ^ actor.id.len() as u32;
+                    slash_progress = Some((u, *angle_deg, *radius, *element, *smear_echoes, eff_trail_dt, seed));
                 }
                 ActionKind::LandSlam { squash, .. } => {
                     mood = ActorMood::Braced;
@@ -1127,34 +1230,42 @@ fn eval_kinematic_state(actor: &ActorSpec, t: f32, ground_y: f32) -> ActorPose {
     let (knee_r, foot_r) = solve_ik_2bone(hip, foot_r_t, leg_u, leg_l, -facing);
 
     // Arm targets + blade sweep
-    let (hand_l_t, hand_r_t, blade_tip, slash_arc) = if let Some((u, angle_deg, radius)) = slash_progress {
-        let base_ang = angle_deg.to_radians();
-        let sweep = eval_easing(Easing::EaseOut, (u * 1.45).min(1.0));
-        let start_a = base_ang - facing * 1.95;
-        let end_a = base_ang + facing * 1.25;
-        let cur_a = start_a + (end_a - start_a) * sweep;
+    let (hand_l_t, hand_r_t, blade_tip, slash_arc) =
+        if let Some((u, angle_deg, radius, element, smear_echoes, trail_dt, seed)) = slash_progress
+        {
+            let base_ang = angle_deg.to_radians();
+            let sweep = eval_easing(Easing::EaseOut, (u * 1.45).min(1.0));
+            let start_a = base_ang - facing * 1.95;
+            let end_a = base_ang + facing * 1.25;
+            let cur_a = start_a + (end_a - start_a) * sweep;
 
-        let hand_r_pos = shoulder.add(Vec2::from_angle(cur_a).scale((arm_u + arm_l) * 0.92));
-        let hand_l_pos = shoulder.add(Vec2::new(-facing * h * 0.24, h * 0.08));
-        let tip = if actor.has_blade {
-            Some(hand_r_pos.add(Vec2::from_angle(cur_a).scale(radius * 0.72)))
-        } else {
-            None
-        };
+            let hand_r_pos = shoulder.add(Vec2::from_angle(cur_a).scale((arm_u + arm_l) * 0.92));
+            let hand_l_pos = shoulder.add(Vec2::new(-facing * h * 0.24, h * 0.08));
+            let tip = if actor.has_blade {
+                Some(hand_r_pos.add(Vec2::from_angle(cur_a).scale(radius * 0.72)))
+            } else {
+                None
+            };
 
-        let arc = if u > 0.10 && u < 0.88 {
-            Some(SlashArc {
-                pivot: shoulder,
-                radius,
-                start_angle: start_a,
-                end_angle: cur_a,
-                intensity: (1.0 - (u - 0.38).abs() * 1.8).clamp(0.15, 1.0),
-            })
-        } else {
-            None
-        };
-        (hand_l_pos, hand_r_pos, tip, arc)
-    } else if airborne {
+            let arc = if u > 0.10 && u < 0.88 {
+                Some(SlashArc {
+                    pivot: shoulder,
+                    radius,
+                    start_angle: start_a,
+                    end_angle: cur_a,
+                    intensity: (1.0 - (u - 0.38).abs() * 1.8).clamp(0.15, 1.0),
+                    element,
+                    smear_echoes,
+                    trail_dt,
+                    u,
+                    facing,
+                    seed,
+                })
+            } else {
+                None
+            };
+            (hand_l_pos, hand_r_pos, tip, arc)
+        } else if airborne {
         let hl = shoulder.add(Vec2::new(-facing * h * 0.28, -h * 0.06));
         let hr = shoulder.add(Vec2::new(facing * h * 0.26, -h * 0.14));
         let tip = if actor.has_blade {
@@ -1287,6 +1398,7 @@ mod tests {
             bio_agents: vec![],
             postfx: crate::schema::PostFxSpec::default(),
             lighting: crate::schema::LightingSpec::default(),
+            impact_frames: vec![],
             scenes: vec![],
             base_dir: None,
             actors: vec![
@@ -1306,17 +1418,24 @@ mod tests {
                             t_start: 0.0,
                             t_end: 1.0,
                             facing: None,
+                            stepped_fps: None,
                             kind: ActionKind::Slash {
                                 angle_deg: -25.0,
                                 radius: 220.0,
                                 hitstop_frames: 6,
                                 impact_flash_frames: 2,
+                                element: ElementKind::None,
+                                smear_echoes: 0,
+                                trail_dt: None,
+                                impact_frame_style: None,
+                                impact_spot_color: None,
                             },
                         },
                         ActionEvent {
                             t_start: 1.0,
                             t_end: 2.0,
                             facing: None,
+                            stepped_fps: None,
                             kind: ActionKind::Dash {
                                 to: [1100.0, 840.0],
                                 lean: 0.5,
@@ -1327,17 +1446,24 @@ mod tests {
                             t_start: 2.0,
                             t_end: 3.0,
                             facing: None,
+                            stepped_fps: None,
                             kind: ActionKind::Slash {
                                 angle_deg: 20.0,
                                 radius: 220.0,
                                 hitstop_frames: 5,
                                 impact_flash_frames: 2,
+                                element: ElementKind::None,
+                                smear_echoes: 0,
+                                trail_dt: None,
+                                impact_frame_style: None,
+                                impact_spot_color: None,
                             },
                         },
                         ActionEvent {
                             t_start: 3.0,
                             t_end: 5.0,
                             facing: None,
+                            stepped_fps: None,
                             kind: ActionKind::Idle,
                         },
                     ],
@@ -1357,6 +1483,7 @@ mod tests {
                         t_start: 0.0,
                         t_end: 5.0,
                         facing: None,
+                        stepped_fps: None,
                         kind: ActionKind::Dash {
                             to: [1200.0, 840.0],
                             lean: 0.3,
@@ -1453,6 +1580,7 @@ mod tests {
                     t_start: 0.0,
                     t_end: 0.5,
                     facing: None,
+                    stepped_fps: None,
                     kind: ActionKind::JumpArc {
                         to: [900.0, 840.0],
                         apex_height: 120.0,
@@ -1463,6 +1591,7 @@ mod tests {
                     t_start: 0.5,
                     t_end: 1.0,
                     facing: None,
+                    stepped_fps: None,
                     kind: ActionKind::Dash {
                         to: [560.0, 840.0],
                         lean: 0.5,
@@ -1473,12 +1602,14 @@ mod tests {
                     t_start: 1.0,
                     t_end: 1.5,
                     facing: None,
+                    stepped_fps: None,
                     kind: ActionKind::Idle,
                 },
                 ActionEvent {
                     t_start: 1.5,
                     t_end: 2.0,
                     facing: Some(1.0),
+                    stepped_fps: None,
                     kind: ActionKind::Idle,
                 },
             ],
@@ -1507,6 +1638,7 @@ mod tests {
             bio_agents: vec![],
             postfx: crate::schema::PostFxSpec::default(),
             lighting: crate::schema::LightingSpec::default(),
+            impact_frames: vec![],
             scenes: vec![],
             base_dir: None,
             actors: vec![ActorSpec {
@@ -1525,6 +1657,7 @@ mod tests {
                         t_start: 0.0,
                         t_end: 0.8,
                         facing: None,
+                        stepped_fps: None,
                         kind: ActionKind::Dash {
                             to: [1000.0, 840.0],
                             lean: 0.55,
@@ -1535,6 +1668,7 @@ mod tests {
                         t_start: 0.8,
                         t_end: 1.6,
                         facing: None,
+                        stepped_fps: None,
                         kind: ActionKind::LandSlam {
                             squash: 0.4,
                             dust_count: 14,
@@ -1544,6 +1678,7 @@ mod tests {
                         t_start: 1.6,
                         t_end: 4.0,
                         facing: None,
+                        stepped_fps: None,
                         kind: ActionKind::Idle,
                     },
                 ],
@@ -1654,5 +1789,136 @@ mod tests {
             s_bg_start,
             s_bg_end
         );
+    }
+
+    #[test]
+    fn stepped_fps_quantization_holds_and_steps() {
+        assert!((quantize_stepped_time(0.0, Some(12.0)) - 0.0).abs() < 1e-6);
+        assert!((quantize_stepped_time(1.0 / 30.0, Some(12.0)) - 0.0).abs() < 1e-6);
+        assert!((quantize_stepped_time(2.0 / 30.0, Some(12.0)) - 0.0).abs() < 1e-6);
+        assert!((quantize_stepped_time(3.0 / 30.0, Some(12.0)) - (1.0 / 12.0)).abs() < 1e-5);
+
+        // On-3s (8 fps): 0.000, 0.033, 0.066, 0.100 all hold 0.0; 0.133 steps to 0.125
+        let h0 = quantize_stepped_time(0.0, Some(8.0));
+        let h1 = quantize_stepped_time(1.0 / 30.0, Some(8.0));
+        let h2 = quantize_stepped_time(2.0 / 30.0, Some(8.0));
+        let h3 = quantize_stepped_time(3.0 / 30.0, Some(8.0));
+        let h4 = quantize_stepped_time(4.0 / 30.0, Some(8.0));
+        assert_eq!(h0, h1);
+        assert_eq!(h1, h2);
+        assert_eq!(h2, h3);
+        assert!((h4 - 0.125).abs() < 1e-5);
+        assert_eq!(quantize_stepped_time(0.1234, None), 0.1234);
+    }
+
+    #[test]
+    fn slash_peak_boosts_to_on_1s_while_idle_steps() {
+        let mut meta = crate::schema::LayerMeta::default();
+        meta.stepped_fps = Some(8.0);
+        let scene = Scene {
+            title: "Stepped Clock Test".to_string(),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            duration: 2.0,
+            theme: Theme::KurzgesagtVector,
+            ground_y: 840.0,
+            parallax: false,
+            depth_preset: crate::schema::DepthPreset::Auto,
+            camera: vec![
+                CameraBeat {
+                    t_start: 0.0,
+                    t_end: 2.0,
+                    target: [960.0, 540.0],
+                    zoom: 1.0,
+                    shake: 0.0,
+                    easing: Easing::Linear,
+                    curve: None,
+                    transition: None,
+                    follow_actor: None,
+                    fov_deg: 0.0,
+                    cam_z: 0.0,
+                    tilt_deg: 0.0,
+                    focus_z: 0.0,
+                    aperture: 0.0,
+                    path: None,
+                    dolly_zoom: false,
+                },
+            ],
+            camera_tracks: crate::schema::CameraTracks {
+                zoom: crate::timeline::Track {
+                    keys: vec![
+                        crate::timeline::Keyframe {
+                            t: 0.0,
+                            value: 1.0,
+                            curve: crate::timeline::CurveKind::Linear,
+                        },
+                        crate::timeline::Keyframe {
+                            t: 2.0,
+                            value: 1.4,
+                            curve: crate::timeline::CurveKind::Linear,
+                        },
+                    ],
+                },
+                ..Default::default()
+            },
+            schematics: vec![],
+            bio_agents: vec![],
+            postfx: crate::schema::PostFxSpec::default(),
+            lighting: crate::schema::LightingSpec::default(),
+            impact_frames: vec![],
+            scenes: vec![],
+            base_dir: None,
+            actors: vec![ActorSpec {
+                id: "sakuga_hero".to_string(),
+                base_pos: [640.0, 840.0],
+                height: 260.0,
+                facing: 1.0,
+                scarf_len: 0.0,
+                has_blade: true,
+                accent: AccentColor::Crimson,
+                style: None,
+                headgear: None,
+                meta,
+                actions: vec![
+                    ActionEvent {
+                        t_start: 0.0,
+                        t_end: 1.0,
+                        facing: None,
+                        stepped_fps: None,
+                        kind: ActionKind::Idle,
+                    },
+                    ActionEvent {
+                        t_start: 1.0,
+                        t_end: 2.0,
+                        facing: None,
+                        stepped_fps: None,
+                        kind: ActionKind::Slash {
+                            angle_deg: -20.0,
+                            radius: 220.0,
+                            hitstop_frames: 0,
+                            impact_flash_frames: 0,
+                            element: ElementKind::None,
+                            smear_echoes: 0,
+                            trail_dt: None,
+                            impact_frame_style: None,
+                            impact_spot_color: None,
+                        },
+                    },
+                ],
+            }],
+        };
+
+        assert_eq!(resolve_actor_stepped_fps(&scene.actors[0], 0.25), 8.0);
+        assert!(resolve_actor_stepped_fps(&scene.actors[0], 1.45) >= 24.0);
+
+        let clock = TimelineClock::build(&scene);
+        // Idle frames 0..3 hold actor_time at 0.0 while camera zooms smoothly each frame
+        assert_eq!(clock.actor_at_frame(0, 0).actor_time, clock.actor_at_frame(0, 1).actor_time);
+        assert_eq!(clock.actor_at_frame(0, 1).actor_time, clock.actor_at_frame(0, 2).actor_time);
+        let c0 = evaluate_camera(&scene, 0.0, 0, false);
+        let c1 = evaluate_camera(&scene, 1.0 / 30.0, 1, false);
+        let c2 = evaluate_camera(&scene, 2.0 / 30.0, 2, false);
+        assert!(c1.zoom > c0.zoom && c2.zoom > c1.zoom);
     }
 }

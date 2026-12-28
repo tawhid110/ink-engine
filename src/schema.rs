@@ -71,6 +71,8 @@ pub struct LayerMeta {
     pub blend_mode: BlendMode2D,
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub emissive: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stepped_fps: Option<f32>,
     #[serde(default, skip_serializing_if = "TransformTrack::is_empty")]
     pub keyframes: TransformTrack,
 }
@@ -87,6 +89,7 @@ impl Default for LayerMeta {
             opacity: 1.0,
             blend_mode: BlendMode2D::Normal,
             emissive: 0.0,
+            stepped_fps: None,
             keyframes: TransformTrack::default(),
         }
     }
@@ -124,6 +127,12 @@ impl LayerMeta {
     #[allow(dead_code)]
     pub fn effective_emissive(&self, t: f32) -> f32 {
         self.keyframes.emissive.eval(t, self.emissive).max(0.0)
+    }
+
+    /// Quantizes continuous time `t` to this layer's stepped FPS (on-2s/on-3s), if set.
+    #[inline]
+    pub fn quantize_time(&self, t: f32) -> f32 {
+        crate::physics::quantize_stepped_time(t, self.stepped_fps)
     }
 
     pub fn validate(&self, label: &str, errs: &mut Vec<String>) {
@@ -180,6 +189,14 @@ impl LayerMeta {
                 "{}: emissive must be finite and in 0.0..=2.0 (got {})",
                 label, self.emissive
             ));
+        }
+        if let Some(sfps) = self.stepped_fps {
+            if !sfps.is_finite() || sfps <= 0.0 || sfps > 120.0 {
+                errs.push(format!(
+                    "{}: stepped_fps must be finite and in (0.0, 120.0] (got {})",
+                    label, sfps
+                ));
+            }
         }
         self.keyframes.validate(label, errs);
     }
@@ -1512,6 +1529,44 @@ impl LightingSpec {
     }
 }
 
+/// Kurokoma anime impact frame style (Step 7.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactFrameStyle {
+    #[default]
+    BwInvert,
+    SpotColorFlash,
+    HalftoneBlast,
+    InkSplatter,
+}
+
+fn default_impact_frames() -> u32 {
+    2
+}
+fn default_impact_ca_decay() -> u32 {
+    2
+}
+
+/// Standalone or verb-emitted Kurokoma impact frame event (Step 7.4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImpactFrameEvent {
+    pub t: f32,
+    #[serde(default)]
+    pub style: ImpactFrameStyle,
+    #[serde(default = "default_impact_frames")]
+    pub frames: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spot_color: Option<String>,
+    #[serde(default = "default_true")]
+    pub alternating_polarity: bool,
+    #[serde(default = "default_impact_ca_decay")]
+    pub ca_decay_frames: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center: Option<[f32; 2]>,
+    #[serde(default = "default_burst_seed")]
+    pub seed: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SceneShot {
     pub id: String,
@@ -1541,6 +1596,8 @@ pub struct SceneShot {
     pub postfx: PostFxSpec,
     #[serde(default, skip_serializing_if = "LightingSpec::is_default")]
     pub lighting: LightingSpec,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impact_frames: Vec<ImpactFrameEvent>,
 }
 
 impl SceneShot {
@@ -1566,6 +1623,7 @@ impl SceneShot {
             bio_agents: self.bio_agents.clone(),
             postfx: self.postfx.clone(),
             lighting: self.lighting.clone(),
+            impact_frames: self.impact_frames.clone(),
             scenes: Vec::new(),
             base_dir: parent.base_dir.clone(),
         }
@@ -1603,6 +1661,8 @@ pub struct Scene {
     pub postfx: PostFxSpec,
     #[serde(default, skip_serializing_if = "LightingSpec::is_default")]
     pub lighting: LightingSpec,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impact_frames: Vec<ImpactFrameEvent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenes: Vec<SceneShot>,
     #[serde(skip)]
@@ -1862,6 +1922,26 @@ pub enum ScreentoneKind {
         #[serde(default)]
         seed: u64,
     },
+}
+
+/// Destruction FX style for Sakuga impact bursts (Step 7.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactBurstStyle {
+    YutaponCubes,
+    KanadaSmoke,
+    #[default]
+    Both,
+}
+
+fn default_burst_force() -> f32 {
+    1.2
+}
+fn default_burst_count() -> u32 {
+    28
+}
+fn default_burst_seed() -> u64 {
+    1337
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2363,6 +2443,24 @@ pub enum SchematicNode {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    ImpactBurst {
+        id: String,
+        at: [f32; 2],
+        #[serde(default)]
+        t_trigger: f32,
+        #[serde(default)]
+        style: ImpactBurstStyle,
+        #[serde(default = "default_burst_force")]
+        force: f32,
+        #[serde(default = "default_burst_count")]
+        count: u32,
+        #[serde(default = "default_burst_seed")]
+        seed: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ground_y: Option<f32>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
 }
 
 impl SchematicNode {
@@ -2392,7 +2490,8 @@ impl SchematicNode {
             | SchematicNode::VectorPath { id, .. }
             | SchematicNode::SpeechBubble { id, .. }
             | SchematicNode::SfxText { id, .. }
-            | SchematicNode::ActionBackdrop { id, .. } => id.as_str(),
+            | SchematicNode::ActionBackdrop { id, .. }
+            | SchematicNode::ImpactBurst { id, .. } => id.as_str(),
         }
     }
 
@@ -2422,7 +2521,8 @@ impl SchematicNode {
             | SchematicNode::VectorPath { meta, .. }
             | SchematicNode::SpeechBubble { meta, .. }
             | SchematicNode::SfxText { meta, .. }
-            | SchematicNode::ActionBackdrop { meta, .. } => meta,
+            | SchematicNode::ActionBackdrop { meta, .. }
+            | SchematicNode::ImpactBurst { meta, .. } => meta,
         }
     }
 
@@ -2452,7 +2552,8 @@ impl SchematicNode {
             | SchematicNode::VectorPath { meta, .. }
             | SchematicNode::SpeechBubble { meta, .. }
             | SchematicNode::SfxText { meta, .. }
-            | SchematicNode::ActionBackdrop { meta, .. } => meta,
+            | SchematicNode::ActionBackdrop { meta, .. }
+            | SchematicNode::ImpactBurst { meta, .. } => meta,
         }
     }
 
@@ -2470,7 +2571,8 @@ impl SchematicNode {
             | SchematicNode::VectorPath { at: center, .. }
             | SchematicNode::SpeechBubble { at: center, .. }
             | SchematicNode::SfxText { at: center, .. }
-            | SchematicNode::ActionBackdrop { center, .. } => *center,
+            | SchematicNode::ActionBackdrop { center, .. }
+            | SchematicNode::ImpactBurst { at: center, .. } => *center,
             SchematicNode::StormClouds { .. }
             | SchematicNode::Rain { .. }
             | SchematicNode::Sakura { .. } => [0.0, 0.0],
@@ -2561,6 +2663,8 @@ pub struct ActionEvent {
     pub t_end: f32,
     #[serde(default)]
     pub facing: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stepped_fps: Option<f32>,
     #[serde(flatten)]
     pub kind: ActionKind,
 }
@@ -2573,6 +2677,24 @@ pub enum GaitMode {
     Walk,
     Run,
     FlashStep,
+}
+
+/// Elemental VFX style for Sakuga blade slashes (Step 7.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElementKind {
+    #[default]
+    None,
+    Water,
+    Fire,
+    Lightning,
+    Shadow,
+}
+
+impl ElementKind {
+    pub fn is_none(&self) -> bool {
+        matches!(self, ElementKind::None)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2604,6 +2726,16 @@ pub enum ActionKind {
         hitstop_frames: u32,
         #[serde(default)]
         impact_flash_frames: u32,
+        #[serde(default, skip_serializing_if = "ElementKind::is_none")]
+        element: ElementKind,
+        #[serde(default, skip_serializing_if = "is_zero_u8")]
+        smear_echoes: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trail_dt: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        impact_frame_style: Option<ImpactFrameStyle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        impact_spot_color: Option<String>,
     },
     LandSlam {
         #[serde(default = "default_squash")]
@@ -2613,6 +2745,9 @@ pub enum ActionKind {
     },
 }
 
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
 fn default_crouch_depth() -> f32 {
     0.38
 }
@@ -3720,6 +3855,43 @@ impl Scene {
                         }
                     }
                 }
+                SchematicNode::ImpactBurst {
+                    id,
+                    at,
+                    t_trigger,
+                    force,
+                    count,
+                    ground_y,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] impact_burst '{}'", i, id);
+                    if !at[0].is_finite() || !at[1].is_finite() {
+                        errs.push(format!("{}: at must be finite", lbl));
+                    }
+                    if !t_trigger.is_finite() || *t_trigger < 0.0 {
+                        errs.push(format!(
+                            "{}: t_trigger must be finite and >= 0.0 (got {})",
+                            lbl, t_trigger
+                        ));
+                    }
+                    if !force.is_finite() || !(0.1..=5.0).contains(force) {
+                        errs.push(format!(
+                            "{}: force must be finite and in 0.1..=5.0 (got {})",
+                            lbl, force
+                        ));
+                    }
+                    if *count == 0 || *count > 80 {
+                        errs.push(format!(
+                            "{}: count must be in 1..=80 (got {})",
+                            lbl, count
+                        ));
+                    }
+                    if let Some(gy) = ground_y {
+                        if !gy.is_finite() {
+                            errs.push(format!("{}: ground_y must be finite", lbl));
+                        }
+                    }
+                }
             }
             node.meta()
                 .validate(&format!("schematics[{}] '{}'", i, node.id()), &mut errs);
@@ -3727,6 +3899,34 @@ impl Scene {
 
         self.camera_tracks.validate(&mut errs);
         self.postfx.validate(&mut errs);
+        for (i, ev) in self.impact_frames.iter().enumerate() {
+            if !ev.t.is_finite() || ev.t < 0.0 {
+                errs.push(format!(
+                    "impact_frames[{}]: t must be finite and >= 0.0 (got {})",
+                    i, ev.t
+                ));
+            }
+            if ev.frames == 0 || ev.frames > 6 {
+                errs.push(format!(
+                    "impact_frames[{}]: frames must be in 1..=6 (got {})",
+                    i, ev.frames
+                ));
+            }
+            if ev.ca_decay_frames > 12 {
+                errs.push(format!(
+                    "impact_frames[{}]: ca_decay_frames must be <= 12 (got {})",
+                    i, ev.ca_decay_frames
+                ));
+            }
+            if let Some(ref sc) = ev.spot_color {
+                if let Err(e) = crate::vector::resolve_paint_color(sc) {
+                    errs.push(format!(
+                        "impact_frames[{}]: invalid spot_color '{}' ({})",
+                        i, sc, e
+                    ));
+                }
+            }
+        }
         self.lighting.validate(&mut errs);
 
         let mut bio_ids = HashSet::new();
@@ -3894,6 +4094,44 @@ impl Scene {
                             "actor '{}' action[{}]: facing override must be finite and non-zero (got {})",
                             actor.id, j, f
                         ));
+                    }
+                }
+                if let Some(sfps) = act.stepped_fps {
+                    if !sfps.is_finite() || sfps <= 0.0 || sfps > 120.0 {
+                        errs.push(format!(
+                            "actor '{}' action[{}]: stepped_fps must be finite and in (0.0, 120.0] (got {})",
+                            actor.id, j, sfps
+                        ));
+                    }
+                }
+                if let ActionKind::Slash {
+                    smear_echoes,
+                    trail_dt,
+                    impact_spot_color,
+                    ..
+                } = &act.kind
+                {
+                    if *smear_echoes > 6 {
+                        errs.push(format!(
+                            "actor '{}' action[{}]: smear_echoes must be <= 6 (got {})",
+                            actor.id, j, smear_echoes
+                        ));
+                    }
+                    if let Some(tdt) = trail_dt {
+                        if !tdt.is_finite() || !(0.0..=0.5).contains(tdt) {
+                            errs.push(format!(
+                                "actor '{}' action[{}]: trail_dt must be finite and in 0.0..=0.5 (got {})",
+                                actor.id, j, tdt
+                            ));
+                        }
+                    }
+                    if let Some(sc) = impact_spot_color {
+                        if let Err(e) = crate::vector::resolve_paint_color(sc) {
+                            errs.push(format!(
+                                "actor '{}' action[{}]: invalid impact_spot_color '{}' ({})",
+                                actor.id, j, sc, e
+                            ));
+                        }
                     }
                 }
             }
@@ -4117,18 +4355,21 @@ impl Scene {
                         t_start: 0.0,
                         t_end: 0.25,
                         facing: None,
+                        stepped_fps: None,
                         kind: ActionKind::Idle,
                     },
                     ActionEvent {
                         t_start: 0.25,
                         t_end: 0.85,
                         facing: None,
+                        stepped_fps: None,
                         kind: ActionKind::Crouch { depth: 0.44 },
                     },
                     ActionEvent {
                         t_start: 0.85,
                         t_end: 1.65,
                         facing: None,
+                        stepped_fps: None,
                         kind: ActionKind::JumpArc {
                             to: [1060.0, 520.0],
                             apex_height: 260.0,
@@ -4139,17 +4380,24 @@ impl Scene {
                         t_start: 1.65,
                         t_end: 2.15,
                         facing: None,
+                        stepped_fps: None,
                         kind: ActionKind::Slash {
                             angle_deg: -32.0,
                             radius: 255.0,
                             hitstop_frames: 4,
                             impact_flash_frames: 2,
+                            element: ElementKind::None,
+                            smear_echoes: 0,
+                            trail_dt: None,
+                            impact_frame_style: None,
+                            impact_spot_color: None,
                         },
                     },
                     ActionEvent {
                         t_start: 2.15,
                         t_end: 2.60,
                         facing: None,
+                        stepped_fps: None,
                         kind: ActionKind::Dash {
                             to: [1340.0, 840.0],
                             lean: 0.55,
@@ -4160,6 +4408,7 @@ impl Scene {
                         t_start: 2.60,
                         t_end: 3.35,
                         facing: None,
+                        stepped_fps: None,
                         kind: ActionKind::LandSlam {
                             squash: 0.42,
                             dust_count: 24,
@@ -4169,6 +4418,7 @@ impl Scene {
                         t_start: 3.35,
                         t_end: 4.0,
                         facing: None,
+                        stepped_fps: None,
                         kind: ActionKind::Idle,
                     },
                 ],
@@ -4176,6 +4426,7 @@ impl Scene {
             bio_agents: vec![],
             postfx: PostFxSpec::default(),
             lighting: LightingSpec::default(),
+            impact_frames: vec![],
             scenes: vec![],
             base_dir: None,
         }
@@ -4476,6 +4727,7 @@ mod tests {
             opacity: 0.8,
             blend_mode: BlendMode2D::Screen,
             emissive: 0.4,
+            stepped_fps: None,
             keyframes: TransformTrack::default(),
         };
         assert_eq!(meta.effective_alpha(0.5), 0.0);

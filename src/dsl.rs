@@ -973,6 +973,34 @@ pub enum EnvProp {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    ImpactBurst {
+        id: String,
+        at: AnchorRef,
+        #[serde(default)]
+        t_trigger: f32,
+        #[serde(default)]
+        style: crate::schema::ImpactBurstStyle,
+        #[serde(default = "default_burst_force")]
+        force: f32,
+        #[serde(default = "default_burst_count")]
+        count: u32,
+        #[serde(default = "default_burst_seed")]
+        seed: u64,
+        #[serde(default)]
+        ground_y: Option<f32>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+}
+
+fn default_burst_force() -> f32 {
+    1.2
+}
+fn default_burst_count() -> u32 {
+    28
+}
+fn default_burst_seed() -> u64 {
+    1337
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1203,6 +1231,16 @@ pub enum BeatVerb {
         hitstop_frames: u32,
         #[serde(default = "default_flash")]
         impact_flash_frames: u32,
+        #[serde(default)]
+        element: crate::schema::ElementKind,
+        #[serde(default)]
+        smear_echoes: u8,
+        #[serde(default)]
+        trail_dt: Option<f32>,
+        #[serde(default)]
+        impact_style: Option<crate::schema::ImpactFrameStyle>,
+        #[serde(default)]
+        spot_color: Option<String>,
     },
     Clash {
         a: String,
@@ -1215,6 +1253,16 @@ pub enum BeatVerb {
         hitstop_frames: u32,
         #[serde(default = "default_flash")]
         impact_flash_frames: u32,
+        #[serde(default)]
+        element: crate::schema::ElementKind,
+        #[serde(default)]
+        smear_echoes: u8,
+        #[serde(default)]
+        trail_dt: Option<f32>,
+        #[serde(default)]
+        impact_style: Option<crate::schema::ImpactFrameStyle>,
+        #[serde(default)]
+        spot_color: Option<String>,
     },
     Block {
         actor: String,
@@ -1239,6 +1287,10 @@ pub enum BeatVerb {
         shard_count: Option<u8>,
         #[serde(default)]
         seed: Option<u64>,
+        #[serde(default)]
+        impact_style: Option<crate::schema::ImpactFrameStyle>,
+        #[serde(default)]
+        spot_color: Option<String>,
     },
 
     // --- Bio Explainer Verbs ---
@@ -1309,6 +1361,10 @@ pub enum BeatVerb {
         shard_count: Option<u8>,
         #[serde(default)]
         seed: Option<u64>,
+        #[serde(default)]
+        impact_style: Option<crate::schema::ImpactFrameStyle>,
+        #[serde(default)]
+        spot_color: Option<String>,
     },
 
     // --- Neuro / Pharmacology / Genetics Verbs ---
@@ -1385,6 +1441,46 @@ pub enum BeatVerb {
         #[serde(default)]
         easing: Option<Easing>,
     },
+    ImpactBurst {
+        #[serde(default)]
+        id: Option<String>,
+        at: AnchorRef,
+        #[serde(default)]
+        style: crate::schema::ImpactBurstStyle,
+        #[serde(default = "default_burst_force")]
+        force: f32,
+        #[serde(default = "default_burst_count")]
+        count: u32,
+        #[serde(default = "default_burst_seed")]
+        seed: u64,
+        #[serde(default)]
+        ground_y: Option<f32>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    ImpactFrame {
+        #[serde(default)]
+        style: crate::schema::ImpactFrameStyle,
+        #[serde(default = "default_impact_frames_dsl")]
+        frames: u32,
+        #[serde(default)]
+        spot_color: Option<String>,
+        #[serde(default = "default_true")]
+        alternating_polarity: bool,
+        #[serde(default = "default_impact_ca_decay_dsl")]
+        ca_decay_frames: u32,
+        #[serde(default)]
+        center: Option<AnchorRef>,
+        #[serde(default = "default_burst_seed")]
+        seed: u64,
+    },
+}
+
+fn default_impact_frames_dsl() -> u32 {
+    2
+}
+fn default_impact_ca_decay_dsl() -> u32 {
+    2
 }
 
 #[inline]
@@ -1423,6 +1519,8 @@ fn verb_name(verb: &BeatVerb) -> &'static str {
         BeatVerb::Animate { .. } => "animate",
         BeatVerb::DrawOn { .. } => "draw_on",
         BeatVerb::Morph { .. } => "morph",
+        BeatVerb::ImpactBurst { .. } => "impact_burst",
+        BeatVerb::ImpactFrame { .. } => "impact_frame",
     }
 }
 
@@ -1663,6 +1761,7 @@ fn push_actor_action(
         t_start: start,
         t_end,
         facing,
+        stepped_fps: None,
         kind,
     });
     Ok(())
@@ -1838,6 +1937,7 @@ pub fn compile_beatsheet_with_base_dir(
                 bio_agents: local_scene.bio_agents,
                 postfx: local_scene.postfx,
                 lighting: local_scene.lighting,
+                impact_frames: local_scene.impact_frames,
             });
         }
 
@@ -1858,6 +1958,7 @@ pub fn compile_beatsheet_with_base_dir(
             bio_agents: Vec::new(),
             postfx: PostFxSpec::default(),
             lighting: LightingSpec::default(),
+            impact_frames: Vec::new(),
             scenes: compiled_shots,
             base_dir: base_dir.map(Path::to_path_buf),
         };
@@ -2701,6 +2802,32 @@ pub fn compile_beatsheet_with_base_dir(
                     meta: meta.clone(),
                 });
             }
+            EnvProp::ImpactBurst {
+                id,
+                at,
+                t_trigger,
+                style,
+                force,
+                count,
+                seed,
+                ground_y,
+                meta,
+            } => {
+                let pos = spatial.resolve(at)?;
+                let key = id_key(id).to_string();
+                spatial.entity_pos.insert(key.clone(), pos);
+                schematics.push(SchematicNode::ImpactBurst {
+                    id: key,
+                    at: pos,
+                    t_trigger: *t_trigger,
+                    style: *style,
+                    force: *force,
+                    count: *count,
+                    seed: *seed,
+                    ground_y: *ground_y,
+                    meta: meta.clone(),
+                });
+            }
             EnvProp::SfxText {
                 id,
                 at,
@@ -2845,6 +2972,7 @@ pub fn compile_beatsheet_with_base_dir(
 
     // 3. Compile beats sequentially or via explicit `at` timestamps
     let mut camera_beats: Vec<CameraBeat> = Vec::new();
+    let mut impact_frames: Vec<crate::schema::ImpactFrameEvent> = Vec::new();
     let mut bound_to: HashMap<String, String> = HashMap::new();
     let mut cursor_t = 0.0f32;
     let mut total_duration = 0.0f32;
@@ -2972,6 +3100,11 @@ pub fn compile_beatsheet_with_base_dir(
                     radius,
                     hitstop_frames,
                     impact_flash_frames,
+                    element,
+                    smear_echoes,
+                    trail_dt,
+                    impact_style,
+                    spot_color,
                 } => {
                     let key = id_key(actor);
                     let idx = *actor_idx_map
@@ -2992,6 +3125,11 @@ pub fn compile_beatsheet_with_base_dir(
                         let f = actors[idx].facing;
                         (angle_deg.unwrap_or(if f >= 0.0 { -18.0 } else { 198.0 }), None)
                     };
+                    let eff_flash = if impact_style.is_some() {
+                        (*impact_flash_frames).max(2)
+                    } else {
+                        *impact_flash_frames
+                    };
                     push_actor_action(
                         &mut actors[idx],
                         t_start,
@@ -3001,7 +3139,12 @@ pub fn compile_beatsheet_with_base_dir(
                             angle_deg: computed_angle,
                             radius: *radius,
                             hitstop_frames: *hitstop_frames,
-                            impact_flash_frames: *impact_flash_frames,
+                            impact_flash_frames: eff_flash,
+                            element: *element,
+                            smear_echoes: *smear_echoes,
+                            trail_dt: *trail_dt,
+                            impact_frame_style: *impact_style,
+                            impact_spot_color: spot_color.clone(),
                         },
                     )?;
                     // Collect every slash impact into waveform spikes (multi-spike support).
@@ -3015,6 +3158,11 @@ pub fn compile_beatsheet_with_base_dir(
                     radius,
                     hitstop_frames,
                     impact_flash_frames,
+                    element,
+                    smear_echoes,
+                    trail_dt,
+                    impact_style,
+                    spot_color,
                 } => {
                     let key_a = id_key(a);
                     let key_b = id_key(b);
@@ -3069,7 +3217,16 @@ pub fn compile_beatsheet_with_base_dir(
                             angle_deg: if a_left { -16.0 } else { 196.0 },
                             radius: *radius,
                             hitstop_frames: *hitstop_frames,
-                            impact_flash_frames: *impact_flash_frames,
+                            impact_flash_frames: if impact_style.is_some() {
+                                (*impact_flash_frames).max(2)
+                            } else {
+                                *impact_flash_frames
+                            },
+                            element: *element,
+                            smear_echoes: *smear_echoes,
+                            trail_dt: *trail_dt,
+                            impact_frame_style: *impact_style,
+                            impact_spot_color: spot_color.clone(),
                         },
                     )?;
                     push_actor_action(
@@ -3092,7 +3249,16 @@ pub fn compile_beatsheet_with_base_dir(
                             angle_deg: if a_left { 196.0 } else { -16.0 },
                             radius: *radius,
                             hitstop_frames: *hitstop_frames,
-                            impact_flash_frames: *impact_flash_frames,
+                            impact_flash_frames: if impact_style.is_some() {
+                                (*impact_flash_frames).max(2)
+                            } else {
+                                *impact_flash_frames
+                            },
+                            element: *element,
+                            smear_echoes: *smear_echoes,
+                            trail_dt: *trail_dt,
+                            impact_frame_style: *impact_style,
+                            impact_spot_color: spot_color.clone(),
                         },
                     )?;
                     spatial.entity_pos.insert(key_a.to_string(), dest_a);
@@ -3169,6 +3335,8 @@ pub fn compile_beatsheet_with_base_dir(
                     force,
                     shard_count,
                     seed,
+                    impact_style,
+                    spot_color,
                 } => {
                     let target_key = id_key(target);
                     let crack_at = snap_t((t_start - (*crack_lead).max(0.0)).max(0.0));
@@ -3202,6 +3370,18 @@ pub fn compile_beatsheet_with_base_dir(
                             "shatter_prop: unknown shatterable prop '{}' (must be glass_bottle or chamber)",
                             target_key
                         ));
+                    }
+                    if let Some(style) = impact_style {
+                        impact_frames.push(crate::schema::ImpactFrameEvent {
+                            t: break_at,
+                            style: *style,
+                            frames: 2,
+                            spot_color: spot_color.clone(),
+                            alternating_polarity: true,
+                            ca_decay_frames: 2,
+                            center: spatial.entity_pos.get(target_key).copied(),
+                            seed: seed.unwrap_or(1337),
+                        });
                     }
                     record_waveform_spike(&mut schematics, break_at);
                 }
@@ -3451,6 +3631,8 @@ pub fn compile_beatsheet_with_base_dir(
                     force,
                     shard_count,
                     seed,
+                    impact_style,
+                    spot_color,
                 } => {
                     let target_key = id_key(target);
                     let crack_at = snap_t((t_start - (*crack_lead).max(0.0)).max(0.0));
@@ -3485,6 +3667,18 @@ pub fn compile_beatsheet_with_base_dir(
                             "lyse: unknown target '{}' (must be a bio agent or membrane_orb)",
                             target_key
                         ));
+                    }
+                    if let Some(style) = impact_style {
+                        impact_frames.push(crate::schema::ImpactFrameEvent {
+                            t: break_at,
+                            style: *style,
+                            frames: 2,
+                            spot_color: spot_color.clone(),
+                            alternating_polarity: true,
+                            ca_decay_frames: 2,
+                            center: spatial.entity_pos.get(target_key).copied(),
+                            seed: seed.unwrap_or(1337),
+                        });
                     }
                     // Bound antibodies/agents drift free slightly after target lysis.
                     let drift_end = snap_t((break_at + 1.2).min(t_end));
@@ -3737,6 +3931,63 @@ pub fn compile_beatsheet_with_base_dir(
                     let end_v = (*to).clamp(0.0, 1.0);
                     morph_t.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
                     morph_t.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                }
+                BeatVerb::ImpactBurst {
+                    id,
+                    at,
+                    style,
+                    force,
+                    count,
+                    seed,
+                    ground_y,
+                    meta,
+                } => {
+                    let pos = spatial.resolve(at)?;
+                    let bid = id
+                        .as_deref()
+                        .map(|s| id_key(s).to_string())
+                        .unwrap_or_else(|| format!("impact_burst_{}", schematics.len()));
+                    let mut m = meta.clone();
+                    if m.t_in.is_none() {
+                        m.t_in = Some(t_start);
+                    }
+                    schematics.push(SchematicNode::ImpactBurst {
+                        id: bid,
+                        at: pos,
+                        t_trigger: t_start,
+                        style: *style,
+                        force: *force,
+                        count: *count,
+                        seed: *seed,
+                        ground_y: *ground_y,
+                        meta: m,
+                    });
+                    record_waveform_spike(&mut schematics, t_start);
+                }
+                BeatVerb::ImpactFrame {
+                    style,
+                    frames,
+                    spot_color,
+                    alternating_polarity,
+                    ca_decay_frames,
+                    center,
+                    seed,
+                } => {
+                    let c_pt = match center {
+                        Some(aref) => Some(spatial.resolve(aref)?),
+                        None => None,
+                    };
+                    impact_frames.push(crate::schema::ImpactFrameEvent {
+                        t: t_start,
+                        style: *style,
+                        frames: *frames,
+                        spot_color: spot_color.clone(),
+                        alternating_polarity: *alternating_polarity,
+                        ca_decay_frames: *ca_decay_frames,
+                        center: c_pt,
+                        seed: *seed,
+                    });
+                    record_waveform_spike(&mut schematics, t_start);
                 }
                 BeatVerb::Fade {
                     target,
@@ -4472,6 +4723,7 @@ pub fn compile_beatsheet_with_base_dir(
         bio_agents,
         postfx,
         lighting,
+        impact_frames,
         scenes: Vec::new(),
         base_dir: base_dir.map(Path::to_path_buf),
     };

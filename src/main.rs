@@ -16,6 +16,7 @@ mod postfx;
 #[cfg(feature = "preview")]
 mod preview;
 mod render;
+mod sakuga;
 mod schema;
 mod screentone;
 mod subtitles;
