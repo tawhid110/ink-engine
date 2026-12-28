@@ -9,7 +9,7 @@
 ![WASM](https://img.shields.io/badge/wasm-1.43%20MB%20gzipped-a855f7)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-34d399)
 
-[**Try Live in Browser →**](https://ink-engine.github.io/ink_engine/) · [**DSL Spec**](NEON_DSL_SPEC.md) · [**Operator Manual**](AGENTS.md) · [**JSON Schema**](schemas/beatsheet_v2.schema.json)
+[**Try Live in Browser →**](https://tawhid110.github.io/ink-engine/) · [**DSL Spec**](NEON_DSL_SPEC.md) · [**Operator Manual**](AGENTS.md) · [**JSON Schema**](schemas/beatsheet_v2.schema.json)
 
 </div>
 

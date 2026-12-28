@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://raw.githubusercontent.com/ink-engine/ink_engine/main/schemas/beatsheet_v2.schema.json",
+  "$id": "https://raw.githubusercontent.com/tawhid110/ink-engine/master/schemas/beatsheet_v2.schema.json",
   "title": "ink_engine Beat-Sheet DSL v2/v3",
   "description": "Schema for deterministic pure-CPU 2D animation, Sakuga anime, Manhwa panel, and science-explainer Beat-Sheet YAML/JSON files.",
   "type": "object",
