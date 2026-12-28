@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/ink_engine_core",
     "crates/ink_engine_cli",
+    "crates/ink_engine_wasm",
 ]
 default-members = [
     "crates/ink_engine_core",

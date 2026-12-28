@@ -2,7 +2,9 @@ use fontdue::{Font, FontSettings, Metrics};
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use tiny_skia::{Color, Pixmap};
@@ -41,6 +43,7 @@ static LATIN_FONTS: OnceLock<LatinFontSet> = OnceLock::new();
 static BANGLA_FONT_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 static BANGLA_FONT: OnceLock<Option<BanglaFont>> = OnceLock::new();
 static CJK_FONT_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+#[cfg(not(target_arch = "wasm32"))]
 static CJK_FONT: OnceLock<Option<Font>> = OnceLock::new();
 
 static MEM_LATIN_FONTS: OnceLock<RwLock<[Option<Arc<Font>>; 3]>> = OnceLock::new();
@@ -187,12 +190,8 @@ fn with_cjk_font<R>(f: impl FnOnce(&Font) -> R) -> Option<R> {
     cjk_font().map(f)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn cjk_font() -> Option<&'static Font> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        return None;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
     CJK_FONT
         .get_or_init(|| {
             if let Some(path) = CJK_FONT_OVERRIDE.get() {
@@ -221,6 +220,11 @@ fn cjk_font() -> Option<&'static Font> {
             None
         })
         .as_ref()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn cjk_font() -> Option<&'static Font> {
+    None
 }
 
 #[inline]

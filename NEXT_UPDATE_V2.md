@@ -133,7 +133,7 @@ Copy-paste prompt template:
 | | **9.2** | Audio-Reactive Animation Bindings | `v2.5` | `[x]` | 1.2, 9.1 |
 | | **9.3** | Anime & Manhwa Procedural Foley Pack | `v2.5` | `[x]` | 6.3, 7.4, 8.1 |
 | **10** | **10.1** | Workspace Split (`ink_engine_core` + `ink_engine_cli`) | `v3.0` | `[x]` | Steps 1–9 |
-| | **10.2** | WebAssembly Target (`ink_engine_wasm`) | `v3.0` | `[ ]` | 10.1 |
+| | **10.2** | WebAssembly Target (`ink_engine_wasm`) | `v3.0` | `[x]` | 10.1 |
 | | **10.3** | Browser Live Playground (`web/`) | `v3.0` | `[ ]` | 10.2 |
 | | **10.4** | Open-Source Launch Kit & 4 Flagship Showcases | `v3.0` | `[ ]` | 10.3 |
 

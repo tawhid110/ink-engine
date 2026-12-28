@@ -1,4 +1,6 @@
-use crate::schema::{KenBurns, LayerMeta, ParticleDrawShape, Scene, SchematicNode};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::schema::ParticleDrawShape;
+use crate::schema::{KenBurns, LayerMeta, Scene, SchematicNode};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
