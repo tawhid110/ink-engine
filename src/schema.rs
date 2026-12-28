@@ -1702,6 +1702,18 @@ pub enum SchematicNode {
         clip_to: Option<String>,
         #[serde(default)]
         fill_rule: VectorFillRule,
+        #[serde(default, skip_serializing_if = "Track::is_empty")]
+        trim_start: Track<f32>,
+        #[serde(default, skip_serializing_if = "Track::is_empty")]
+        trim_end: Track<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pen_tip_color: Option<String>,
+        #[serde(default, skip_serializing_if = "is_zero_f32")]
+        pen_tip_radius: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        morph_to: Option<String>,
+        #[serde(default, skip_serializing_if = "Track::is_empty")]
+        morph_t: Track<f32>,
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
@@ -2778,12 +2790,34 @@ impl Scene {
                     fill,
                     stroke,
                     clip_to,
+                    trim_start,
+                    trim_end,
+                    pen_tip_color,
+                    pen_tip_radius,
+                    morph_to,
+                    morph_t,
                     ..
                 } => {
                     let lbl = format!("schematics[{}] vector_path '{}'", i, id);
                     if let Err(e) = crate::vector::parse_svg_path(d) {
                         errs.push(format!("{}: {}", lbl, e));
                     }
+                    if let Some(ref md) = morph_to {
+                        if let Err(e) = crate::vector::parse_svg_path(md) {
+                            errs.push(format!("{}.morph_to: {}", lbl, e));
+                        }
+                    }
+                    if let Some(ref pc) = pen_tip_color {
+                        if let Err(e) = crate::vector::resolve_paint_color(pc) {
+                            errs.push(format!("{}.pen_tip_color: {}", lbl, e));
+                        }
+                    }
+                    if !pen_tip_radius.is_finite() || *pen_tip_radius < 0.0 {
+                        errs.push(format!("{}: pen_tip_radius must be finite and >= 0.0", lbl));
+                    }
+                    trim_start.validate_finite(&format!("{}.trim_start", lbl), |v| v.is_finite() && (0.0..=1.0).contains(v), &mut errs);
+                    trim_end.validate_finite(&format!("{}.trim_end", lbl), |v| v.is_finite() && (0.0..=1.0).contains(v), &mut errs);
+                    morph_t.validate_finite(&format!("{}.morph_t", lbl), |v| v.is_finite() && (0.0..=1.0).contains(v), &mut errs);
                     if !at[0].is_finite() || !at[1].is_finite() {
                         errs.push(format!("{}: at must be finite", lbl));
                     }

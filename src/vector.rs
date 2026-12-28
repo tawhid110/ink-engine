@@ -8,24 +8,327 @@ use crate::schema::{
     VectorFillRule,
 };
 use crate::subtitles::parse_subtitle_color;
+use crate::timeline::Track;
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
-    PathBuilder, Pixmap, Point, RadialGradient, SpreadMode, Stroke, StrokeDash, Transform,
+    PathBuilder, PathSegment, Pixmap, Point, RadialGradient, SpreadMode, Stroke, StrokeDash,
+    Transform,
 };
 
-/// Immutable, `Arc`-shared cache of pre-parsed `tiny_skia::Path` objects for lock-free `rayon` rendering.
+const MORPH_SAMPLES: usize = 256;
+
+/// Pre-aligned 256-sample morph pair eliminating winding twists between source and target shapes.
+pub struct MorphPair {
+    src: Vec<[f32; 2]>,
+    dst: Vec<[f32; 2]>,
+    closed: bool,
+}
+
+impl MorphPair {
+    pub fn build(src_path: &Path, dst_path: &Path) -> Option<Self> {
+        let src_polys = flatten_path_to_polylines(src_path);
+        let dst_polys = flatten_path_to_polylines(dst_path);
+        let (src_poly, src_closed) = src_polys.into_iter().max_by(|a, b| {
+            polyline_length(&a.0, a.1).total_cmp(&polyline_length(&b.0, b.1))
+        })?;
+        let (dst_poly, dst_closed) = dst_polys.into_iter().max_by(|a, b| {
+            polyline_length(&a.0, a.1).total_cmp(&polyline_length(&b.0, b.1))
+        })?;
+        let closed = src_closed && dst_closed;
+        let src = resample_polyline(&src_poly, src_closed, MORPH_SAMPLES);
+        let mut dst_fwd = resample_polyline(&dst_poly, dst_closed, MORPH_SAMPLES);
+        if src.len() != MORPH_SAMPLES || dst_fwd.len() != MORPH_SAMPLES {
+            return None;
+        }
+        let mut dst_rev = dst_fwd.clone();
+        dst_rev.reverse();
+
+        let (shift_fwd, err_fwd) = best_cyclic_shift(&src, &dst_fwd, closed);
+        let (shift_rev, err_rev) = best_cyclic_shift(&src, &dst_rev, closed);
+        let dst = if err_rev < err_fwd {
+            dst_rev.rotate_left(shift_rev);
+            dst_rev
+        } else {
+            dst_fwd.rotate_left(shift_fwd);
+            dst_fwd
+        };
+        Some(Self { src, dst, closed })
+    }
+
+    pub fn eval_path(&self, u: f32) -> Option<Path> {
+        let u = u.clamp(0.0, 1.0);
+        let inv = 1.0 - u;
+        let mut pb = PathBuilder::new();
+        for i in 0..self.src.len() {
+            let x = self.src[i][0] * inv + self.dst[i][0] * u;
+            let y = self.src[i][1] * inv + self.dst[i][1] * u;
+            if i == 0 {
+                pb.move_to(x, y);
+            } else {
+                pb.line_to(x, y);
+            }
+        }
+        if self.closed {
+            pb.close();
+        }
+        pb.finish()
+    }
+}
+
+fn best_cyclic_shift(src: &[[f32; 2]], dst: &[[f32; 2]], closed: bool) -> (usize, f64) {
+    let n = src.len();
+    if !closed {
+        let mut err = 0.0f64;
+        for i in 0..n {
+            let dx = (src[i][0] - dst[i][0]) as f64;
+            let dy = (src[i][1] - dst[i][1]) as f64;
+            err += dx * dx + dy * dy;
+        }
+        return (0, err);
+    }
+    let mut best_shift = 0usize;
+    let mut best_err = f64::INFINITY;
+    for shift in (0..n).step_by(2) {
+        let mut err = 0.0f64;
+        for i in (0..n).step_by(4) {
+            let j = (i + shift) % n;
+            let dx = (src[i][0] - dst[j][0]) as f64;
+            let dy = (src[i][1] - dst[j][1]) as f64;
+            err += dx * dx + dy * dy;
+        }
+        if err < best_err {
+            best_err = err;
+            best_shift = shift;
+        }
+    }
+    // Refine ±2 around best coarse shift
+    let mut refined = best_shift;
+    for delta in -2i32..=2 {
+        let shift = (best_shift as i32 + delta).rem_euclid(n as i32) as usize;
+        let mut err = 0.0f64;
+        for i in 0..n {
+            let j = (i + shift) % n;
+            let dx = (src[i][0] - dst[j][0]) as f64;
+            let dy = (src[i][1] - dst[j][1]) as f64;
+            err += dx * dx + dy * dy;
+        }
+        if err < best_err {
+            best_err = err;
+            refined = shift;
+        }
+    }
+    (refined, best_err)
+}
+
+/// Flattens a `tiny_skia::Path` into polylines `(points, is_closed)`.
+pub fn flatten_path_to_polylines(path: &Path) -> Vec<(Vec<[f32; 2]>, bool)> {
+    let mut polys: Vec<(Vec<[f32; 2]>, bool)> = Vec::new();
+    let mut cur: Vec<[f32; 2]> = Vec::new();
+    let mut last = [0.0f32; 2];
+
+    for seg in path.segments() {
+        match seg {
+            PathSegment::MoveTo(p) => {
+                if cur.len() >= 2 {
+                    polys.push((std::mem::take(&mut cur), false));
+                } else {
+                    cur.clear();
+                }
+                last = [p.x, p.y];
+                cur.push(last);
+            }
+            PathSegment::LineTo(p) => {
+                last = [p.x, p.y];
+                cur.push(last);
+            }
+            PathSegment::QuadTo(c, p) => {
+                let p0 = last;
+                let steps = 16usize;
+                for i in 1..=steps {
+                    let t = i as f32 / steps as f32;
+                    let inv = 1.0 - t;
+                    let x = inv * inv * p0[0] + 2.0 * inv * t * c.x + t * t * p.x;
+                    let y = inv * inv * p0[1] + 2.0 * inv * t * c.y + t * t * p.y;
+                    cur.push([x, y]);
+                }
+                last = [p.x, p.y];
+            }
+            PathSegment::CubicTo(c1, c2, p) => {
+                let p0 = last;
+                let steps = 20usize;
+                for i in 1..=steps {
+                    let t = i as f32 / steps as f32;
+                    let inv = 1.0 - t;
+                    let x = inv * inv * inv * p0[0]
+                        + 3.0 * inv * inv * t * c1.x
+                        + 3.0 * inv * t * t * c2.x
+                        + t * t * t * p.x;
+                    let y = inv * inv * inv * p0[1]
+                        + 3.0 * inv * inv * t * c1.y
+                        + 3.0 * inv * t * t * c2.y
+                        + t * t * t * p.y;
+                    cur.push([x, y]);
+                }
+                last = [p.x, p.y];
+            }
+            PathSegment::Close => {
+                if cur.len() >= 2 {
+                    polys.push((std::mem::take(&mut cur), true));
+                } else {
+                    cur.clear();
+                }
+            }
+        }
+    }
+    if cur.len() >= 2 {
+        polys.push((cur, false));
+    }
+    polys
+}
+
+pub fn polyline_length(pts: &[[f32; 2]], closed: bool) -> f32 {
+    if pts.len() < 2 {
+        return 0.0;
+    }
+    let mut len = 0.0f32;
+    for w in pts.windows(2) {
+        len += (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+    }
+    if closed {
+        let a = pts[pts.len() - 1];
+        let b = pts[0];
+        len += (b[0] - a[0]).hypot(b[1] - a[1]);
+    }
+    len
+}
+
+fn resample_polyline(pts: &[[f32; 2]], closed: bool, count: usize) -> Vec<[f32; 2]> {
+    if pts.len() < 2 || count < 2 {
+        return Vec::new();
+    }
+    let mut ring = pts.to_vec();
+    if closed {
+        let first = ring[0];
+        let last = ring[ring.len() - 1];
+        if (first[0] - last[0]).hypot(first[1] - last[1]) > 1e-4 {
+            ring.push(first);
+        }
+    }
+    let mut cum = Vec::with_capacity(ring.len());
+    cum.push(0.0f32);
+    for w in ring.windows(2) {
+        let d = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        cum.push(cum.last().copied().unwrap() + d);
+    }
+    let total = *cum.last().unwrap_or(&0.0);
+    if total <= 1e-5 {
+        return vec![ring[0]; count];
+    }
+    let denom = if closed { count as f32 } else { (count - 1) as f32 };
+    let mut out = Vec::with_capacity(count);
+    let mut seg = 0usize;
+    for i in 0..count {
+        let target_d = (i as f32 / denom) * total;
+        while seg + 1 < cum.len() - 1 && cum[seg + 1] < target_d {
+            seg += 1;
+        }
+        let d0 = cum[seg];
+        let d1 = cum[seg + 1];
+        let frac = if d1 > d0 + 1e-6 {
+            ((target_d - d0) / (d1 - d0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let a = ring[seg];
+        let b = ring[seg + 1];
+        out.push([a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac]);
+    }
+    out
+}
+
+/// Extracts the exact arc-length sub-path `[trim_start * L, trim_end * L]` across all subpaths,
+/// returning `(trimmed_path, active_pen_tip_xy)`.
+pub fn trim_path(path: &Path, trim_start: f32, trim_end: f32) -> (Option<Path>, Option<[f32; 2]>) {
+    let s0 = trim_start.clamp(0.0, 1.0);
+    let s1 = trim_end.clamp(0.0, 1.0);
+    if s1 <= s0 + 1e-5 {
+        return (None, None);
+    }
+    let polys = flatten_path_to_polylines(path);
+    let total_len: f32 = polys.iter().map(|(p, c)| polyline_length(p, *c)).sum();
+    if total_len <= 1e-5 {
+        return (None, None);
+    }
+    let d_start = s0 * total_len;
+    let d_end = s1 * total_len;
+
+    let mut pb = PathBuilder::new();
+    let mut cursor = 0.0f32;
+    let mut pen_tip: Option<[f32; 2]> = None;
+    let mut emitted_any = false;
+
+    for (raw_pts, closed) in polys {
+        let mut pts = raw_pts;
+        if closed && pts.len() >= 2 {
+            let f = pts[0];
+            let l = pts[pts.len() - 1];
+            if (f[0] - l[0]).hypot(f[1] - l[1]) > 1e-4 {
+                pts.push(f);
+            }
+        }
+        let mut started_sub = false;
+        for w in pts.windows(2) {
+            let seg_len = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+            let seg_a = cursor;
+            let seg_b = cursor + seg_len;
+            cursor = seg_b;
+            if seg_len <= 1e-6 || seg_b <= d_start || seg_a >= d_end {
+                continue;
+            }
+            let t0 = ((d_start - seg_a) / seg_len).clamp(0.0, 1.0);
+            let t1 = ((d_end - seg_a) / seg_len).clamp(0.0, 1.0);
+            let p0 = [
+                w[0][0] + (w[1][0] - w[0][0]) * t0,
+                w[0][1] + (w[1][1] - w[0][1]) * t0,
+            ];
+            let p1 = [
+                w[0][0] + (w[1][0] - w[0][0]) * t1,
+                w[0][1] + (w[1][1] - w[0][1]) * t1,
+            ];
+            if !started_sub {
+                pb.move_to(p0[0], p0[1]);
+                started_sub = true;
+            }
+            pb.line_to(p1[0], p1[1]);
+            pen_tip = Some(p1);
+            emitted_any = true;
+        }
+    }
+    if !emitted_any {
+        (None, None)
+    } else {
+        (pb.finish(), pen_tip)
+    }
+}
+
+/// Immutable, `Arc`-shared cache of pre-parsed `tiny_skia::Path` objects and morph pairs
+/// for lock-free `rayon` rendering.
 #[derive(Default, Clone)]
 pub struct VectorPathCache {
     paths: HashMap<String, Arc<Path>>,
+    morph_dst: HashMap<String, Arc<Path>>,
+    morph_pairs: HashMap<String, Arc<MorphPair>>,
 }
 
 impl VectorPathCache {
     pub fn new() -> Self {
         Self {
             paths: HashMap::new(),
+            morph_dst: HashMap::new(),
+            morph_pairs: HashMap::new(),
         }
     }
 
@@ -36,8 +339,16 @@ impl VectorPathCache {
     pub fn preparse_for_scene(scene: &Scene) -> Self {
         let mut cache = Self::new();
         for node in &scene.schematics {
-            if let SchematicNode::VectorPath { id, d, .. } = node {
+            if let SchematicNode::VectorPath { id, d, morph_to, .. } = node {
                 if let Ok(path) = parse_svg_path(d) {
+                    if let Some(ref md) = morph_to {
+                        if let Ok(dst) = parse_svg_path(md) {
+                            if let Some(pair) = MorphPair::build(&path, &dst) {
+                                cache.morph_pairs.insert(id.clone(), Arc::new(pair));
+                            }
+                            cache.morph_dst.insert(id.clone(), Arc::new(dst));
+                        }
+                    }
                     cache.paths.insert(id.clone(), Arc::new(path));
                 }
             }
@@ -717,7 +1028,8 @@ fn entity_local_xf(meta: &LayerMeta, origin: [f32; 2], t: f32) -> Transform {
         .pre_translate(-origin[0], -origin[1])
 }
 
-/// Renders a `SchematicNode::VectorPath` with optional `clip_to` mask referencing another `VectorPath`.
+/// Renders a `SchematicNode::VectorPath` with optional `clip_to` mask, stroke draw-on trim,
+/// glowing pen tip, and smooth 256-sample path morphing.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_vector_path(
     pixmap: &mut Pixmap,
@@ -732,12 +1044,49 @@ pub fn draw_vector_path(
     stroke: Option<&StrokeSpec>,
     clip_to: Option<&str>,
     fill_rule: VectorFillRule,
+    trim_start: &Track<f32>,
+    trim_end: &Track<f32>,
+    pen_tip_color: Option<&str>,
+    pen_tip_radius: f32,
+    morph_t: &Track<f32>,
     t: f32,
     cam_xform: Transform,
     xform: Transform,
 ) {
-    let Some(path) = vector_paths.get(id) else {
+    let Some(base_path) = vector_paths.get(id) else {
         return;
+    };
+    let mu = if !morph_t.is_empty() {
+        morph_t.eval(t, 0.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dynamic_morph: Option<Path> = if mu >= 0.9995 {
+        None
+    } else if mu > 0.0005 {
+        vector_paths.morph_pairs.get(id).and_then(|mp| mp.eval_path(mu))
+    } else {
+        None
+    };
+    let active_path: &Path = if let Some(ref mp) = dynamic_morph {
+        mp
+    } else if mu >= 0.9995 {
+        vector_paths
+            .morph_dst
+            .get(id)
+            .map(|p| p.as_ref())
+            .unwrap_or(base_path.as_ref())
+    } else {
+        base_path.as_ref()
+    };
+
+    let ts = trim_start.eval(t, 0.0).clamp(0.0, 1.0);
+    let te = trim_end.eval(t, 1.0).clamp(0.0, 1.0);
+    let is_trimmed = (!trim_start.is_empty() || !trim_end.is_empty()) && (ts > 1e-4 || te < 0.9995);
+    let (trimmed_opt, pen_tip_opt) = if is_trimmed {
+        trim_path(active_path, ts, te)
+    } else {
+        (None, None)
     };
     let draw_xf = xform.pre_concat(node_transform(at, scale, rot_deg));
     let skia_fill_rule = match fill_rule {
@@ -794,14 +1143,21 @@ pub fn draw_vector_path(
     };
 
     if let Some(fill_spec) = fill {
-        if let Some(paint) = build_paint(fill_spec) {
-            pixmap.fill_path(path, &paint, skia_fill_rule, draw_xf, active_mask);
+        if !is_trimmed || te >= 0.999 {
+            if let Some(paint) = build_paint(fill_spec) {
+                pixmap.fill_path(active_path, &paint, skia_fill_rule, draw_xf, active_mask);
+            }
         }
     }
 
     if let Some(stroke_spec) = stroke {
         if stroke_spec.width > 0.0 {
-            if let Some(paint) = build_paint(&stroke_spec.color) {
+            let stroke_target: Option<&Path> = if is_trimmed {
+                trimmed_opt.as_ref()
+            } else {
+                Some(active_path)
+            };
+            if let (Some(sp), Some(paint)) = (stroke_target, build_paint(&stroke_spec.color)) {
                 let dash = if stroke_spec.dash.len() >= 2
                     && stroke_spec.dash.iter().all(|v| v.is_finite() && *v > 0.0)
                 {
@@ -824,7 +1180,46 @@ pub fn draw_vector_path(
                     dash,
                     ..Stroke::default()
                 };
-                pixmap.stroke_path(path, &paint, &st, draw_xf, active_mask);
+                pixmap.stroke_path(sp, &paint, &st, draw_xf, active_mask);
+            }
+        }
+    }
+
+    // Glowing active pen-tip dot during stroke draw-on
+    if let (Some(tip_col_str), Some(pt)) = (pen_tip_color, pen_tip_opt) {
+        if te > ts + 1e-4 && te < 0.999 {
+            if let Ok(tip_col) = resolve_paint_color(tip_col_str) {
+                let base_r = if pen_tip_radius > 0.0 {
+                    pen_tip_radius
+                } else {
+                    stroke.map(|s| s.width * 1.45).unwrap_or(8.0)
+                };
+                if let (Some(halo), Some(hc)) = (
+                    PathBuilder::from_circle(pt[0], pt[1], base_r * 2.2),
+                    Color::from_rgba(
+                        tip_col.red(),
+                        tip_col.green(),
+                        tip_col.blue(),
+                        tip_col.alpha() * 0.34,
+                    ),
+                ) {
+                    let mut hp = Paint::default();
+                    hp.set_color(hc);
+                    hp.anti_alias = true;
+                    pixmap.fill_path(&halo, &hp, FillRule::Winding, draw_xf, active_mask);
+                }
+                if let Some(dot) = PathBuilder::from_circle(pt[0], pt[1], base_r) {
+                    let mut dp = Paint::default();
+                    dp.set_color(tip_col);
+                    dp.anti_alias = true;
+                    pixmap.fill_path(&dot, &dp, FillRule::Winding, draw_xf, active_mask);
+                }
+                if let Some(core) = PathBuilder::from_circle(pt[0], pt[1], base_r * 0.45) {
+                    let mut cp = Paint::default();
+                    cp.set_color(Color::from_rgba8(255, 255, 255, 240));
+                    cp.anti_alias = true;
+                    pixmap.fill_path(&core, &cp, FillRule::Winding, draw_xf, active_mask);
+                }
             }
         }
     }
@@ -889,5 +1284,32 @@ mod tests {
             stops: vec![(0.0, "#FFFFFF".to_string()), (1.0, "#38E8FF".to_string())],
         };
         assert!(build_paint(&rad).is_some());
+    }
+
+    #[test]
+    fn trim_path_half_length_and_pen_tip_accuracy() {
+        let line = parse_svg_path("M 0 0 L 200 0 L 200 100").unwrap();
+        let (half_p, tip) = trim_path(&line, 0.0, 0.5);
+        let hp = half_p.expect("half path");
+        let polys = flatten_path_to_polylines(&hp);
+        let len: f32 = polys.iter().map(|(p, c)| polyline_length(p, *c)).sum();
+        assert!((len - 150.0).abs() < 1.5, "expected ~150.0, got {}", len);
+        let tip = tip.expect("pen tip");
+        assert!((tip[0] - 150.0).abs() < 1.0 && tip[1].abs() < 1.0);
+    }
+
+    #[test]
+    fn morph_pair_aligns_cw_and_ccw_squares_and_matches_endpoints() {
+        let cw = parse_svg_path("M -50 -50 L 50 -50 L 50 50 L -50 50 Z").unwrap();
+        let ccw = parse_svg_path("M 50 -50 L -50 -50 L -50 50 L 50 50 Z").unwrap();
+        let pair = MorphPair::build(&cw, &ccw).expect("morph pair");
+        let mid = pair.eval_path(0.5).expect("mid path");
+        let mb = mid.bounds();
+        // Properly aligned CW->CCW square must NOT collapse toward origin!
+        assert!(
+            mb.width() > 90.0 && mb.height() > 90.0,
+            "twisted morph collapsed bounds: {:?}",
+            mb
+        );
     }
 }

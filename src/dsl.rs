@@ -841,6 +841,18 @@ pub enum EnvProp {
         clip_to: Option<String>,
         #[serde(default)]
         fill_rule: VectorFillRule,
+        #[serde(default)]
+        trim_start: Track<f32>,
+        #[serde(default)]
+        trim_end: Track<f32>,
+        #[serde(default)]
+        pen_tip_color: Option<String>,
+        #[serde(default)]
+        pen_tip_radius: f32,
+        #[serde(default)]
+        morph_to: Option<String>,
+        #[serde(default)]
+        morph_t: Track<f32>,
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
@@ -963,6 +975,9 @@ pub enum AnimProp {
     TiltDeg,
     FocusZ,
     Aperture,
+    TrimStart,
+    TrimEnd,
+    MorphT,
     #[serde(alias = "storm")]
     Storminess,
 }
@@ -1217,6 +1232,29 @@ pub enum BeatVerb {
         #[serde(default)]
         easing: Option<Easing>,
     },
+    DrawOn {
+        target: String,
+        #[serde(default)]
+        from: Option<f32>,
+        #[serde(default = "default_one")]
+        to: f32,
+        #[serde(default)]
+        curve: Option<CurveKind>,
+        #[serde(default)]
+        easing: Option<Easing>,
+    },
+    Morph {
+        target: String,
+        to_d: String,
+        #[serde(default)]
+        from: Option<f32>,
+        #[serde(default = "default_one")]
+        to: f32,
+        #[serde(default)]
+        curve: Option<CurveKind>,
+        #[serde(default)]
+        easing: Option<Easing>,
+    },
 }
 
 #[inline]
@@ -1253,6 +1291,8 @@ fn verb_name(verb: &BeatVerb) -> &'static str {
         BeatVerb::Hide { .. } => "hide",
         BeatVerb::Fade { .. } => "fade",
         BeatVerb::Animate { .. } => "animate",
+        BeatVerb::DrawOn { .. } => "draw_on",
+        BeatVerb::Morph { .. } => "morph",
     }
 }
 
@@ -2340,6 +2380,12 @@ pub fn compile_beatsheet_with_base_dir(
                 stroke,
                 clip_to,
                 fill_rule,
+                trim_start,
+                trim_end,
+                pen_tip_color,
+                pen_tip_radius,
+                morph_to,
+                morph_t,
                 meta,
             } => {
                 let pos = spatial.resolve(at)?;
@@ -2355,6 +2401,12 @@ pub fn compile_beatsheet_with_base_dir(
                     stroke: stroke.as_ref().map(DslStrokeSpec::to_schema),
                     clip_to: clip_to.as_ref().map(|c| id_key(c).to_string()),
                     fill_rule: *fill_rule,
+                    trim_start: trim_start.clone(),
+                    trim_end: trim_end.clone(),
+                    pen_tip_color: pen_tip_color.clone(),
+                    pen_tip_radius: *pen_tip_radius,
+                    morph_to: morph_to.clone(),
+                    morph_t: morph_t.clone(),
                     meta: meta.clone(),
                 });
             }
@@ -3314,6 +3366,64 @@ pub fn compile_beatsheet_with_base_dir(
                     meta.fade_out = fade_s;
                     meta.t_out = Some(snap_t(t_start + fade_s));
                 }
+                BeatVerb::DrawOn {
+                    target,
+                    from,
+                    to,
+                    curve,
+                    easing,
+                } => {
+                    let key = id_key(target);
+                    let c = curve
+                        .or_else(|| easing.map(Into::into))
+                        .unwrap_or(CurveKind::EaseInOut);
+                    let node = schematics
+                        .iter_mut()
+                        .find(|n| n.id() == key)
+                        .ok_or_else(|| format!("draw_on: unknown target '{}'", key))?;
+                    let SchematicNode::VectorPath { trim_end, .. } = node else {
+                        return Err(format!("draw_on: target '{}' must be a vector_path", key));
+                    };
+                    let start_v = from
+                        .unwrap_or_else(|| {
+                            if trim_end.is_empty() {
+                                0.0
+                            } else {
+                                trim_end.eval(t_start, 0.0)
+                            }
+                        })
+                        .clamp(0.0, 1.0);
+                    let end_v = (*to).clamp(0.0, 1.0);
+                    trim_end.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                    trim_end.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                }
+                BeatVerb::Morph {
+                    target,
+                    to_d,
+                    from,
+                    to,
+                    curve,
+                    easing,
+                } => {
+                    let key = id_key(target);
+                    let c = curve
+                        .or_else(|| easing.map(Into::into))
+                        .unwrap_or(CurveKind::EaseInOut);
+                    let node = schematics
+                        .iter_mut()
+                        .find(|n| n.id() == key)
+                        .ok_or_else(|| format!("morph: unknown target '{}'", key))?;
+                    let SchematicNode::VectorPath { morph_to, morph_t, .. } = node else {
+                        return Err(format!("morph: target '{}' must be a vector_path", key));
+                    };
+                    *morph_to = Some(to_d.clone());
+                    let start_v = from
+                        .unwrap_or_else(|| morph_t.eval(t_start, 0.0))
+                        .clamp(0.0, 1.0);
+                    let end_v = (*to).clamp(0.0, 1.0);
+                    morph_t.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                    morph_t.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                }
                 BeatVerb::Fade {
                     target,
                     to,
@@ -3508,6 +3618,42 @@ pub fn compile_beatsheet_with_base_dir(
                                 ));
                             }
                         }
+                    } else if matches!(
+                        *prop,
+                        AnimProp::TrimStart | AnimProp::TrimEnd | AnimProp::MorphT
+                    ) {
+                        let node = schematics
+                            .iter_mut()
+                            .find(|n| n.id() == key)
+                            .ok_or_else(|| format!("animate: unknown target '{}'", key))?;
+                        let SchematicNode::VectorPath {
+                            trim_start,
+                            trim_end,
+                            morph_t,
+                            ..
+                        } = node
+                        else {
+                            return Err(format!(
+                                "animate: property '{:?}' is only supported on vector_path targets (got '{}')",
+                                prop, key
+                            ));
+                        };
+                        let c = curve
+                            .or_else(|| easing.map(Into::into))
+                            .unwrap_or(CurveKind::EaseInOut);
+                        let (tr, def_v) = match prop {
+                            AnimProp::TrimStart => (trim_start, 0.0),
+                            AnimProp::TrimEnd => (trim_end, 1.0),
+                            _ => (morph_t, 0.0),
+                        };
+                        let start_v = match from {
+                            Some(fv) => anim_value_to_scalar(fv, key)?,
+                            None => tr.eval(t_start, def_v),
+                        }
+                        .clamp(0.0, 1.0);
+                        let end_v = anim_value_to_scalar(to, key)?.clamp(0.0, 1.0);
+                        tr.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                        tr.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
                     } else if *prop == AnimProp::Storminess {
                         let node = schematics
                             .iter_mut()

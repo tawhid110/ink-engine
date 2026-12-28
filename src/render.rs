@@ -3526,6 +3526,11 @@ fn draw_schematic_node(
             stroke,
             clip_to,
             fill_rule,
+            trim_start,
+            trim_end,
+            pen_tip_color,
+            pen_tip_radius,
+            morph_t,
             ..
         } => {
             vector::draw_vector_path(
@@ -3541,6 +3546,11 @@ fn draw_schematic_node(
                 stroke.as_ref(),
                 clip_to.as_deref(),
                 *fill_rule,
+                trim_start,
+                trim_end,
+                pen_tip_color.as_deref(),
+                *pen_tip_radius,
+                morph_t,
                 timing.real_time,
                 cam_xform,
                 xform,
@@ -4807,5 +4817,53 @@ beats:
         })
         .unwrap();
         assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
+    }
+
+    #[test]
+    fn step3_3_draw_on_morph_and_rayon_deterministic() {
+        let yaml = r##"
+title: "Draw-On & Morph"
+width: 640
+height: 360
+fps: 30
+theme: kurzgesagt_vector
+environment:
+  - kind: vector_path
+    id: sh
+    at: [320, 180]
+    d: "M -60 -60 L 60 -60 L 60 60 L -60 60 Z"
+    fill: "#38E8FF"
+    stroke: { color: "#FFFFFF", width: 4 }
+    pen_tip_color: "#FFD166"
+beats:
+  - label: "DRAW"
+    duration: 1.0
+    verbs:
+      - { verb: draw_on, target: sh, from: 0.0, to: 1.0, curve: linear }
+  - label: "MORPH"
+    duration: 1.0
+    verbs:
+      - { verb: morph, target: sh, to_d: "M 0 -75 L 75 65 L -75 65 Z", curve: ease_in_out }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        scene.validate().expect("draw_on/morph validates");
+
+        let f_mid_draw = render_single_frame_with_subtitles(&scene, 0.5, None, None);
+        let f_mid_morph = render_single_frame_with_subtitles(&scene, 1.5, None, None);
+        let f_end_morph = render_single_frame_with_subtitles(&scene, 2.0, None, None);
+        assert_ne!(f_mid_draw.data(), f_mid_morph.data());
+        assert_ne!(f_mid_morph.data(), f_end_morph.data());
+
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 43, 48, 4, None, |f, pix| {
+            if f == 45 {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(f_mid_morph.data(), rayon_hit.unwrap().as_slice());
     }
 }

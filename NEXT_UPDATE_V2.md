@@ -103,7 +103,7 @@ Copy-paste prompt template:
 | | **2.4** | Kinetic Floating Comic SFX Typography | `v2.0` | `[ ]` | 1.1, 1.2 |
 | **3** | **3.1** | Transparent RGBA PNG `sprite` Prop & Cache | `v2.0` | `[x]` | 1.1, 1.2 |
 | | **3.2** | Arbitrary Vector Paths & Multi-Stop Gradients | `v2.0` | `[x]` | 1.1 |
-| | **3.3** | Animated Stroke Draw-On & Path Morphing | `v2.0` | `[ ]` | 1.2, 3.2 |
+| | **3.3** | Animated Stroke Draw-On & Path Morphing | `v2.0` | `[x]` | 1.2, 3.2 |
 | | **3.4** | Multi-Layer SVG Asset Importer | `v2.0` | `[ ]` | 3.2, 3.3 |
 | **4** | **4.1** | Variable-Width G-Pen & Brush Rasterizer | `v2.2` | `[ ]` | 3.2 |
 | | **4.2** | Manga Screentones & Procedural Hatching | `v2.2` | `[ ]` | 3.2 |
