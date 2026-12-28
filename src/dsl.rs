@@ -333,6 +333,21 @@ fn default_stroke_width() -> f32 {
 fn default_bubble_font_size() -> f32 {
     30.0
 }
+fn default_sfx_font_size() -> f32 {
+    96.0
+}
+fn default_sfx_fill() -> String {
+    "#FFD166".to_string()
+}
+fn default_sfx_outline() -> String {
+    "#0D1020".to_string()
+}
+fn default_sfx_jitter() -> f32 {
+    0.15
+}
+fn default_sfx_shake() -> f32 {
+    10.0
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -883,6 +898,35 @@ pub enum EnvProp {
         bg_color: Option<String>,
         #[serde(default = "default_bubble_font_size")]
         font_size: f32,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    SfxText {
+        id: String,
+        at: AnchorRef,
+        text: String,
+        #[serde(default = "default_sfx_font_size")]
+        font_size: f32,
+        #[serde(default)]
+        tilt_deg: f32,
+        #[serde(default)]
+        arc_bend: f32,
+        #[serde(default = "default_sfx_fill")]
+        fill_color: String,
+        #[serde(default)]
+        fill_color_bottom: Option<String>,
+        #[serde(default = "default_sfx_outline")]
+        outline_color: String,
+        #[serde(default)]
+        inner_outline_color: Option<String>,
+        #[serde(default = "default_sfx_jitter")]
+        jitter: f32,
+        #[serde(default = "default_sfx_shake")]
+        shake_amp: f32,
+        #[serde(default = "default_true")]
+        scale_pop: bool,
+        #[serde(default)]
+        seed: u64,
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
@@ -2516,6 +2560,44 @@ pub fn compile_beatsheet_with_base_dir(
                     style_color: style_color.clone(),
                     bg_color: bg_color.clone(),
                     font_size: *font_size,
+                    meta: meta.clone(),
+                });
+            }
+            EnvProp::SfxText {
+                id,
+                at,
+                text,
+                font_size,
+                tilt_deg,
+                arc_bend,
+                fill_color,
+                fill_color_bottom,
+                outline_color,
+                inner_outline_color,
+                jitter,
+                shake_amp,
+                scale_pop,
+                seed,
+                meta,
+            } => {
+                let pos = spatial.resolve(at)?;
+                let key = id_key(id).to_string();
+                spatial.entity_pos.insert(key.clone(), pos);
+                schematics.push(SchematicNode::SfxText {
+                    id: key,
+                    at: pos,
+                    text: text.clone(),
+                    font_size: *font_size,
+                    tilt_deg: *tilt_deg,
+                    arc_bend: *arc_bend,
+                    fill_color: fill_color.clone(),
+                    fill_color_bottom: fill_color_bottom.clone(),
+                    outline_color: outline_color.clone(),
+                    inner_outline_color: inner_outline_color.clone(),
+                    jitter: *jitter,
+                    shake_amp: *shake_amp,
+                    scale_pop: *scale_pop,
+                    seed: *seed,
                     meta: meta.clone(),
                 });
             }

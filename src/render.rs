@@ -3615,6 +3615,44 @@ fn draw_schematic_node(
                 xform,
             );
         }
+        SchematicNode::SfxText {
+            at,
+            text: body_text,
+            font_size,
+            tilt_deg,
+            arc_bend,
+            fill_color,
+            fill_color_bottom,
+            outline_color,
+            inner_outline_color,
+            jitter,
+            shake_amp,
+            scale_pop,
+            seed,
+            meta,
+            ..
+        } => {
+            manhwa::draw_sfx_text(
+                pixmap,
+                text,
+                *at,
+                body_text,
+                *font_size,
+                *tilt_deg,
+                *arc_bend,
+                fill_color,
+                fill_color_bottom.as_deref(),
+                outline_color,
+                inner_outline_color.as_deref(),
+                *jitter,
+                *shake_amp,
+                *scale_pop,
+                meta,
+                *seed ^ (idx as u64 + 17),
+                timing.real_time,
+                xform,
+            );
+        }
     }
 }
 
@@ -4902,5 +4940,50 @@ beats:
         })
         .unwrap();
         assert_eq!(f_mid.data(), rayon_hit.unwrap().as_slice());
+    }
+
+    #[test]
+    fn step2_4_sfx_text_bloom_and_rayon_deterministic() {
+        let yaml = r##"
+title: "Kinetic SFX QA"
+width: 640
+height: 360
+fps: 30
+theme: tinted_engraving
+postfx:
+  bloom: { enabled: true, threshold: 0.65, intensity: 0.5, radius: 1.0 }
+environment:
+  - kind: sfx_text
+    id: sfx1
+    at: [320, 180]
+    text: "CRACK!"
+    font_size: 72
+    tilt_deg: -14
+    arc_bend: 0.25
+    fill_color: "#FFD166"
+    fill_color_bottom: "#FF3B7F"
+    outline_color: "#0D1020"
+    inner_outline_color: "#FFFFFF"
+    emissive: 0.5
+    t_in: 0.0
+    t_out: 1.5
+beats:
+  - { label: "HIT", duration: 1.5, verbs: [] }
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        scene.validate().expect("sfx_text validates");
+
+        let single = render_single_frame_with_subtitles(&scene, 0.5, None, None);
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 13, 18, 4, None, |f, pix| {
+            if f == 15 {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
     }
 }

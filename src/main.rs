@@ -97,6 +97,8 @@ struct SrtArgs {
     srt: Option<PathBuf>,
     #[arg(long)]
     font_bn: Option<PathBuf>,
+    #[arg(long)]
+    font_cjk: Option<PathBuf>,
     #[arg(long, default_value_t = 1.0)]
     srt_scale: f32,
     #[arg(long, value_enum, default_value_t = CliSrtStyle::Pill)]
@@ -237,6 +239,9 @@ fn load_and_validate(path: &Path) -> Result<Scene, String> {
 fn load_optional_subtitles(srt_args: &SrtArgs) -> Result<Option<SubtitleTrack>, String> {
     if let Some(bn) = &srt_args.font_bn {
         text::set_bangla_font_override(bn.clone());
+    }
+    if let Some(cjk) = &srt_args.font_cjk {
+        text::set_cjk_font_override(cjk.clone());
     }
     let style_cfg = build_subtitle_style_config(srt_args)?;
     match &srt_args.srt {
@@ -757,6 +762,9 @@ fn main() {
         } => {
             if let Some(bn) = &srt_args.font_bn {
                 text::set_bangla_font_override(bn.clone());
+            }
+            if let Some(cjk) = &srt_args.font_cjk {
+                text::set_cjk_font_override(cjk.clone());
             }
             build_subtitle_style_config(&srt_args).and_then(|srt_style| {
                 preview::run_preview(preview::PreviewOptions {

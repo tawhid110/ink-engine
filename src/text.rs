@@ -23,6 +23,7 @@ impl FontStyle {
 }
 
 const BANGLA_SLOT: u8 = 3;
+const CJK_SLOT: u8 = 4;
 
 struct LatinFontSet {
     fonts: [Option<Font>; 3],
@@ -37,11 +38,58 @@ struct BanglaFont {
 static LATIN_FONTS: OnceLock<LatinFontSet> = OnceLock::new();
 static BANGLA_FONT_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 static BANGLA_FONT: OnceLock<Option<BanglaFont>> = OnceLock::new();
+static CJK_FONT_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+static CJK_FONT: OnceLock<Option<Font>> = OnceLock::new();
 
 /// Sets an optional custom TTF/TTC font path for Bangla Unicode shaping.
 /// Must be called before the first Bangla text measurement/draw.
 pub fn set_bangla_font_override(path: PathBuf) {
     let _ = BANGLA_FONT_OVERRIDE.set(path);
+}
+
+/// Sets an optional custom TTF/TTC font path for Japanese/Korean/Chinese SFX glyphs.
+pub fn set_cjk_font_override(path: PathBuf) {
+    let _ = CJK_FONT_OVERRIDE.set(path);
+}
+
+fn cjk_font() -> Option<&'static Font> {
+    CJK_FONT
+        .get_or_init(|| {
+            if let Some(path) = CJK_FONT_OVERRIDE.get() {
+                if let Ok(bytes) = fs::read(path) {
+                    if let Ok(f) = Font::from_bytes(bytes, FontSettings { collection_index: 0, ..FontSettings::default() }) {
+                        return Some(f);
+                    }
+                }
+            }
+            for path in &[
+                r"C:\Windows\Fonts\YuGothB.ttc",
+                r"C:\Windows\Fonts\malgunbd.ttf",
+                r"C:\Windows\Fonts\msyhbd.ttc",
+                r"C:\Windows\Fonts\msgothic.ttc",
+                r"C:\Windows\Fonts\meiryob.ttc",
+            ] {
+                if let Ok(bytes) = fs::read(path) {
+                    if let Ok(f) = Font::from_bytes(bytes, FontSettings { collection_index: 0, ..FontSettings::default() }) {
+                        return Some(f);
+                    }
+                }
+            }
+            None
+        })
+        .as_ref()
+}
+
+#[inline]
+pub fn is_cjk_char(ch: char) -> bool {
+    matches!(ch,
+        '\u{3000}'..='\u{303F}' | // CJK punctuation
+        '\u{3040}'..='\u{30FF}' | // Hiragana + Katakana
+        '\u{3400}'..='\u{4DBF}' | // CJK Ext A
+        '\u{4E00}'..='\u{9FFF}' | // CJK Unified
+        '\u{AC00}'..='\u{D7AF}' | // Hangul Syllables
+        '\u{FF00}'..='\u{FFEF}'   // Fullwidth forms
+    )
 }
 
 fn load_first_font(candidates: &[&str]) -> Option<Font> {
@@ -256,6 +304,8 @@ impl TextRenderer {
         if !self.cache.contains_key(&key) {
             let font = if font_slot == BANGLA_SLOT {
                 &bangla_font()?.font
+            } else if font_slot == CJK_SLOT {
+                cjk_font()?
             } else {
                 latin_fonts().fonts[font_slot as usize].as_ref()?
             };
@@ -303,13 +353,30 @@ impl TextRenderer {
                 }
             }
 
-            // Latin run (or fallback if Bangla font unavailable).
-            if let Some(font) = latin_fonts().fonts[latin_slot as usize].as_ref() {
-                let px_f = px_int as f32;
-                let mut prev_ch: Option<char> = None;
-                for ch in slice.chars() {
+            // Latin / CJK run (routes CJK codepoints to system/override CJK font when available).
+            let px_f = px_int as f32;
+            let mut prev_latin: Option<char> = None;
+            for ch in slice.chars() {
+                if is_cjk_char(ch) {
+                    if let Some(cf) = cjk_font() {
+                        let gid = cf.lookup_glyph_index(ch);
+                        if gid != 0 {
+                            let metrics = cf.metrics_indexed(gid, px_f);
+                            out.push(PositionedGlyph {
+                                font_slot: CJK_SLOT,
+                                glyph_id: gid,
+                                x_offset: 0.0,
+                                y_offset: 0.0,
+                                x_advance: metrics.advance_width,
+                            });
+                            prev_latin = None;
+                            continue;
+                        }
+                    }
+                }
+                if let Some(font) = latin_fonts().fonts[latin_slot as usize].as_ref() {
                     let gid = font.lookup_glyph_index(ch);
-                    let kern = prev_ch
+                    let kern = prev_latin
                         .and_then(|p| font.horizontal_kern(p, ch, px_f))
                         .unwrap_or(0.0);
                     let metrics = font.metrics_indexed(gid, px_f);
@@ -325,7 +392,7 @@ impl TextRenderer {
                         y_offset: 0.0,
                         x_advance: metrics.advance_width,
                     });
-                    prev_ch = Some(ch);
+                    prev_latin = Some(ch);
                 }
             }
         }
@@ -568,6 +635,135 @@ impl TextRenderer {
             shadow_offset,
             None,
         );
+    }
+
+    /// Rasterizes a single glyph or shaped Bangla word cluster into a tight premultiplied `Pixmap`
+    /// with 3-layer comic ink stacking: outer stroke (`0.16 * px`), optional inner rim (`0.08 * px`),
+    /// and solid or vertical-gradient fill. Returns `(pixmap, center_x, center_y)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rasterize_sfx_cluster(
+        &mut self,
+        cluster: &str,
+        px: f32,
+        fill_top: Color,
+        fill_bottom: Option<Color>,
+        outline_col: Color,
+        inner_col: Option<Color>,
+    ) -> Option<(Pixmap, f32, f32)> {
+        let px_int = Self::quantize_px(px);
+        let px_f = px_int as f32;
+        let glyphs = self.shape_text_runs(FontStyle::Bold, cluster, px_int);
+        if glyphs.is_empty() {
+            return None;
+        }
+        let adv_w: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+        let outer_w = (px_f * 0.16).max(2.0);
+        let inner_w = (px_f * 0.08).max(1.0);
+        let pad = (outer_w + px_f * 0.25).ceil() as u32;
+        let w = (adv_w.ceil() as u32 + pad * 2).max(16);
+        let h = ((px_f * 1.38).ceil() as u32 + pad * 2).max(16);
+        let mut pm = Pixmap::new(w, h)?;
+
+        let origin_x = pad as f32;
+        let baseline_y = pad as f32 + px_f * 0.94;
+        let tau = std::f32::consts::TAU;
+
+        // 1. Outer bold comic ink stroke (16 radial stamps)
+        for k in 0..16 {
+            let ang = k as f32 * (tau / 16.0);
+            self.blit_positioned_glyphs(
+                &mut pm,
+                &glyphs,
+                origin_x + ang.cos() * outer_w,
+                baseline_y + ang.sin() * outer_w,
+                px_int,
+                outline_col,
+                None,
+            );
+        }
+        // Fill stroke core so sharp corners never pinhole
+        for k in 0..8 {
+            let ang = k as f32 * (tau / 8.0);
+            self.blit_positioned_glyphs(
+                &mut pm,
+                &glyphs,
+                origin_x + ang.cos() * outer_w * 0.55,
+                baseline_y + ang.sin() * outer_w * 0.55,
+                px_int,
+                outline_col,
+                None,
+            );
+        }
+
+        // 2. Optional inner highlight rim
+        if let Some(ic) = inner_col {
+            for k in 0..12 {
+                let ang = k as f32 * (tau / 12.0);
+                self.blit_positioned_glyphs(
+                    &mut pm,
+                    &glyphs,
+                    origin_x + ang.cos() * inner_w,
+                    baseline_y + ang.sin() * inner_w,
+                    px_int,
+                    ic,
+                    None,
+                );
+            }
+        }
+
+        // 3. Foreground fill (solid or vertical linear gradient)
+        if let Some(fb) = fill_bottom {
+            let mut mask_pm = Pixmap::new(w, h)?;
+            self.blit_positioned_glyphs(
+                &mut mask_pm,
+                &glyphs,
+                origin_x,
+                baseline_y,
+                px_int,
+                Color::WHITE,
+                None,
+            );
+            let y_top = (baseline_y - px_f * 0.85).max(0.0);
+            let y_bot = (baseline_y + px_f * 0.15).min(h as f32);
+            let span = (y_bot - y_top).max(1.0);
+            let dst = pm.data_mut();
+            let src = mask_pm.data();
+            for y in 0..h {
+                let u = ((y as f32 - y_top) / span).clamp(0.0, 1.0);
+                let cr = fill_top.red() + (fb.red() - fill_top.red()) * u;
+                let cg = fill_top.green() + (fb.green() - fill_top.green()) * u;
+                let cb = fill_top.blue() + (fb.blue() - fill_top.blue()) * u;
+                let ca = fill_top.alpha() + (fb.alpha() - fill_top.alpha()) * u;
+                let row = (y * w * 4) as usize;
+                for x in 0..w {
+                    let idx = row + (x * 4) as usize;
+                    let sa = (src[idx + 3] as f32 / 255.0) * ca;
+                    if sa <= 1e-4 {
+                        continue;
+                    }
+                    let inv = 1.0 - sa;
+                    let da = dst[idx + 3] as f32 / 255.0;
+                    dst[idx] = ((cr * sa + (dst[idx] as f32 / 255.0) * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    dst[idx + 1] = ((cg * sa + (dst[idx + 1] as f32 / 255.0) * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    dst[idx + 2] = ((cb * sa + (dst[idx + 2] as f32 / 255.0) * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    dst[idx + 3] = ((sa + da * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+            }
+        } else {
+            self.blit_positioned_glyphs(
+                &mut pm,
+                &glyphs,
+                origin_x,
+                baseline_y,
+                px_int,
+                fill_top,
+                None,
+            );
+        }
+
+        let cx = origin_x + adv_w * 0.5;
+        let cy = baseline_y - px_f * 0.34;
+        Some((pm, cx, cy))
     }
 
     /// Returns the optical baseline offset downward from vertical center `(cy)` matching `draw_text_centered`.

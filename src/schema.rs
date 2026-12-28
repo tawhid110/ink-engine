@@ -1239,6 +1239,21 @@ fn default_stroke_width() -> f32 {
 fn default_bubble_font_size() -> f32 {
     30.0
 }
+fn default_sfx_font_size() -> f32 {
+    96.0
+}
+fn default_sfx_fill() -> String {
+    "#FFD166".to_string()
+}
+fn default_sfx_outline() -> String {
+    "#0D1020".to_string()
+}
+fn default_sfx_jitter() -> f32 {
+    0.15
+}
+fn default_sfx_shake() -> f32 {
+    10.0
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1740,6 +1755,35 @@ pub enum SchematicNode {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    SfxText {
+        id: String,
+        at: [f32; 2],
+        text: String,
+        #[serde(default = "default_sfx_font_size")]
+        font_size: f32,
+        #[serde(default)]
+        tilt_deg: f32,
+        #[serde(default)]
+        arc_bend: f32,
+        #[serde(default = "default_sfx_fill")]
+        fill_color: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill_color_bottom: Option<String>,
+        #[serde(default = "default_sfx_outline")]
+        outline_color: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inner_outline_color: Option<String>,
+        #[serde(default = "default_sfx_jitter")]
+        jitter: f32,
+        #[serde(default = "default_sfx_shake")]
+        shake_amp: f32,
+        #[serde(default = "default_true")]
+        scale_pop: bool,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
 }
 
 impl SchematicNode {
@@ -1767,7 +1811,8 @@ impl SchematicNode {
             | SchematicNode::Rain { id, .. }
             | SchematicNode::Sakura { id, .. }
             | SchematicNode::VectorPath { id, .. }
-            | SchematicNode::SpeechBubble { id, .. } => id.as_str(),
+            | SchematicNode::SpeechBubble { id, .. }
+            | SchematicNode::SfxText { id, .. } => id.as_str(),
         }
     }
 
@@ -1795,7 +1840,8 @@ impl SchematicNode {
             | SchematicNode::Rain { meta, .. }
             | SchematicNode::Sakura { meta, .. }
             | SchematicNode::VectorPath { meta, .. }
-            | SchematicNode::SpeechBubble { meta, .. } => meta,
+            | SchematicNode::SpeechBubble { meta, .. }
+            | SchematicNode::SfxText { meta, .. } => meta,
         }
     }
 
@@ -1823,7 +1869,8 @@ impl SchematicNode {
             | SchematicNode::Rain { meta, .. }
             | SchematicNode::Sakura { meta, .. }
             | SchematicNode::VectorPath { meta, .. }
-            | SchematicNode::SpeechBubble { meta, .. } => meta,
+            | SchematicNode::SpeechBubble { meta, .. }
+            | SchematicNode::SfxText { meta, .. } => meta,
         }
     }
 
@@ -1839,7 +1886,8 @@ impl SchematicNode {
             | SchematicNode::ParticleEmitter { center, .. }
             | SchematicNode::AttractorSwarm { center, .. }
             | SchematicNode::VectorPath { at: center, .. }
-            | SchematicNode::SpeechBubble { at: center, .. } => *center,
+            | SchematicNode::SpeechBubble { at: center, .. }
+            | SchematicNode::SfxText { at: center, .. } => *center,
             SchematicNode::StormClouds { .. }
             | SchematicNode::Rain { .. }
             | SchematicNode::Sakura { .. } => [0.0, 0.0],
@@ -2884,6 +2932,47 @@ impl Scene {
                     if let Some(bc) = bg_color {
                         if let Err(e) = crate::subtitles::parse_subtitle_color(bc) {
                             errs.push(format!("{}: invalid bg_color '{}' ({})", lbl, bc, e));
+                        }
+                    }
+                }
+                SchematicNode::SfxText {
+                    id,
+                    at,
+                    font_size,
+                    tilt_deg,
+                    arc_bend,
+                    fill_color,
+                    fill_color_bottom,
+                    outline_color,
+                    inner_outline_color,
+                    jitter,
+                    shake_amp,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] sfx_text '{}'", i, id);
+                    if !at[0].is_finite() || !at[1].is_finite() {
+                        errs.push(format!("{}: at must be finite", lbl));
+                    }
+                    if !font_size.is_finite() || !(8.0..=400.0).contains(font_size) {
+                        errs.push(format!("{}: font_size must be in 8.0..=400.0 (got {})", lbl, font_size));
+                    }
+                    if !tilt_deg.is_finite() || !arc_bend.is_finite() || !jitter.is_finite() || !shake_amp.is_finite() {
+                        errs.push(format!("{}: tilt_deg/arc_bend/jitter/shake_amp must be finite", lbl));
+                    }
+                    if let Err(e) = crate::vector::resolve_paint_color(fill_color) {
+                        errs.push(format!("{}: invalid fill_color '{}' ({})", lbl, fill_color, e));
+                    }
+                    if let Some(fb) = fill_color_bottom {
+                        if let Err(e) = crate::vector::resolve_paint_color(fb) {
+                            errs.push(format!("{}: invalid fill_color_bottom '{}' ({})", lbl, fb, e));
+                        }
+                    }
+                    if let Err(e) = crate::vector::resolve_paint_color(outline_color) {
+                        errs.push(format!("{}: invalid outline_color '{}' ({})", lbl, outline_color, e));
+                    }
+                    if let Some(ic) = inner_outline_color {
+                        if let Err(e) = crate::vector::resolve_paint_color(ic) {
+                            errs.push(format!("{}: invalid inner_outline_color '{}' ({})", lbl, ic, e));
                         }
                     }
                 }

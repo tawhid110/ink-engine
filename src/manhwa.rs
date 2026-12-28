@@ -6,14 +6,14 @@
 //! zero interior seams along tail roots and scalloped cloud lobes.
 
 use crate::ink::ThemeConfig;
-use crate::noise::hash_2d;
+use crate::noise::{fbm_1d, hash_2d};
 use crate::schema::{BubbleVariant, LayerMeta, Theme};
 use crate::subtitles::parse_subtitle_color;
-use crate::text::{FontStyle, TextRenderer};
+use crate::text::{contains_bangla, FontStyle, TextRenderer};
 use std::f32::consts::{PI, TAU};
 use tiny_skia::{
-    Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke,
-    StrokeDash, Transform,
+    Color, FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap,
+    PixmapPaint, Rect, Stroke, StrokeDash, Transform,
 };
 
 #[inline]
@@ -567,9 +567,198 @@ pub fn draw_speech_bubble(
     }
 }
 
+/// Evaluates a point `(dx, dy)` and tangent angle in radians along a quadratic baseline arc
+/// spanning `total_w` centered at `(0, 0)`. `arc_bend == 0.0` produces an exact straight line.
+pub fn baseline_arc_point_and_angle(u: f32, total_w: f32, arc_bend: f32) -> ([f32; 2], f32) {
+    let uc = u.clamp(0.0, 1.0);
+    let x = (uc - 0.5) * total_w;
+    if arc_bend.abs() < 1e-5 {
+        return ([x, 0.0], 0.0);
+    }
+    // Quadratic Bezier control height so peak arch at u=0.5 is `-arc_bend * total_w * 0.25`
+    let h = -arc_bend * total_w * 0.5;
+    let y = 2.0 * (1.0 - uc) * uc * h;
+    let dx = total_w.max(1e-3);
+    let dy = 2.0 * (1.0 - 2.0 * uc) * h;
+    ([x, y], dy.atan2(dx))
+}
+
+fn split_sfx_pieces(text: &str) -> Vec<String> {
+    if contains_bangla(text) {
+        // Keep shaped Bangla words intact so conjuncts & vowel signs never break apart.
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        let mut cur_bn = false;
+        for ch in text.chars() {
+            let bn = ('\u{0980}'..='\u{09FF}').contains(&ch)
+                || matches!(ch, '\u{200C}' | '\u{200D}');
+            if bn {
+                if !cur.is_empty() && !cur_bn {
+                    out.push(std::mem::take(&mut cur));
+                }
+                cur.push(ch);
+                cur_bn = true;
+            } else {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                out.push(ch.to_string());
+                cur_bn = false;
+            }
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+        out
+    } else {
+        text.chars().map(|c| c.to_string()).collect()
+    }
+}
+
+/// Renders explosive tilted, arc-warped, shaking kinetic comic SFX typography with
+/// 3-layer ink stacking, slam-in overshoot (`0.08s`), decaying FBM tremor (`0.35s`),
+/// and crisp exit fade (`0.15s` before `t_out`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_sfx_text(
+    pixmap: &mut Pixmap,
+    text_renderer: &mut TextRenderer,
+    at: [f32; 2],
+    text: &str,
+    font_size: f32,
+    tilt_deg: f32,
+    arc_bend: f32,
+    fill_color: &str,
+    fill_color_bottom: Option<&str>,
+    outline_color: &str,
+    inner_outline_color: Option<&str>,
+    jitter: f32,
+    shake_amp: f32,
+    scale_pop: bool,
+    meta: &LayerMeta,
+    seed: u64,
+    t: f32,
+    xform: Transform,
+) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let fill_top = crate::vector::resolve_paint_color(fill_color)
+        .unwrap_or_else(|_| Color::from_rgba8(255, 209, 102, 255));
+    let fill_bot = fill_color_bottom.and_then(|s| crate::vector::resolve_paint_color(s).ok());
+    let outline_col = crate::vector::resolve_paint_color(outline_color)
+        .unwrap_or_else(|_| Color::from_rgba8(13, 16, 32, 255));
+    let inner_col = inner_outline_color.and_then(|s| crate::vector::resolve_paint_color(s).ok());
+
+    let elapsed = meta.t_in.map(|tin| (t - tin).max(0.0)).unwrap_or(1.0);
+    let pop_scale = if scale_pop && meta.t_in.is_some() {
+        if elapsed < 0.08 {
+            let u = smoothstep(elapsed / 0.08);
+            1.90 - u * 0.94 // 1.90 -> 0.96
+        } else if elapsed < 0.16 {
+            let u = smoothstep((elapsed - 0.08) / 0.08);
+            0.96 + u * 0.04 // 0.96 -> 1.00
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+
+    let (shake_x, shake_y) = if shake_amp > 0.01 && meta.t_in.is_some() && elapsed < 0.35 {
+        let env = (1.0 - elapsed / 0.35).powi(2);
+        let sx = fbm_1d(elapsed * 42.0, 2, seed ^ 0xA1B2) * shake_amp * env;
+        let sy = fbm_1d(elapsed * 42.0 + 17.0, 2, seed ^ 0xC3D4) * shake_amp * env;
+        (sx, sy)
+    } else {
+        (0.0, 0.0)
+    };
+
+    let exit_opacity = if let Some(tout) = meta.t_out {
+        let rem = tout - t;
+        if rem < 0.15 && rem > 0.0 {
+            smoothstep(rem / 0.15)
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+    if exit_opacity <= 1e-3 {
+        return;
+    }
+
+    let pieces = split_sfx_pieces(text);
+    if pieces.is_empty() {
+        return;
+    }
+    let font_px = font_size.clamp(12.0, 260.0);
+    let mut advs = Vec::with_capacity(pieces.len());
+    let mut total_w = 0.0f32;
+    for p in &pieces {
+        let (pw, _) = text_renderer.measure_text(FontStyle::Bold, p, font_px);
+        let w = pw.max(font_px * 0.22);
+        advs.push(w);
+        total_w += w;
+    }
+
+    let base_xf = xform
+        .pre_concat(Transform::from_translate(at[0] + shake_x, at[1] + shake_y))
+        .pre_rotate(tilt_deg)
+        .pre_scale(pop_scale, pop_scale);
+
+    let paint = PixmapPaint {
+        opacity: exit_opacity,
+        blend_mode: tiny_skia::BlendMode::SourceOver,
+        quality: FilterQuality::Bilinear,
+    };
+
+    let mut cursor_x = 0.0f32;
+    for (idx, piece) in pieces.iter().enumerate() {
+        let adv = advs[idx];
+        let u = ((cursor_x + adv * 0.5) / total_w.max(1.0)).clamp(0.0, 1.0);
+        cursor_x += adv;
+        if piece.trim().is_empty() {
+            continue;
+        }
+        let ([ax, ay], tangent_rad) = baseline_arc_point_and_angle(u, total_w, arc_bend);
+        let j_ang = (hash_u01(idx as u32, 31, seed) * 2.0 - 1.0) * jitter * 28.0;
+        let j_y = (hash_u01(idx as u32, 53, seed) * 2.0 - 1.0) * jitter * font_px * 0.22;
+        let j_s = 1.0 + (hash_u01(idx as u32, 71, seed) * 2.0 - 1.0) * jitter * 0.14;
+
+        if let Some((cluster_pm, cx, cy)) = text_renderer.rasterize_sfx_cluster(
+            piece,
+            font_px,
+            fill_top,
+            fill_bot,
+            outline_col,
+            inner_col,
+        ) {
+            let g_xf = base_xf
+                .pre_concat(Transform::from_translate(ax, ay + j_y))
+                .pre_rotate(tangent_rad.to_degrees() + j_ang)
+                .pre_scale(j_s, j_s)
+                .pre_translate(-cx, -cy);
+            pixmap.draw_pixmap(0, 0, cluster_pm.as_ref(), &paint, g_xf, None);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baseline_arc_straight_when_zero_and_symmetric_when_bent() {
+        let ([x0, y0], a0) = baseline_arc_point_and_angle(0.5, 400.0, 0.0);
+        assert!(x0.abs() < 1e-4 && y0.abs() < 1e-4 && a0.abs() < 1e-4);
+
+        let ([xl, yl], al) = baseline_arc_point_and_angle(0.2, 400.0, 0.3);
+        let ([xr, yr], ar) = baseline_arc_point_and_angle(0.8, 400.0, 0.3);
+        assert!((xl + xr).abs() < 1e-3);
+        assert!((yl - yr).abs() < 1e-3);
+        assert!((al + ar).abs() < 1e-3);
+        assert!(yl < -10.0, "positive arc_bend should arch upward");
+    }
 
     #[test]
     fn perimeter_tail_anchor_valid_in_all_four_quadrants() {
