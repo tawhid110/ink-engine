@@ -96,7 +96,7 @@ Copy-paste prompt template:
 | **1** | **1.1** | Layer Lifecycle, Z-Order & Blend Modes | `v2.0` | `[x]` | — |
 | | **1.2** | Generic Keyframe Animation Tracks | `v2.0` | `[x]` | 1.1 |
 | | **1.3** | Multi-Scene Cuts & Transitions | `v2.0` | `[x]` | 1.1, 1.2 |
-| | **1.4** | True 2.5D Perspective Camera Rig | `v2.0` | `[ ]` | 1.2, 1.3 |
+| | **1.4** | True 2.5D Perspective Camera Rig | `v2.0` | `[x]` | 1.2, 1.3 |
 | **2** | **2.1** | Big Mobile Shorts Subtitles & Styles | `v2.0` | `[x]` | — |
 | | **2.2** | Word-Level Karaoke Highlighting | `v2.0` | `[x]` | 2.1 |
 | | **2.3** | Manga & Manhwa Speech Bubbles | `v2.0` | `[x]` | 1.1 |

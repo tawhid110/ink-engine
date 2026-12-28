@@ -490,17 +490,21 @@ fn render_single_scene_into_pixmap(
         pf.clear_emissive();
     }
 
-    let mut cam_xform = Transform::from_translate(
-        out_w as f32 * 0.5 + cam.shake_offset.x * res_scale,
-        out_h as f32 * 0.5 + cam.shake_offset.y * res_scale,
-    );
-    if cam.roll_rad.abs() > 1e-5 {
-        cam_xform = cam_xform.pre_rotate(cam.roll_rad.to_degrees());
-    }
-    cam_xform = cam_xform
-        .pre_scale(cam.zoom * res_scale, cam.zoom * res_scale)
-        .pre_translate(-cam.target.x, -cam.target.y);
-
+    let scene_h_f = scene.height as f32;
+    let cam_xform_for_z = |layer_z: f32| -> Transform {
+        let p_scale = crate::physics::perspective_layer_scale(&cam, layer_z, scene_h_f);
+        let mut xf = Transform::from_translate(
+            out_w as f32 * 0.5 + cam.shake_offset.x * res_scale * p_scale,
+            out_h as f32 * 0.5 + cam.shake_offset.y * res_scale * p_scale,
+        );
+        let total_roll = cam.roll_rad.to_degrees() + cam.tilt_deg;
+        if total_roll.abs() > 1e-5 {
+            xf = xf.pre_rotate(total_roll);
+        }
+        xf.pre_scale(cam.zoom * res_scale * p_scale, cam.zoom * res_scale * p_scale)
+            .pre_translate(-cam.target.x, -cam.target.y)
+    };
+    let cam_xform = cam_xform_for_z(0.0);
     let glow_xform = Transform::from_scale(0.5, 0.5).pre_concat(cam_xform);
 
     // Pre-evaluate deterministic actor VFX once per frame (pure function of scene/real_time)
@@ -596,8 +600,10 @@ fn render_single_scene_into_pixmap(
                 let alpha = meta.effective_alpha(timing.real_time);
                 let emissive = meta.effective_emissive(timing.real_time);
                 let local_xf = entity_local_transform(meta, node.anchor_origin(), timing.real_time);
-                let ixf = cam_xform.pre_concat(local_xf);
-                let igxf = glow_xform.pre_concat(local_xf);
+                let z_cam = cam_xform_for_z(meta.z);
+                let z_glow = Transform::from_scale(0.5, 0.5).pre_concat(z_cam);
+                let ixf = z_cam.pre_concat(local_xf);
+                let igxf = z_glow.pre_concat(local_xf);
                 let suppress_legacy_glow = bloom_active && emissive > 1e-3;
                 let used_layer_scratch = meta.blend_mode != BlendMode2D::Normal || alpha < 0.999;
                 draw_with_layer_meta(pixmap, scratch, alpha, meta.blend_mode, |dst, sc, allow_glow| {
@@ -625,7 +631,7 @@ fn render_single_scene_into_pixmap(
                         scene_fps,
                         &sc.cfg,
                         boil_step,
-                        cam_xform,
+                        z_cam,
                         ixf,
                         igxf,
                     );
@@ -685,8 +691,10 @@ fn render_single_scene_into_pixmap(
                 let alpha = agent.meta.effective_alpha(timing.real_time);
                 let emissive = agent.meta.effective_emissive(timing.real_time);
                 let local_xf = entity_local_transform(&agent.meta, agent.pos, timing.real_time);
-                let ixf = cam_xform.pre_concat(local_xf);
-                let igxf = glow_xform.pre_concat(local_xf);
+                let z_cam = cam_xform_for_z(agent.meta.z);
+                let z_glow = Transform::from_scale(0.5, 0.5).pre_concat(z_cam);
+                let ixf = z_cam.pre_concat(local_xf);
+                let igxf = z_glow.pre_concat(local_xf);
                 draw_with_layer_meta(
                     pixmap,
                     scratch,
@@ -746,8 +754,10 @@ fn render_single_scene_into_pixmap(
                 let emissive = actor.meta.effective_emissive(timing.real_time);
                 let local_xf =
                     entity_local_transform(&actor.meta, actor.base_pos, timing.real_time);
-                let ixf = cam_xform.pre_concat(local_xf);
-                let igxf = glow_xform.pre_concat(local_xf);
+                let z_cam = cam_xform_for_z(actor.meta.z);
+                let z_glow = Transform::from_scale(0.5, 0.5).pre_concat(z_cam);
+                let ixf = z_cam.pre_concat(local_xf);
+                let igxf = z_glow.pre_concat(local_xf);
                 draw_with_layer_meta(
                     pixmap,
                     scratch,
@@ -4762,5 +4772,40 @@ beats:
         .unwrap();
         let single_22 = render_single_frame_with_subtitles(&scene, 22.0 / 30.0, None, None);
         assert_eq!(single_22.data(), rayon_hit.unwrap().as_slice());
+    }
+
+    #[test]
+    fn step1_4_perspective_camera_tilt_and_rayon_deterministic() {
+        let yaml = r##"
+title: "2.5D Perspective Rig"
+width: 640
+height: 360
+fps: 30
+theme: kurzgesagt_vector
+environment:
+  - { kind: chamber, id: bg, at: [200, 180], width: 100, height: 140, color: cyan, z: 360, z_index: -2 }
+  - { kind: membrane_orb, id: mid, at: [320, 180], radius: 48, color: amber, z: 0 }
+  - { kind: vector_path, id: fg, at: [440, 180], d: "M -30 -30 H 30 V 30 H -30 Z", fill: "#FF3B7F", z: -180, z_index: 3 }
+beats:
+  - label: "TILT"
+    duration: 1.0
+    camera: { fov_deg: 52, cam_z: -160, tilt_deg: -8.0, focus_z: 0, transition: 0.8 }
+    verbs: []
+"##;
+        let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        scene.validate().expect("2.5D scene validates");
+
+        let single = render_single_frame_with_subtitles(&scene, 0.5, None, None);
+        let clock = TimelineClock::build(&scene);
+        let mut rayon_hit: Option<Vec<u8>> = None;
+        render_frames(&scene, &clock, None, 13, 18, 4, None, |f, pix| {
+            if f == 15 {
+                rayon_hit = Some(pix.data().to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(single.data(), rayon_hit.unwrap().as_slice());
     }
 }

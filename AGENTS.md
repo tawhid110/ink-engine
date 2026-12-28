@@ -106,7 +106,7 @@ Any position field accepts `[x, y]`, `"anchor_name"`, `"anchor_name + [dx, dy]"`
 
 - **Camera Directives:**
   - Presets (case-insensitive, `-`/space normalized to `_`): `wide` (`0.90x`, `1.0s`), `push_in` (`1.18x`, `1.0s`), `impact_shake` (`1.12x`, FBM trauma shake `16.0`, `0.3s`), `follow(@entity_id)` (`1.14x`, smart chest/shoulder framing for actors with floor clamped to lower ~18–22% of frame).
-  - Structured: `{ mode?, target?, zoom?, shake?, easing?, transition? }`
+  - Structured: `{ mode?, target?, zoom?, shake?, easing?, transition?, fov_deg?, cam_z?, tilt_deg?, focus_z?, aperture?, path?, dolly_zoom? }` (`mode: dolly_zoom` warps background while locking `focus_z` width; `LayerMeta.z` sets per-layer depth; `fov_deg: 0` preserves orthographic v1.1 compat).
   - `CalloutBox` and `Waveform` stay pinned in screen space during camera zooms; `CalloutBox` animates a crisp `0.18s` ease-out wipe-in and `0.45s` post-break fade with frozen leader when tracking a broken `target_id`.
 
 ### Action, Bio, Neuro/DNA & v2 Layer/Keyframe Verbs

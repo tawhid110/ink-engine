@@ -614,12 +614,42 @@ pub struct CameraState {
     pub zoom: f32,
     pub shake_offset: Vec2,
     pub roll_rad: f32,
+    pub fov_deg: f32,
+    pub cam_z: f32,
+    pub tilt_deg: f32,
+    #[allow(dead_code)]
+    pub focus_z: f32,
+    #[allow(dead_code)]
+    pub aperture: f32,
+    pub d_ref: f32,
+}
+
+/// Computes camera focal length in pixels for a vertical `fov_deg` and scene height.
+#[inline]
+pub fn focal_length_px(fov_deg: f32, scene_h: f32) -> f32 {
+    let f = fov_deg.clamp(10.0, 140.0).to_radians() * 0.5;
+    (scene_h * 0.5) / f.tan().max(1e-4)
+}
+
+/// Computes perspective projection scale for a layer at depth `layer_z`
+/// (positive `z` = further away, negative `z` = closer to lens).
+/// Returns exact `1.0` when `cam.fov_deg <= 1e-3` (orthographic 2D mode).
+#[inline]
+pub fn perspective_layer_scale(cam: &CameraState, layer_z: f32, scene_h: f32) -> f32 {
+    if cam.fov_deg <= 1e-3 {
+        return 1.0;
+    }
+    let f = focal_length_px(cam.fov_deg, scene_h);
+    let base_d = if cam.d_ref > 1e-3 { cam.d_ref } else { f };
+    let min_near = (f * 0.12).max(24.0);
+    (f / (base_d + layer_z - cam.cam_z).max(min_near)).clamp(0.05, 8.0)
 }
 
 pub fn evaluate_camera(scene: &Scene, real_time: f32, _frame: u32, in_hitstop: bool) -> CameraState {
     let cam_seed = noise::seed_from_str(&scene.title);
-    let default_target = Vec2::new(scene.width as f32 * 0.5, scene.height as f32 * 0.5);
-    if scene.camera.is_empty() {
+    let scene_h = scene.height as f32;
+    let default_target = Vec2::new(scene.width as f32 * 0.5, scene_h * 0.5);
+    if scene.camera.is_empty() && scene.camera_tracks.is_empty() {
         let drift_x = noise::fbm_1d(real_time * 0.42, 2, cam_seed ^ 0x4444) * 1.5;
         let drift_y = noise::fbm_1d(real_time * 0.37 + 19.3, 2, cam_seed ^ 0x5555) * 1.5;
         return CameraState {
@@ -627,11 +657,36 @@ pub fn evaluate_camera(scene: &Scene, real_time: f32, _frame: u32, in_hitstop: b
             zoom: 1.0,
             shake_offset: Vec2::new(drift_x, drift_y),
             roll_rad: 0.0,
+            fov_deg: 0.0,
+            cam_z: 0.0,
+            tilt_deg: 0.0,
+            focus_z: 0.0,
+            aperture: 0.0,
+            d_ref: 0.0,
         };
     }
 
-    let mut prev_target = Vec2::from_arr(scene.camera[0].target);
-    let mut prev_zoom = scene.camera[0].zoom;
+    let (
+        mut prev_target,
+        mut prev_zoom,
+        mut prev_fov,
+        mut prev_cam_z,
+        mut prev_tilt,
+        mut prev_focus_z,
+        mut prev_aperture,
+    ) = if let Some(first) = scene.camera.first() {
+        (
+            Vec2::from_arr(first.target),
+            first.zoom,
+            first.fov_deg,
+            first.cam_z,
+            first.tilt_deg,
+            first.focus_z,
+            first.aperture,
+        )
+    } else {
+        (default_target, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    };
     let mut active: Option<&CameraBeat> = None;
 
     for beat in &scene.camera {
@@ -642,44 +697,88 @@ pub fn evaluate_camera(scene: &Scene, real_time: f32, _frame: u32, in_hitstop: b
         if real_time > beat.t_end {
             prev_target = Vec2::from_arr(beat.target);
             prev_zoom = beat.zoom;
+            prev_fov = beat.fov_deg;
+            prev_cam_z = beat.cam_z;
+            prev_tilt = beat.tilt_deg;
+            prev_focus_z = beat.focus_z;
+            prev_aperture = beat.aperture;
         }
     }
 
-    let (target, zoom, shake_mag) = if let Some(b) = active {
-        let dur = (b.t_end - b.t_start).max(1e-4);
-        let u = ((real_time - b.t_start) / dur).clamp(0.0, 1.0);
-        let u_move = match b.transition {
-            Some(tr) if tr > 0.0 => ((real_time - b.t_start) / tr.min(dur)).clamp(0.0, 1.0),
-            _ => u,
-        };
-        let e = match b.curve {
-            Some(c) => crate::timeline::eval_curve(c, u_move, b.transition.unwrap_or(dur).min(dur)),
-            None => eval_easing(b.easing, u_move),
-        };
-        let z = prev_zoom + (b.zoom - prev_zoom) * e;
-        let goal_target = if let Some(ref aid) = b.follow_actor {
-            if let Some(actor) = scene.actors.iter().find(|a| a.id == *aid) {
-                let live_pos = eval_kinematic_state(actor, real_time, scene.ground_y).root_pos;
-                smart_follow_camera_target(
-                    live_pos,
-                    actor.height,
-                    scene.ground_y,
-                    scene.height as f32,
-                    z,
-                )
+    let (mut target, zoom, shake_mag, mut fov_deg, mut cam_z, tilt_deg, focus_z, aperture, mut d_ref) =
+        if let Some(b) = active {
+            let dur = (b.t_end - b.t_start).max(1e-4);
+            let u = ((real_time - b.t_start) / dur).clamp(0.0, 1.0);
+            let u_move = match b.transition {
+                Some(tr) if tr > 0.0 => ((real_time - b.t_start) / tr.min(dur)).clamp(0.0, 1.0),
+                _ => u,
+            };
+            let e = match b.curve {
+                Some(c) => crate::timeline::eval_curve(c, u_move, b.transition.unwrap_or(dur).min(dur)),
+                None => eval_easing(b.easing, u_move),
+            };
+            let z = prev_zoom + (b.zoom - prev_zoom) * e;
+            let goal_target = if let Some(ref aid) = b.follow_actor {
+                if let Some(actor) = scene.actors.iter().find(|a| a.id == *aid) {
+                    let live_pos = eval_kinematic_state(actor, real_time, scene.ground_y).root_pos;
+                    smart_follow_camera_target(
+                        live_pos,
+                        actor.height,
+                        scene.ground_y,
+                        scene_h,
+                        z,
+                    )
+                } else {
+                    Vec2::from_arr(b.target)
+                }
             } else {
                 Vec2::from_arr(b.target)
+            };
+            let mut t = prev_target.lerp(goal_target, e);
+            let mut cz = prev_cam_z + (b.cam_z - prev_cam_z) * e;
+            let fz = prev_focus_z + (b.focus_z - prev_focus_z) * e;
+            let ap = prev_aperture + (b.aperture - prev_aperture) * e;
+            let td = prev_tilt + (b.tilt_deg - prev_tilt) * e;
+
+            if let Some(ref spline) = b.path {
+                if !spline.is_empty() {
+                    let p3 = spline.eval_catmull_rom(real_time, [t.x, t.y, cz]);
+                    t = Vec2::new(p3[0], p3[1]);
+                    cz = p3[2];
+                }
             }
+
+            let (fov, dref) = if b.dolly_zoom {
+                let base_fov = if prev_fov > 1e-3 {
+                    prev_fov
+                } else if b.fov_deg > 1e-3 {
+                    b.fov_deg
+                } else {
+                    50.0
+                };
+                let fixed_d = focal_length_px(base_fov, scene_h);
+                let f_cur = (fixed_d + fz - cz).max(40.0);
+                let solved_fov = (2.0 * ((scene_h * 0.5) / f_cur).atan().to_degrees()).clamp(10.0, 140.0);
+                (solved_fov, fixed_d)
+            } else {
+                (prev_fov + (b.fov_deg - prev_fov) * e, 0.0)
+            };
+
+            let shake_env = (1.0 - u).powf(1.5);
+            (t, z, b.shake * shake_env, fov, cz, td, fz, ap, dref)
         } else {
-            Vec2::from_arr(b.target)
+            (
+                prev_target,
+                prev_zoom,
+                0.0,
+                prev_fov,
+                prev_cam_z,
+                prev_tilt,
+                prev_focus_z,
+                prev_aperture,
+                0.0,
+            )
         };
-        let t = prev_target.lerp(goal_target, e);
-        // Damped camera shake stronger near beat entry
-        let shake_env = (1.0 - u).powf(1.5);
-        (t, z, b.shake * shake_env)
-    } else {
-        (prev_target, prev_zoom, 0.0)
-    };
 
     let total_shake = if in_hitstop {
         shake_mag.max(18.0)
@@ -687,7 +786,15 @@ pub fn evaluate_camera(scene: &Scene, real_time: f32, _frame: u32, in_hitstop: b
         shake_mag
     };
 
-    let (target, zoom, total_shake) = if !scene.camera_tracks.is_empty() {
+    let (target, zoom, total_shake, tilt_deg, focus_z, aperture) = if !scene.camera_tracks.is_empty() {
+        if !scene.camera_tracks.path.is_empty() {
+            let p3 = scene
+                .camera_tracks
+                .path
+                .eval_catmull_rom(real_time, [target.x, target.y, cam_z]);
+            target = Vec2::new(p3[0], p3[1]);
+            cam_z = p3[2];
+        }
         let t_ovr = if !scene.camera_tracks.target.is_empty() {
             Vec2::from_arr(scene.camera_tracks.target.eval(real_time, [target.x, target.y]))
         } else {
@@ -704,9 +811,19 @@ pub fn evaluate_camera(scene: &Scene, real_time: f32, _frame: u32, in_hitstop: b
         } else {
             total_shake
         };
-        (t_ovr, z_ovr, s_ovr)
+        if !scene.camera_tracks.fov_deg.is_empty() {
+            fov_deg = scene.camera_tracks.fov_deg.eval(real_time, fov_deg);
+            d_ref = 0.0;
+        }
+        if !scene.camera_tracks.cam_z.is_empty() {
+            cam_z = scene.camera_tracks.cam_z.eval(real_time, cam_z);
+        }
+        let tilt_ovr = scene.camera_tracks.tilt_deg.eval(real_time, tilt_deg);
+        let fz_ovr = scene.camera_tracks.focus_z.eval(real_time, focus_z);
+        let ap_ovr = scene.camera_tracks.aperture.eval(real_time, aperture).max(0.0);
+        (t_ovr, z_ovr, s_ovr, tilt_ovr, fz_ovr, ap_ovr)
     } else {
-        (target, zoom, total_shake)
+        (target, zoom, total_shake, tilt_deg, focus_z, aperture)
     };
 
     // Subtle handheld breathing drift during calm/wide shots (~1.5 px)
@@ -730,6 +847,12 @@ pub fn evaluate_camera(scene: &Scene, real_time: f32, _frame: u32, in_hitstop: b
         zoom,
         shake_offset: Vec2::new(drift_x + shake_x, drift_y + shake_y),
         roll_rad,
+        fov_deg,
+        cam_z,
+        tilt_deg,
+        focus_z,
+        aperture,
+        d_ref,
     }
 }
 
@@ -1444,5 +1567,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn perspective_camera_orthographic_near_clamp_and_dolly_zoom() {
+        let mut scene = two_actor_hitstop_scene();
+        scene.camera = vec![CameraBeat {
+            t_start: 0.0,
+            t_end: 2.0,
+            target: [960.0, 540.0],
+            zoom: 1.0,
+            shake: 0.0,
+            easing: crate::schema::Easing::Linear,
+            curve: None,
+            transition: None,
+            follow_actor: None,
+            fov_deg: 0.0,
+            cam_z: 0.0,
+            tilt_deg: 0.0,
+            focus_z: 0.0,
+            aperture: 0.0,
+            path: None,
+            dolly_zoom: false,
+        }];
+        let ortho = evaluate_camera(&scene, 1.0, 30, false);
+        assert_eq!(perspective_layer_scale(&ortho, -200.0, 1080.0), 1.0);
+        assert_eq!(perspective_layer_scale(&ortho, 500.0, 1080.0), 1.0);
+
+        let mut persp = ortho;
+        persp.fov_deg = 50.0;
+        persp.cam_z = -100.0;
+        let near = perspective_layer_scale(&persp, -5000.0, 1080.0);
+        assert!(near.is_finite() && near > 0.0 && near <= 8.0);
+
+        scene.camera = vec![
+            CameraBeat {
+                t_start: 0.0,
+                t_end: 1.0,
+                target: [960.0, 540.0],
+                zoom: 1.0,
+                shake: 0.0,
+                easing: crate::schema::Easing::Linear,
+                curve: None,
+                transition: None,
+                follow_actor: None,
+                fov_deg: 50.0,
+                cam_z: 0.0,
+                tilt_deg: 0.0,
+                focus_z: 0.0,
+                aperture: 0.0,
+                path: None,
+                dolly_zoom: false,
+            },
+            CameraBeat {
+                t_start: 1.0,
+                t_end: 3.0,
+                target: [960.0, 540.0],
+                zoom: 1.0,
+                shake: 0.0,
+                easing: crate::schema::Easing::Linear,
+                curve: None,
+                transition: None,
+                follow_actor: None,
+                fov_deg: 50.0,
+                cam_z: -320.0,
+                tilt_deg: 0.0,
+                focus_z: 0.0,
+                aperture: 0.0,
+                path: None,
+                dolly_zoom: true,
+            },
+        ];
+        let dz_start = evaluate_camera(&scene, 1.0, 30, false);
+        let dz_end = evaluate_camera(&scene, 3.0, 90, false);
+        let s_focus_end = perspective_layer_scale(&dz_end, 0.0, 1080.0);
+        assert!(
+            ((s_focus_end - 1.0) * 400.0).abs() < 0.5,
+            "subject scale drifted: {}",
+            s_focus_end
+        );
+        let s_bg_start = perspective_layer_scale(&dz_start, 450.0, 1080.0);
+        let s_bg_end = perspective_layer_scale(&dz_end, 450.0, 1080.0);
+        assert!(
+            (s_bg_end - s_bg_start).abs() > 0.04,
+            "dolly_zoom must visibly warp background ({} vs {})",
+            s_bg_start,
+            s_bg_end
+        );
     }
 }

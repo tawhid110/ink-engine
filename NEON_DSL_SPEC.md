@@ -183,8 +183,10 @@ Every `environment[]` prop, `cast[]` member, `enter`, and `spawn_bio` accepts op
   - `push_in` → `zoom: 1.18`, `shake: 0`, `ease_out`, `transition: 1.0s`
   - `impact_shake` → `zoom: 1.12`, FBM trauma `shake: 16`, `ease_out`, `transition: 0.3s`
   - `follow(@id)` → tracks live entity; for actors uses smart chest/shoulder framing (`base_y - height * 0.62`) keeping floor in lower ~18–22% of frame.
-- **Structured:** `{ mode?, target?, zoom?, shake?, easing?, transition? }`
+- **Structured:** `{ mode?, target?, zoom?, shake?, easing?, curve?, transition?, fov_deg?, cam_z?, tilt_deg?, focus_z?, aperture?, path?, dolly_zoom? }`
   - `easing`: `linear` | `ease_in` | `ease_out` | `ease_in_out` | `overshoot`
+  - **2.5D Perspective Rig (v2 Step 1.4):** Add `z` (default `0.0`; positive = far, negative = close) to any `LayerMeta` entity. Set `fov_deg` (`10..=140`; `0` = orthographic v1.1 compat), `cam_z`, `tilt_deg` (Dutch roll), `focus_z`/`aperture` (reserved for DOF), `path` (Catmull-Rom `[x, y, z]` `Track`), or `mode: dolly_zoom` (`dolly_zoom: true`) to keep `focus_z` constant width while background warps. Screen-pinned HUD (`CalloutBox`, `Waveform`, subtitles) bypasses perspective and tilt.
+  - `camera` `animate` props also accept `fov_deg`, `cam_z`, `tilt_deg`, `focus_z`, `aperture`.
 
 ---
 

@@ -63,6 +63,8 @@ pub struct LayerMeta {
     pub fade_out: f32,
     #[serde(default, skip_serializing_if = "is_zero_i32")]
     pub z_index: i32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub z: f32,
     #[serde(default = "default_one", skip_serializing_if = "is_one_f32")]
     pub opacity: f32,
     #[serde(default, skip_serializing_if = "BlendMode2D::is_normal")]
@@ -81,6 +83,7 @@ impl Default for LayerMeta {
             fade_in: 0.0,
             fade_out: 0.0,
             z_index: 0,
+            z: 0.0,
             opacity: 1.0,
             blend_mode: BlendMode2D::Normal,
             emissive: 0.0,
@@ -160,6 +163,12 @@ impl LayerMeta {
                 label, self.fade_out
             ));
         }
+        if !self.z.is_finite() {
+            errs.push(format!(
+                "{}: z must be finite (got {})",
+                label, self.z
+            ));
+        }
         if !self.opacity.is_finite() || !(0.0..=1.0).contains(&self.opacity) {
             errs.push(format!(
                 "{}: opacity must be finite and in 0.0..=1.0 (got {})",
@@ -185,11 +194,31 @@ pub struct CameraTracks {
     pub zoom: Track<f32>,
     #[serde(default, skip_serializing_if = "Track::is_empty")]
     pub shake: Track<f32>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub fov_deg: Track<f32>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub cam_z: Track<f32>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub tilt_deg: Track<f32>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub focus_z: Track<f32>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub aperture: Track<f32>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub path: Track<[f32; 3]>,
 }
 
 impl CameraTracks {
     pub fn is_empty(&self) -> bool {
-        self.target.is_empty() && self.zoom.is_empty() && self.shake.is_empty()
+        self.target.is_empty()
+            && self.zoom.is_empty()
+            && self.shake.is_empty()
+            && self.fov_deg.is_empty()
+            && self.cam_z.is_empty()
+            && self.tilt_deg.is_empty()
+            && self.focus_z.is_empty()
+            && self.aperture.is_empty()
+            && self.path.is_empty()
     }
 
     pub fn validate(&self, errs: &mut Vec<String>) {
@@ -206,6 +235,27 @@ impl CameraTracks {
         self.shake.validate_finite(
             "camera_tracks.shake",
             |v| v.is_finite() && *v >= 0.0,
+            errs,
+        );
+        self.fov_deg.validate_finite(
+            "camera_tracks.fov_deg",
+            |v| v.is_finite() && (*v == 0.0 || (10.0..=140.0).contains(v)),
+            errs,
+        );
+        self.cam_z
+            .validate_finite("camera_tracks.cam_z", |v| v.is_finite(), errs);
+        self.tilt_deg
+            .validate_finite("camera_tracks.tilt_deg", |v| v.is_finite(), errs);
+        self.focus_z
+            .validate_finite("camera_tracks.focus_z", |v| v.is_finite(), errs);
+        self.aperture.validate_finite(
+            "camera_tracks.aperture",
+            |v| v.is_finite() && *v >= 0.0,
+            errs,
+        );
+        self.path.validate_finite(
+            "camera_tracks.path",
+            |v| v[0].is_finite() && v[1].is_finite() && v[2].is_finite(),
             errs,
         );
     }
@@ -1164,6 +1214,20 @@ pub struct CameraBeat {
     pub transition: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_actor: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub fov_deg: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub cam_z: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub tilt_deg: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub focus_z: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub aperture: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Track<[f32; 3]>>,
+    #[serde(default)]
+    pub dolly_zoom: bool,
 }
 
 fn default_vec_scale() -> [f32; 2] {
@@ -2017,6 +2081,25 @@ impl Scene {
                     "camera[{}]: invalid zoom {} (must be 0.1..=10.0)",
                     i, cam.zoom
                 ));
+            }
+            if !cam.fov_deg.is_finite() || (cam.fov_deg != 0.0 && !(10.0..=140.0).contains(&cam.fov_deg)) {
+                errs.push(format!(
+                    "camera[{}]: invalid fov_deg {} (must be 0.0 or 10.0..=140.0)",
+                    i, cam.fov_deg
+                ));
+            }
+            if !cam.cam_z.is_finite() || !cam.tilt_deg.is_finite() || !cam.focus_z.is_finite() {
+                errs.push(format!("camera[{}]: cam_z/tilt_deg/focus_z must be finite", i));
+            }
+            if !cam.aperture.is_finite() || cam.aperture < 0.0 {
+                errs.push(format!("camera[{}]: aperture must be finite and >= 0.0 (got {})", i, cam.aperture));
+            }
+            if let Some(ref p) = cam.path {
+                p.validate_finite(
+                    &format!("camera[{}].path", i),
+                    |v| v[0].is_finite() && v[1].is_finite() && v[2].is_finite(),
+                    &mut errs,
+                );
             }
         }
 
@@ -3063,6 +3146,13 @@ impl Scene {
                     curve: None,
                     transition: None,
                     follow_actor: None,
+                    fov_deg: 0.0,
+                    cam_z: 0.0,
+                    tilt_deg: 0.0,
+                    focus_z: 0.0,
+                    aperture: 0.0,
+                    path: None,
+                    dolly_zoom: false,
                 },
                 CameraBeat {
                     t_start: 0.9,
@@ -3074,6 +3164,13 @@ impl Scene {
                     curve: None,
                     transition: None,
                     follow_actor: None,
+                    fov_deg: 0.0,
+                    cam_z: 0.0,
+                    tilt_deg: 0.0,
+                    focus_z: 0.0,
+                    aperture: 0.0,
+                    path: None,
+                    dolly_zoom: false,
                 },
                 CameraBeat {
                     t_start: 1.75,
@@ -3085,6 +3182,13 @@ impl Scene {
                     curve: None,
                     transition: None,
                     follow_actor: None,
+                    fov_deg: 0.0,
+                    cam_z: 0.0,
+                    tilt_deg: 0.0,
+                    focus_z: 0.0,
+                    aperture: 0.0,
+                    path: None,
+                    dolly_zoom: false,
                 },
                 CameraBeat {
                     t_start: 2.35,
@@ -3096,6 +3200,13 @@ impl Scene {
                     curve: None,
                     transition: None,
                     follow_actor: None,
+                    fov_deg: 0.0,
+                    cam_z: 0.0,
+                    tilt_deg: 0.0,
+                    focus_z: 0.0,
+                    aperture: 0.0,
+                    path: None,
+                    dolly_zoom: false,
                 },
             ],
             camera_tracks: CameraTracks::default(),
@@ -3521,6 +3632,7 @@ mod tests {
             fade_in: 0.5,
             fade_out: 0.5,
             z_index: 2,
+            z: 0.0,
             opacity: 0.8,
             blend_mode: BlendMode2D::Screen,
             emissive: 0.4,

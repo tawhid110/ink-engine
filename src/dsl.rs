@@ -924,6 +924,20 @@ pub enum CameraDirective {
         curve: Option<CurveKind>,
         #[serde(default)]
         transition: Option<f32>,
+        #[serde(default)]
+        fov_deg: Option<f32>,
+        #[serde(default)]
+        cam_z: Option<f32>,
+        #[serde(default)]
+        tilt_deg: Option<f32>,
+        #[serde(default)]
+        focus_z: Option<f32>,
+        #[serde(default)]
+        aperture: Option<f32>,
+        #[serde(default)]
+        path: Option<Track<[f32; 3]>>,
+        #[serde(default)]
+        dolly_zoom: Option<bool>,
     },
 }
 
@@ -944,6 +958,11 @@ pub enum AnimProp {
     ChromaticAberration,
     Zoom,
     Shake,
+    FovDeg,
+    CamZ,
+    TiltDeg,
+    FocusZ,
+    Aperture,
     #[serde(alias = "storm")]
     Storminess,
 }
@@ -3437,9 +3456,54 @@ pub fn compile_beatsheet_with_base_dir(
                                     curve: CurveKind::Linear,
                                 });
                             }
+                            AnimProp::FovDeg => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "camera.fov_deg")?,
+                                    None => camera_tracks.fov_deg.eval(t_start, 50.0),
+                                };
+                                let end_v = anim_value_to_scalar(to, "camera.fov_deg")?;
+                                camera_tracks.fov_deg.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                camera_tracks.fov_deg.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                            }
+                            AnimProp::CamZ => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "camera.cam_z")?,
+                                    None => camera_tracks.cam_z.eval(t_start, 0.0),
+                                };
+                                let end_v = anim_value_to_scalar(to, "camera.cam_z")?;
+                                camera_tracks.cam_z.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                camera_tracks.cam_z.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                            }
+                            AnimProp::TiltDeg => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "camera.tilt_deg")?,
+                                    None => camera_tracks.tilt_deg.eval(t_start, 0.0),
+                                };
+                                let end_v = anim_value_to_scalar(to, "camera.tilt_deg")?;
+                                camera_tracks.tilt_deg.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                camera_tracks.tilt_deg.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                            }
+                            AnimProp::FocusZ => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "camera.focus_z")?,
+                                    None => camera_tracks.focus_z.eval(t_start, 0.0),
+                                };
+                                let end_v = anim_value_to_scalar(to, "camera.focus_z")?;
+                                camera_tracks.focus_z.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                camera_tracks.focus_z.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                            }
+                            AnimProp::Aperture => {
+                                let start_v = match from {
+                                    Some(fv) => anim_value_to_scalar(fv, "camera.aperture")?,
+                                    None => camera_tracks.aperture.eval(t_start, 0.0),
+                                };
+                                let end_v = anim_value_to_scalar(to, "camera.aperture")?;
+                                camera_tracks.aperture.upsert_key(Keyframe { t: t_start, value: start_v, curve: c });
+                                camera_tracks.aperture.upsert_key(Keyframe { t: t_end, value: end_v, curve: CurveKind::Linear });
+                            }
                             other => {
                                 return Err(format!(
-                                    "animate: property '{:?}' is not supported on camera (use pos, zoom, or shake)",
+                                    "animate: property '{:?}' is not supported on camera (use pos, zoom, shake, fov_deg, cam_z, tilt_deg, focus_z, or aperture)",
                                     other
                                 ));
                             }
@@ -3618,18 +3682,20 @@ pub fn compile_beatsheet_with_base_dir(
         // Camera directive
         if let Some(ref cam_dir) = beat.camera {
             let center = spatial.named_anchors["center"];
-            let (target, zoom, shake, easing, curve, transition, follow_actor) = (|| -> Result<([f32; 2], f32, f32, Easing, Option<CurveKind>, Option<f32>, Option<String>), String> {
+            let (target, zoom, shake, easing, curve, transition, follow_actor, fov_deg, cam_z, tilt_deg, focus_z, aperture, path, dolly_zoom) = (|| -> Result<([f32; 2], f32, f32, Easing, Option<CurveKind>, Option<f32>, Option<String>, f32, f32, f32, f32, f32, Option<Track<[f32; 3]>>, bool), String> {
                 match cam_dir {
                     CameraDirective::Preset(s) => {
                         let raw = s.trim();
                         let lower = raw.to_ascii_lowercase();
                         let norm = lower.replace(['-', ' '], "_");
                         if norm == "wide" {
-                            Ok((center, 0.90, 0.0, Easing::EaseInOut, None, Some(1.0), None))
+                            Ok((center, 0.90, 0.0, Easing::EaseInOut, None, Some(1.0), None, 0.0, 0.0, 0.0, 0.0, 0.0, None, false))
                         } else if norm == "push_in" {
-                            Ok((center, 1.18, 0.0, Easing::EaseOut, None, Some(1.0), None))
+                            Ok((center, 1.18, 0.0, Easing::EaseOut, None, Some(1.0), None, 0.0, 0.0, 0.0, 0.0, 0.0, None, false))
                         } else if norm == "impact_shake" {
-                            Ok((center, 1.12, 16.0, Easing::EaseOut, None, Some(0.3), None))
+                            Ok((center, 1.12, 16.0, Easing::EaseOut, None, Some(0.3), None, 0.0, 0.0, 0.0, 0.0, 0.0, None, false))
+                        } else if norm == "dolly_zoom" {
+                            Ok((center, 1.0, 0.0, Easing::EaseInOut, None, None, None, 50.0, -240.0, 0.0, 0.0, 0.0, None, true))
                         } else if let Some(inner) = lower
                             .strip_prefix("follow(")
                             .and_then(|r| r.strip_suffix(')'))
@@ -3665,13 +3731,20 @@ pub fn compile_beatsheet_with_base_dir(
                                     None,
                                     Some(0.55),
                                     Some(key.to_string()),
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                    None,
+                                    false,
                                 ))
                             } else {
-                                Ok((tp, zoom, 0.0, Easing::EaseInOut, None, Some(1.0), None))
+                                Ok((tp, zoom, 0.0, Easing::EaseInOut, None, Some(1.0), None, 0.0, 0.0, 0.0, 0.0, 0.0, None, false))
                             }
                         } else {
                             Err(format!(
-                                "Unknown camera preset '{}' (expected wide, push_in, impact_shake, or follow(@id))",
+                                "Unknown camera preset '{}' (expected wide, push_in, impact_shake, dolly_zoom, or follow(@id))",
                                 raw
                             ))
                         }
@@ -3684,18 +3757,27 @@ pub fn compile_beatsheet_with_base_dir(
                         easing,
                         curve,
                         transition,
+                        fov_deg,
+                        cam_z,
+                        tilt_deg,
+                        focus_z,
+                        aperture,
+                        path,
+                        dolly_zoom,
                     } => {
                         let norm_mode = mode
                             .as_deref()
                             .map(|m| m.trim().to_ascii_lowercase().replace(['-', ' '], "_"));
-                        let (def_zoom, def_shake, def_tr) = match norm_mode.as_deref() {
-                            Some("wide") => (0.90, 0.0, Some(1.0)),
-                            Some("push_in") => (1.18, 0.0, Some(1.0)),
-                            Some("impact_shake") => (1.12, 16.0, Some(0.3)),
-                            Some("follow") => (1.14, 0.0, Some(0.55)),
-                            _ => (1.0, 0.0, Some(1.0)),
+                        let (def_zoom, def_shake, def_tr, def_dz) = match norm_mode.as_deref() {
+                            Some("wide") => (0.90, 0.0, Some(1.0), false),
+                            Some("push_in") => (1.18, 0.0, Some(1.0), false),
+                            Some("impact_shake") => (1.12, 16.0, Some(0.3), false),
+                            Some("follow") => (1.14, 0.0, Some(0.55), false),
+                            Some("dolly_zoom") => (1.0, 0.0, None, true),
+                            _ => (1.0, 0.0, Some(1.0), false),
                         };
                         let z = zoom.unwrap_or(def_zoom);
+                        let is_dz = dolly_zoom.unwrap_or(def_dz);
                         let (tp, follow_actor) = if norm_mode.as_deref() == Some("follow") {
                             if let Some(a) = target {
                                 let raw_tp = spatial.resolve(a)?;
@@ -3725,6 +3807,8 @@ pub fn compile_beatsheet_with_base_dir(
                             };
                             (tp, None)
                         };
+                        let out_fov = fov_deg.unwrap_or(if is_dz { 50.0 } else { 0.0 });
+                        let out_cz = cam_z.unwrap_or(if is_dz { -240.0 } else { 0.0 });
                         Ok((
                             tp,
                             z,
@@ -3733,6 +3817,13 @@ pub fn compile_beatsheet_with_base_dir(
                             *curve,
                             transition.or(def_tr),
                             follow_actor,
+                            out_fov,
+                            out_cz,
+                            tilt_deg.unwrap_or(0.0),
+                            focus_z.unwrap_or(0.0),
+                            aperture.unwrap_or(0.0),
+                            path.clone(),
+                            is_dz,
                         ))
                     }
                 }
@@ -3755,6 +3846,13 @@ pub fn compile_beatsheet_with_base_dir(
                 curve,
                 transition,
                 follow_actor,
+                fov_deg,
+                cam_z,
+                tilt_deg,
+                focus_z,
+                aperture,
+                path,
+                dolly_zoom,
             });
         }
 

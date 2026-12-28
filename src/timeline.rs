@@ -96,6 +96,17 @@ impl Interpolate for [f32; 2] {
     }
 }
 
+impl Interpolate for [f32; 3] {
+    #[inline]
+    fn interpolate(&self, other: &Self, t: f32) -> Self {
+        [
+            self[0] + (other[0] - self[0]) * t,
+            self[1] + (other[1] - self[1]) * t,
+            self[2] + (other[2] - self[2]) * t,
+        ]
+    }
+}
+
 #[inline]
 fn srgb_to_linear(c: f32) -> f32 {
     let c = c.clamp(0.0, 1.0);
@@ -313,6 +324,52 @@ impl<T: Interpolate> Track<T> {
                 _ => {}
             }
         }
+    }
+}
+
+impl Track<[f32; 3]> {
+    /// Evaluates a 3D `[x, y, z]` track using smooth Catmull-Rom cubic spline interpolation.
+    pub fn eval_catmull_rom(&self, t: f32, default: [f32; 3]) -> [f32; 3] {
+        let n = self.keys.len();
+        if n == 0 {
+            return default;
+        }
+        if n == 1 || t <= self.keys[0].t {
+            return self.keys[0].value;
+        }
+        if t >= self.keys[n - 1].t {
+            return self.keys[n - 1].value;
+        }
+        if n == 2 {
+            return self.eval(t, default);
+        }
+        let right = self.keys.partition_point(|k| k.t <= t);
+        let i1 = right - 1;
+        let i2 = right;
+        let i0 = i1.saturating_sub(1);
+        let i3 = (i2 + 1).min(n - 1);
+
+        let k1 = &self.keys[i1];
+        let k2 = &self.keys[i2];
+        let seg_dur = (k2.t - k1.t).max(1e-6);
+        let u = ((t - k1.t) / seg_dur).clamp(0.0, 1.0);
+        let u2 = u * u;
+        let u3 = u2 * u;
+
+        let p0 = self.keys[i0].value;
+        let p1 = k1.value;
+        let p2 = k2.value;
+        let p3 = self.keys[i3].value;
+
+        let mut out = [0.0f32; 3];
+        for c in 0..3 {
+            out[c] = 0.5
+                * ((2.0 * p1[c])
+                    + (-p0[c] + p2[c]) * u
+                    + (2.0 * p0[c] - 5.0 * p1[c] + 4.0 * p2[c] - p3[c]) * u2
+                    + (-p0[c] + 3.0 * p1[c] - 3.0 * p2[c] + p3[c]) * u3);
+        }
+        out
     }
 }
 

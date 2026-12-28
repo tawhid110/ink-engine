@@ -948,6 +948,12 @@ mod tests {
                         zoom: 1.0,
                         shake_offset: Vec2::default(),
                         roll_rad: 0.0,
+                        fov_deg: 0.0,
+                        cam_z: 0.0,
+                        tilt_deg: 0.0,
+                        focus_z: 0.0,
+                        aperture: 0.0,
+                        d_ref: 0.0,
                     };
                     cache.apply_to_with_camera(&mut pm, cam, 1920.0, 1080.0, 320.0 / 1920.0);
                     draw_foreground_depth_plane(
@@ -986,6 +992,12 @@ mod tests {
             zoom: 1.2,
             shake_offset: Vec2::default(),
             roll_rad: 0.0,
+            fov_deg: 0.0,
+            cam_z: 0.0,
+            tilt_deg: 0.0,
+            focus_z: 0.0,
+            aperture: 0.0,
+            d_ref: 0.0,
         };
         none.apply_to_with_camera(&mut b, cam, 1920.0, 1080.0, 160.0 / 1920.0);
         assert_eq!(a.data(), b.data());
