@@ -2811,15 +2811,40 @@ pub fn compile_beatsheet_with_base_dir(
             } => {
                 let pos = spatial.resolve(at)?;
                 let key = id_key(id).to_string();
-                let imported = crate::svg_import::import_svg_file(
-                    src,
-                    base_dir,
-                    &key,
-                    pos,
-                    scale.to_pair(),
-                    *rot_deg,
-                    meta,
-                )?;
+                let mem_svg = MEM_SVGS
+                    .get()
+                    .and_then(|m| m.read().ok())
+                    .and_then(|g| g.get(src).or_else(|| g.get(src.strip_prefix("mem://").unwrap_or(src))).cloned());
+                let imported = if let Some(svg_raw) = mem_svg {
+                    crate::svg_import::import_svg_str(
+                        &svg_raw,
+                        &key,
+                        pos,
+                        scale.to_pair(),
+                        *rot_deg,
+                        meta,
+                    )?
+                } else {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        crate::svg_import::import_svg_file(
+                            src,
+                            base_dir,
+                            &key,
+                            pos,
+                            scale.to_pair(),
+                            *rot_deg,
+                            meta,
+                        )?
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        return Err(format!(
+                            "SVG asset '{}' not registered in browser memory; upload it in the Assets tab",
+                            src
+                        ));
+                    }
+                };
                 spatial.entity_pos.insert(key, pos);
                 schematics.extend(imported);
             }
@@ -5181,6 +5206,40 @@ pub fn compile_beatsheet_with_base_dir(
     Ok(scene)
 }
 
+static MEM_SVGS: std::sync::OnceLock<
+    std::sync::RwLock<std::collections::HashMap<String, std::sync::Arc<String>>>,
+> = std::sync::OnceLock::new();
+
+/// Compiles a Beat-Sheet YAML string completely in memory (with optional pre-loaded SVG strings).
+/// Returns `Ok(Scene)` or `Err((message, line, column))`.
+pub fn compile_beatsheet_yaml_in_memory(
+    raw: &str,
+    svgs: &std::collections::HashMap<String, std::sync::Arc<String>>,
+) -> Result<Scene, (String, Option<usize>, Option<usize>)> {
+    let lock = MEM_SVGS.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+    if let Ok(mut g) = lock.write() {
+        g.clear();
+        for (k, v) in svgs {
+            g.insert(k.clone(), std::sync::Arc::clone(v));
+        }
+    }
+    let sheet: BeatSheet = serde_yaml::from_str(raw).map_err(|e| {
+        let loc = e.location();
+        (e.to_string(), loc.as_ref().map(|l| l.line()), loc.as_ref().map(|l| l.column()))
+    })?;
+    let res = compile_beatsheet_with_base_dir(&sheet, None)
+        .map_err(|msg| (msg, None, None));
+    if let Ok(mut g) = lock.write() {
+        g.clear();
+    }
+    res
+}
+
+/// Compiles a Beat-Sheet YAML string into a validated `Scene` without touching the filesystem.
+pub fn compile_beatsheet_yaml_str(raw: &str) -> Result<Scene, String> {
+    compile_beatsheet_yaml_in_memory(raw, &std::collections::HashMap::new()).map_err(|(m, _, _)| m)
+}
+
 /// Parses a `.yaml`/`.yml` or `.json` BeatSheet file and compiles it into a validated `Scene`.
 pub fn load_beatsheet(path: &Path) -> Result<Scene, String> {
     let raw = fs::read_to_string(path)
@@ -5602,7 +5661,13 @@ beats:
 
     #[test]
     fn camera_has_no_snaps() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
+        let path = root
             .join("showcase")
             .join("part_7_demo")
             .join("dsl_bio_explainer.yaml");

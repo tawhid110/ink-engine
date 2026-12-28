@@ -7,31 +7,90 @@ use tiny_skia::{Color, Pixmap, Transform};
 
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
-/// Immutable, `Arc`-shared decoded PNG sprite cache for lock-free `rayon` rendering.
+/// Immutable, `Arc`-shared decoded PNG sprite & SVG cache for lock-free `rayon` rendering.
 #[derive(Default, Clone)]
 pub struct AssetCache {
     pixmaps: HashMap<String, Arc<Pixmap>>,
+    svgs: HashMap<String, Arc<String>>,
 }
 
 impl AssetCache {
     pub fn new() -> Self {
         Self {
             pixmaps: HashMap::new(),
+            svgs: HashMap::new(),
         }
     }
 
     #[allow(dead_code)]
     pub fn len(&self) -> usize {
-        self.pixmaps.len()
+        self.pixmaps.len() + self.svgs.len()
     }
 
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
-        self.pixmaps.is_empty()
+        self.pixmaps.is_empty() && self.svgs.is_empty()
     }
 
     pub fn get(&self, key: &str) -> Option<&Arc<Pixmap>> {
         self.pixmaps.get(key)
+    }
+
+    pub fn get_svg(&self, key: &str) -> Option<&str> {
+        self.svgs.get(key).map(|s| s.as_str())
+    }
+
+    pub fn svgs_map(&self) -> &HashMap<String, Arc<String>> {
+        &self.svgs
+    }
+
+    pub fn register_svg_str(&mut self, key: impl Into<String>, svg: impl Into<String>) -> Arc<String> {
+        let key_s = key.into();
+        let arc = Arc::new(svg.into());
+        self.svgs.insert(key_s.clone(), Arc::clone(&arc));
+        if !key_s.starts_with("mem://") {
+            self.svgs.insert(format!("mem://{}", key_s), Arc::clone(&arc));
+        }
+        arc
+    }
+
+    /// Detects PNG bytes vs UTF-8 SVG text and stores under both `key` and `mem://<key>`.
+    /// Returns `"png"` or `"svg"`.
+    pub fn register_asset_bytes(&mut self, key: impl Into<String>, bytes: &[u8]) -> Result<&'static str, String> {
+        let key_s = key.into();
+        if bytes.len() >= 8 && &bytes[0..8] == PNG_MAGIC {
+            let arc = self.register_png_bytes(key_s.clone(), bytes)?;
+            if !key_s.starts_with("mem://") {
+                self.pixmaps.insert(format!("mem://{}", key_s), arc);
+            }
+            return Ok("png");
+        }
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| format!("Asset '{}' is neither a valid PNG nor UTF-8 SVG", key_s))?;
+        let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+        if trimmed.contains("<svg") || key_s.to_ascii_lowercase().ends_with(".svg") {
+            self.register_svg_str(key_s, text.to_string());
+            return Ok("svg");
+        }
+        Err(format!("Asset '{}' is not a recognized PNG or SVG file", key_s))
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        let mem = if key.starts_with("mem://") {
+            key.to_string()
+        } else {
+            format!("mem://{}", key)
+        };
+        let bare = key.strip_prefix("mem://").unwrap_or(key).to_string();
+        self.pixmaps.remove(&bare);
+        self.pixmaps.remove(&mem);
+        self.svgs.remove(&bare);
+        self.svgs.remove(&mem);
+    }
+
+    pub fn clear(&mut self) {
+        self.pixmaps.clear();
+        self.svgs.clear();
     }
 
     #[allow(dead_code)]
@@ -90,6 +149,17 @@ impl AssetCache {
         Ok(cache)
     }
 
+    /// Pre-loads missing disk-backed sprites while preserving any caller-supplied in-memory assets.
+    pub fn preload_for_scene_with_base(scene: &Scene, base: &Self) -> Result<Self, String> {
+        let mut cache = base.clone();
+        Self::preload_nodes(&mut cache, &scene.schematics, scene.base_dir.as_deref())?;
+        for shot in &scene.scenes {
+            Self::preload_nodes(&mut cache, &shot.schematics, scene.base_dir.as_deref())?;
+        }
+        Ok(cache)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn preload_nodes(
         cache: &mut Self,
         nodes: &[SchematicNode],
@@ -98,7 +168,7 @@ impl AssetCache {
         for node in nodes {
             match node {
                 SchematicNode::Sprite { src, .. } => {
-                    if src.starts_with("mem://") {
+                    if src.starts_with("mem://") || cache.pixmaps.contains_key(src) {
                         continue;
                     }
                     let resolved = resolve_asset_path(src, base_dir);
@@ -108,7 +178,7 @@ impl AssetCache {
                     draw_shape: ParticleDrawShape::CustomSprite(src),
                     ..
                 } => {
-                    if src.starts_with("mem://") {
+                    if src.starts_with("mem://") || cache.pixmaps.contains_key(src) {
                         continue;
                     }
                     let resolved = resolve_asset_path(src, base_dir);
@@ -117,7 +187,7 @@ impl AssetCache {
                 SchematicNode::BoneRig { attachments, .. } => {
                     for att in attachments {
                         if let Some(ref src) = att.sprite {
-                            if src.starts_with("mem://") {
+                            if src.starts_with("mem://") || cache.pixmaps.contains_key(src) {
                                 continue;
                             }
                             let resolved = resolve_asset_path(src, base_dir);
@@ -128,6 +198,15 @@ impl AssetCache {
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn preload_nodes(
+        _cache: &mut Self,
+        _nodes: &[SchematicNode],
+        _base_dir: Option<&Path>,
+    ) -> Result<(), String> {
         Ok(())
     }
 }
@@ -155,21 +234,29 @@ pub fn validate_png_source(src: &str, base_dir: Option<&Path>) -> Result<(), Str
         }
         return Ok(());
     }
-    let resolved = resolve_asset_path(src, base_dir);
-    if !resolved.exists() {
-        return Err(format!("sprite PNG '{}' not found", resolved.display()));
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = base_dir;
+        return Ok(());
     }
-    let bytes = fs::read(&resolved)
-        .map_err(|e| format!("failed reading sprite PNG '{}': {}", resolved.display(), e))?;
-    if bytes.len() < 8 || &bytes[0..8] != PNG_MAGIC {
-        return Err(format!(
-            "sprite '{}' is not a valid PNG (bad magic header)",
-            resolved.display()
-        ));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let resolved = resolve_asset_path(src, base_dir);
+        if !resolved.exists() {
+            return Err(format!("sprite PNG '{}' not found", resolved.display()));
+        }
+        let bytes = fs::read(&resolved)
+            .map_err(|e| format!("failed reading sprite PNG '{}': {}", resolved.display(), e))?;
+        if bytes.len() < 8 || &bytes[0..8] != PNG_MAGIC {
+            return Err(format!(
+                "sprite '{}' is not a valid PNG (bad magic header)",
+                resolved.display()
+            ));
+        }
+        Pixmap::decode_png(&bytes)
+            .map_err(|e| format!("sprite '{}' failed PNG decode: {}", resolved.display(), e))?;
+        Ok(())
     }
-    Pixmap::decode_png(&bytes)
-        .map_err(|e| format!("sprite '{}' failed PNG decode: {}", resolved.display(), e))?;
-    Ok(())
 }
 
 /// Resolves displayed `[width, height]` while preserving native aspect ratio if one axis is `<= 0`.

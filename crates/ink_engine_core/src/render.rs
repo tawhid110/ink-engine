@@ -22,6 +22,7 @@ use crate::transition;
 use crate::vector::{self, VectorPathCache};
 use crate::vfx;
 use crate::weather;
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use std::f32::consts::PI;
 use std::sync::Arc;
@@ -4510,7 +4511,7 @@ where
         return Ok(());
     }
 
-    if num_threads <= 1 {
+    if num_threads <= 1 || cfg!(not(feature = "parallel")) {
         let mut ctx = RenderContext::new_with_assets(
             scene,
             scene.width,
@@ -4526,77 +4527,85 @@ where
         return Ok(());
     }
 
-    let theme = theme_override.unwrap_or(scene.theme);
-    let cfg = ThemeConfig::for_theme(theme);
-    let preset = scene.resolved_depth_preset(theme);
-    let shared_backdrop = Arc::new(BackdropCache::new_with_depth(
-        scene.width,
-        scene.height,
-        &cfg,
-        preset,
-    ));
-    let shared_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(scene));
-    let shared_vectors = Arc::new(VectorPathCache::preparse_for_scene(scene));
-    let shared_rigs = Arc::new(crate::rig::RigBakeCache::prebake_for_scene(scene));
-    let shared_shots = PreparedShot::build_all(scene, scene.width, scene.height, theme_override);
-    // Bounded batch (`batch_size = num_threads`) keeps Peak RAM tightly bounded on 1080p runs.
-    let batch_size = num_threads.min(total_frames as usize).max(1);
-    let mut batch_pixmaps: Vec<Pixmap> = (0..batch_size)
-        .map(|_| Pixmap::new(scene.width, scene.height).expect("valid batch pixmap dims"))
-        .collect();
+    #[cfg(feature = "parallel")]
+    {
+        let theme = theme_override.unwrap_or(scene.theme);
+        let cfg = ThemeConfig::for_theme(theme);
+        let preset = scene.resolved_depth_preset(theme);
+        let shared_backdrop = Arc::new(BackdropCache::new_with_depth(
+            scene.width,
+            scene.height,
+            &cfg,
+            preset,
+        ));
+        let shared_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(scene));
+        let shared_vectors = Arc::new(VectorPathCache::preparse_for_scene(scene));
+        let shared_rigs = Arc::new(crate::rig::RigBakeCache::prebake_for_scene(scene));
+        let shared_shots = PreparedShot::build_all(scene, scene.width, scene.height, theme_override);
+        // Bounded batch (`batch_size = num_threads`) keeps Peak RAM tightly bounded on 1080p runs.
+        let batch_size = num_threads.min(total_frames as usize).max(1);
+        let mut batch_pixmaps: Vec<Pixmap> = (0..batch_size)
+            .map(|_| Pixmap::new(scene.width, scene.height).expect("valid batch pixmap dims"))
+            .collect();
 
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(num_threads)
-        .build()
-        .map_err(|e| format!("Failed to build rayon thread pool: {}", e))?;
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(num_threads)
+            .build()
+            .map_err(|e| format!("Failed to build rayon thread pool: {}", e))?;
 
-    let mut cursor = start_f;
-    while cursor < end_f {
-        let count = ((end_f - cursor) as usize).min(batch_size);
-        let bd = Arc::clone(&shared_backdrop);
-        let assets = Arc::clone(&shared_assets);
-        let bakes = Arc::clone(&shared_bakes);
-        let vectors = Arc::clone(&shared_vectors);
-        let rigs = Arc::clone(&shared_rigs);
-        let audio = Arc::clone(&shared_audio);
-        let shots = Arc::clone(&shared_shots);
-        pool.install(|| {
-            batch_pixmaps[..count]
-                .par_iter_mut()
-                .enumerate()
-                .for_each_init(
-                    || {
-                        let mut ws = WorkerScratch::new_with_shots(
-                            scene.width,
-                            scene.height,
-                            theme,
-                            Arc::clone(&bd),
-                            Arc::clone(&assets),
-                            Arc::clone(&bakes),
-                            Arc::clone(&vectors),
-                            Arc::clone(&rigs),
-                            Arc::clone(&shots),
-                        );
-                        ws.audio_envelopes = Arc::clone(&audio);
-                        ws
-                    },
-                    |scratch, (offset, pix)| {
-                        render_frame_into_pixmap(
-                            pix,
-                            scratch,
-                            scene,
-                            clock,
-                            cursor + offset as u32,
-                            subtitles,
-                        );
-                    },
-                );
-        });
+        let mut cursor = start_f;
+        while cursor < end_f {
+            let count = ((end_f - cursor) as usize).min(batch_size);
+            let bd = Arc::clone(&shared_backdrop);
+            let assets = Arc::clone(&shared_assets);
+            let bakes = Arc::clone(&shared_bakes);
+            let vectors = Arc::clone(&shared_vectors);
+            let rigs = Arc::clone(&shared_rigs);
+            let audio = Arc::clone(&shared_audio);
+            let shots = Arc::clone(&shared_shots);
+            pool.install(|| {
+                batch_pixmaps[..count]
+                    .par_iter_mut()
+                    .enumerate()
+                    .for_each_init(
+                        || {
+                            let mut ws = WorkerScratch::new_with_shots(
+                                scene.width,
+                                scene.height,
+                                theme,
+                                Arc::clone(&bd),
+                                Arc::clone(&assets),
+                                Arc::clone(&bakes),
+                                Arc::clone(&vectors),
+                                Arc::clone(&rigs),
+                                Arc::clone(&shots),
+                            );
+                            ws.audio_envelopes = Arc::clone(&audio);
+                            ws
+                        },
+                        |scratch, (offset, pix)| {
+                            render_frame_into_pixmap(
+                                pix,
+                                scratch,
+                                scene,
+                                clock,
+                                cursor + offset as u32,
+                                subtitles,
+                            );
+                        },
+                    );
+            });
 
-        for (offset, pix) in batch_pixmaps[..count].iter().enumerate() {
-            sink(cursor + offset as u32, pix)?;
+            for (offset, pix) in batch_pixmaps[..count].iter().enumerate() {
+                sink(cursor + offset as u32, pix)?;
+            }
+            cursor += count as u32;
         }
-        cursor += count as u32;
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = (total_frames, &shared_assets, &shared_audio, &mut sink);
     }
 
     Ok(())
@@ -4996,8 +5005,14 @@ beats:
       - verb: shatter_prop
         target: vial
 "#;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         let target_frame = 24u32;
         let t = target_frame as f32 / scene.fps as f32;
 
@@ -5037,8 +5052,14 @@ beats:
         style: stylized_ink
         headgear: hood
 "#;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         let target_frame = 22u32;
         let t = target_frame as f32 / scene.fps as f32;
         let single = render_single_frame_with_subtitles(&scene, t, None, None);
@@ -5057,9 +5078,13 @@ beats:
 
     #[test]
     fn single_and_multi_thread_frames_are_bit_identical() {
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("showcase")
-            .join("part_7_demo");
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
+        let base = root.join("showcase").join("part_7_demo");
 
         for (file, start_f, end_f) in [
             ("dsl_bio_explainer.yaml", 40u32, 48u32),
@@ -5142,8 +5167,14 @@ beats:
         target: d1
         duration: 1.1
 "#;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         assert_eq!((scene.width, scene.height), (1080, 1920));
         let srt = "1\n00:00:00,000 --> 00:00:03,400\nAction potential triggers ion channel\nনিউরনের সিগন্যাল চ্যানেল খুলছে\n";
         let track = SubtitleTrack::parse_srt(srt).unwrap();
@@ -5178,8 +5209,14 @@ environment:
 beats:
   - { label: "LAYERS", duration: 3.0, verbs: [] }
 "#;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
 
         let f_only_back = render_single_frame_with_subtitles(&scene, 0.2, None, None);
         let f_front_on = render_single_frame_with_subtitles(&scene, 0.9, None, None);
@@ -5265,8 +5302,14 @@ beats:
     verbs:
       - { verb: animate, target: bf, prop: tint_amount, from: 0.0, to: 0.9, curve: ease_in_out }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
 
         let target_frame = 30u32; // t = 1.0s
         let single = render_single_frame_with_assets(&scene, 1.0, None, None, Arc::clone(&shared));
@@ -5407,8 +5450,14 @@ beats:
     duration: 2.5
     verbs: []
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
 
         let target_frame = 45u32; // t = 1.5s
         let single = render_single_frame_with_subtitles(&scene, 1.5, None, None);
@@ -5452,8 +5501,14 @@ beats:
     verbs:
       - { verb: animate, target: sky, prop: storminess, from: 0.05, to: 0.95, curve: ease_in_out }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         scene.validate().expect("weather scene validates cleanly");
 
         // Compare both calm (t=0.3s) and peak lightning strike (t=1.0s) frames: 1T vs 4T rayon
@@ -5522,8 +5577,14 @@ scenes:
     beats:
       - { label: "S3", duration: 1.0, verbs: [] }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         scene.validate().expect("multi-scene validates");
 
         let clock = TimelineClock::build(&scene);
@@ -5594,8 +5655,14 @@ environment:
 beats:
   - { label: "HOLD", duration: 1.0, verbs: [] }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         scene.validate().expect("vector scene validates");
 
         let single = render_single_frame_with_subtitles(&scene, 0.5, None, None);
@@ -5652,8 +5719,14 @@ beats:
     verbs:
       - { verb: dash_to, actor: kuro, to: [480, 620] }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         scene.validate().expect("bubble scene validates");
 
         let f_start = render_single_frame_with_subtitles(&scene, 0.1, None, None);
@@ -5691,8 +5764,14 @@ beats:
     camera: { fov_deg: 52, cam_z: -160, tilt_deg: -8.0, focus_z: 0, transition: 0.8 }
     verbs: []
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         scene.validate().expect("2.5D scene validates");
 
         let single = render_single_frame_with_subtitles(&scene, 0.5, None, None);
@@ -5734,8 +5813,14 @@ beats:
     verbs:
       - { verb: morph, target: sh, to_d: "M 0 -75 L 75 65 L -75 65 Z", curve: ease_in_out }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         scene.validate().expect("draw_on/morph validates");
 
         let f_mid_draw = render_single_frame_with_subtitles(&scene, 0.5, None, None);
@@ -5773,8 +5858,14 @@ beats:
       - { verb: animate, target: "bf.left_wing", prop: scale, from: [1.0, 1.0], to: [0.3, 1.0], curve: ease_in_out }
       - { verb: animate, target: "bf.right_wing", prop: scale, from: [1.0, 1.0], to: [0.3, 1.0], curve: ease_in_out }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         scene.validate().expect("svg scene validates");
 
         let f0 = render_single_frame_with_subtitles(&scene, 0.0, None, None);
@@ -5821,8 +5912,14 @@ environment:
 beats:
   - { label: "HIT", duration: 1.5, verbs: [] }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         scene.validate().expect("sfx_text validates");
 
         let single = render_single_frame_with_subtitles(&scene, 0.5, None, None);
@@ -5875,8 +5972,14 @@ environment:
 beats:
   - { label: "HOLD", duration: 1.0, verbs: [] }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         scene.validate().expect("manga_bw screentone scene validates");
 
         let single = render_single_frame_with_subtitles(&scene, 0.5, None, None);
@@ -5914,8 +6017,14 @@ cast:
 beats:
   - { label: "FOCUS", duration: 1.0, verbs: [] }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         let single = render_single_frame_with_subtitles(&scene, 0.25, None, None);
         let clock = TimelineClock::build(&scene);
         let mut rayon_hit: Option<Vec<u8>> = None;
@@ -5972,8 +6081,14 @@ cast:
 beats:
   - { label: "LIGHT", duration: 1.0, verbs: [] }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         let exact = render_single_frame_with_subtitles(&scene, 0.5, None, None);
         let clock = TimelineClock::build(&scene);
         let mut hit15: Option<Vec<u8>> = None;
@@ -6008,8 +6123,14 @@ cast:
 beats:
   - { label: "CINEMA", duration: 1.0, verbs: [] }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         let exact = render_single_frame_with_subtitles(&scene, 0.5, None, None);
         let clock = TimelineClock::build(&scene);
         let mut hit15: Option<Vec<u8>> = None;
@@ -6043,8 +6164,14 @@ beats:
     verbs:
       - { verb: animate, target: camera, prop: focus_z, from: -260, to: 260, curve: ease_in_out }
 "##;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
         let sheet: crate::dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
-        let scene = crate::dsl::compile_beatsheet(&sheet).unwrap();
+        let scene = crate::dsl::compile_beatsheet_with_base_dir(&sheet, Some(&root)).unwrap();
         let f_start = render_single_frame_with_subtitles(&scene, 0.05, None, None);
         let f_end = render_single_frame_with_subtitles(&scene, 0.95, None, None);
         assert_ne!(f_start.data(), f_end.data(), "rack focus must shift blur plane");

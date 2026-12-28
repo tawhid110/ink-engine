@@ -265,10 +265,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "ink_engine"
-version = "1.1.0"
+name = "ink_engine_cli"
+version = "3.0.0"
 dependencies = [
  "clap",
+ "ink_engine_core",
+ "serde_json",
+ "tiny-skia",
+]
+
+[[package]]
+name = "ink_engine_core"
+version = "3.0.0"
+dependencies = [
  "fontdue",
  "rayon",
  "rustybuzz",

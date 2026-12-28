@@ -1,8 +1,10 @@
 use fontdue::{Font, FontSettings, Metrics};
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 use tiny_skia::{Color, Pixmap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -41,6 +43,97 @@ static BANGLA_FONT: OnceLock<Option<BanglaFont>> = OnceLock::new();
 static CJK_FONT_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 static CJK_FONT: OnceLock<Option<Font>> = OnceLock::new();
 
+static MEM_LATIN_FONTS: OnceLock<RwLock<[Option<Arc<Font>>; 3]>> = OnceLock::new();
+static MEM_BANGLA_FONT: OnceLock<RwLock<Option<Arc<BanglaFont>>>> = OnceLock::new();
+static MEM_CJK_FONT: OnceLock<RwLock<Option<Arc<Font>>>> = OnceLock::new();
+static FONT_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Returns a monotonically increasing generation counter bumped whenever an in-memory font is registered.
+pub fn font_generation() -> u64 {
+    FONT_GENERATION.load(Ordering::Relaxed)
+}
+
+/// Registers an in-memory TTF/OTF/TTC font buffer for WASM, tests, or embedded apps.
+/// Supported names (case-insensitive): `"bold"`/`"latin"`/`"latin_bold"`, `"regular"`/`"latin_regular"`,
+/// `"mono"`/`"latin_mono"`, `"bangla"`/`"bn"`, `"cjk"`/`"jp"`/`"kr"`.
+pub fn register_font_bytes(name: &str, bytes: &[u8]) -> Result<(), String> {
+    let key = name.trim().to_ascii_lowercase();
+    match key.as_str() {
+        "bold" | "latin" | "latin_bold" | "regular" | "latin_regular" | "mono" | "latin_mono" => {
+            let slot = match key.as_str() {
+                "regular" | "latin_regular" => 1usize,
+                "mono" | "latin_mono" => 2usize,
+                _ => 0usize,
+            };
+            let font = Arc::new(
+                Font::from_bytes(
+                    bytes.to_vec(),
+                    FontSettings {
+                        collection_index: 0,
+                        ..FontSettings::default()
+                    },
+                )
+                .map_err(|e| format!("Failed parsing font '{}': {}", name, e))?,
+            );
+            let lock = MEM_LATIN_FONTS.get_or_init(|| RwLock::new([None, None, None]));
+            let mut guard = lock.write().map_err(|_| "Font lock poisoned".to_string())?;
+            guard[slot] = Some(Arc::clone(&font));
+            for s in guard.iter_mut() {
+                if s.is_none() {
+                    *s = Some(Arc::clone(&font));
+                }
+            }
+            FONT_GENERATION.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        "bangla" | "bn" | "bengali" => {
+            let owned = bytes.to_vec();
+            let face = rustybuzz::Face::from_slice(&owned, 0)
+                .ok_or_else(|| format!("Failed parsing Bangla font '{}' with rustybuzz", name))?;
+            let units_per_em = face.units_per_em().max(1) as f32;
+            let font = Font::from_bytes(
+                owned.clone(),
+                FontSettings {
+                    collection_index: 0,
+                    ..FontSettings::default()
+                },
+            )
+            .map_err(|e| format!("Failed parsing Bangla font '{}': {}", name, e))?;
+            let bf = Arc::new(BanglaFont {
+                bytes: owned,
+                font,
+                units_per_em,
+            });
+            let lock = MEM_BANGLA_FONT.get_or_init(|| RwLock::new(None));
+            let mut guard = lock.write().map_err(|_| "Font lock poisoned".to_string())?;
+            *guard = Some(bf);
+            FONT_GENERATION.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        "cjk" | "jp" | "kr" | "zh" => {
+            let font = Arc::new(
+                Font::from_bytes(
+                    bytes.to_vec(),
+                    FontSettings {
+                        collection_index: 0,
+                        ..FontSettings::default()
+                    },
+                )
+                .map_err(|e| format!("Failed parsing CJK font '{}': {}", name, e))?,
+            );
+            let lock = MEM_CJK_FONT.get_or_init(|| RwLock::new(None));
+            let mut guard = lock.write().map_err(|_| "Font lock poisoned".to_string())?;
+            *guard = Some(font);
+            FONT_GENERATION.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        _ => Err(format!(
+            "Unknown font slot '{}'. Expected bold, regular, mono, bangla, or cjk",
+            name
+        )),
+    }
+}
+
 /// Sets an optional custom TTF/TTC font path for Bangla Unicode shaping.
 /// Must be called before the first Bangla text measurement/draw.
 pub fn set_bangla_font_override(path: PathBuf) {
@@ -52,7 +145,54 @@ pub fn set_cjk_font_override(path: PathBuf) {
     let _ = CJK_FONT_OVERRIDE.set(path);
 }
 
+fn mem_latin_font(slot: usize) -> Option<Arc<Font>> {
+    MEM_LATIN_FONTS
+        .get()
+        .and_then(|l| l.read().ok())
+        .and_then(|g| g.get(slot).cloned().flatten())
+}
+
+fn mem_bangla_font() -> Option<Arc<BanglaFont>> {
+    MEM_BANGLA_FONT
+        .get()
+        .and_then(|l| l.read().ok())
+        .and_then(|g| g.clone())
+}
+
+fn mem_cjk_font() -> Option<Arc<Font>> {
+    MEM_CJK_FONT
+        .get()
+        .and_then(|l| l.read().ok())
+        .and_then(|g| g.clone())
+}
+
+fn with_latin_font<R>(slot: usize, f: impl FnOnce(&Font) -> R) -> Option<R> {
+    if let Some(mf) = mem_latin_font(slot) {
+        return Some(f(&mf));
+    }
+    latin_fonts().fonts.get(slot).and_then(|o| o.as_ref()).map(f)
+}
+
+fn with_bangla_font<R>(f: impl FnOnce(&BanglaFont) -> R) -> Option<R> {
+    if let Some(mf) = mem_bangla_font() {
+        return Some(f(&mf));
+    }
+    bangla_font().map(f)
+}
+
+fn with_cjk_font<R>(f: impl FnOnce(&Font) -> R) -> Option<R> {
+    if let Some(mf) = mem_cjk_font() {
+        return Some(f(&mf));
+    }
+    cjk_font().map(f)
+}
+
 fn cjk_font() -> Option<&'static Font> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     CJK_FONT
         .get_or_init(|| {
             if let Some(path) = CJK_FONT_OVERRIDE.get() {
@@ -68,6 +208,9 @@ fn cjk_font() -> Option<&'static Font> {
                 r"C:\Windows\Fonts\msyhbd.ttc",
                 r"C:\Windows\Fonts\msgothic.ttc",
                 r"C:\Windows\Fonts\meiryob.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+                "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
             ] {
                 if let Ok(bytes) = fs::read(path) {
                     if let Ok(f) = Font::from_bytes(bytes, FontSettings { collection_index: 0, ..FontSettings::default() }) {
@@ -92,6 +235,7 @@ pub fn is_cjk_char(ch: char) -> bool {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn load_first_font(candidates: &[&str]) -> Option<Font> {
     for path in candidates {
         if let Ok(bytes) = fs::read(path) {
@@ -104,23 +248,39 @@ fn load_first_font(candidates: &[&str]) -> Option<Font> {
 }
 
 fn latin_fonts() -> &'static LatinFontSet {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return LATIN_FONTS.get_or_init(|| LatinFontSet {
+            fonts: [None, None, None],
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     LATIN_FONTS.get_or_init(|| {
         let bold = load_first_font(&[
             r"C:\Windows\Fonts\segoeuib.ttf",
             r"C:\Windows\Fonts\arialbd.ttf",
             r"C:\Windows\Fonts\consolab.ttf",
             r"C:\Windows\Fonts\bahnschrift.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
         ]);
         let regular = load_first_font(&[
             r"C:\Windows\Fonts\segoeui.ttf",
             r"C:\Windows\Fonts\arial.ttf",
             r"C:\Windows\Fonts\consola.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
         ]);
         let mono = load_first_font(&[
             r"C:\Windows\Fonts\consolab.ttf",
             r"C:\Windows\Fonts\consola.ttf",
             r"C:\Windows\Fonts\segoeuib.ttf",
             r"C:\Windows\Fonts\segoeui.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Courier New Bold.ttf",
         ]);
 
         let mut fonts = [bold, regular, mono];
@@ -136,6 +296,7 @@ fn latin_fonts() -> &'static LatinFontSet {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn load_bangla_font_from_path(path: &Path) -> Option<BanglaFont> {
     let bytes = fs::read(path).ok()?;
     let face = rustybuzz::Face::from_slice(&bytes, 0)?;
@@ -153,6 +314,11 @@ fn load_bangla_font_from_path(path: &Path) -> Option<BanglaFont> {
 }
 
 fn bangla_font() -> Option<&'static BanglaFont> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     BANGLA_FONT
         .get_or_init(|| {
             if let Some(custom) = BANGLA_FONT_OVERRIDE.get() {
@@ -173,6 +339,8 @@ fn bangla_font() -> Option<&'static BanglaFont> {
                 r"C:\Windows\Fonts\NirmalaB.ttf",
                 r"C:\Windows\Fonts\Nirmala.ttf",
                 r"C:\Windows\Fonts\Nirmala.ttc",
+                "/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
             ];
             for path in candidates {
                 if let Some(bf) = load_bangla_font_from_path(Path::new(path)) {
@@ -277,12 +445,22 @@ struct PositionedGlyph {
 /// - Automatically shapes Bangla (`U+0980..=U+09FF`) conjuncts & vowel signs via `rustybuzz`.
 pub struct TextRenderer {
     cache: HashMap<GlyphKey, CachedGlyph>,
+    font_gen: u64,
 }
 
 impl TextRenderer {
     pub fn new() -> Self {
         Self {
             cache: HashMap::new(),
+            font_gen: font_generation(),
+        }
+    }
+
+    fn sync_font_generation(&mut self) {
+        let g = font_generation();
+        if g != self.font_gen {
+            self.cache.clear();
+            self.font_gen = g;
         }
     }
 
@@ -296,20 +474,23 @@ impl TextRenderer {
         glyph_id: u16,
         px_int: u16,
     ) -> Option<&CachedGlyph> {
+        self.sync_font_generation();
         let key = GlyphKey {
             font_slot,
             glyph_id,
             px_int,
         };
         if !self.cache.contains_key(&key) {
-            let font = if font_slot == BANGLA_SLOT {
-                &bangla_font()?.font
+            let raster = if font_slot == BANGLA_SLOT {
+                with_bangla_font(|bf| bf.font.rasterize_indexed(glyph_id, px_int as f32))?
             } else if font_slot == CJK_SLOT {
-                cjk_font()?
+                with_cjk_font(|cf| cf.rasterize_indexed(glyph_id, px_int as f32))?
             } else {
-                latin_fonts().fonts[font_slot as usize].as_ref()?
+                with_latin_font(font_slot as usize, |f| {
+                    f.rasterize_indexed(glyph_id, px_int as f32)
+                })?
             };
-            let (metrics, bitmap) = font.rasterize_indexed(glyph_id, px_int as f32);
+            let (metrics, bitmap) = raster;
             self.cache.insert(key, CachedGlyph { metrics, bitmap });
         }
         self.cache.get(&key)
@@ -321,35 +502,39 @@ impl TextRenderer {
         text: &str,
         px_int: u16,
     ) -> Vec<PositionedGlyph> {
+        self.sync_font_generation();
         let mut out = Vec::with_capacity(text.len());
         let runs = split_script_runs(text);
         let latin_slot = style.slot();
 
         for (is_bn, slice) in runs {
             if is_bn {
-                if let Some(bf) = bangla_font() {
-                    if let Some(face) = rustybuzz::Face::from_slice(&bf.bytes, 0) {
-                        let mut buf = rustybuzz::UnicodeBuffer::new();
-                        buf.push_str(slice);
-                        buf.set_script(rustybuzz::script::BENGALI);
-                        buf.set_direction(rustybuzz::Direction::LeftToRight);
-                        let shaped = rustybuzz::shape(&face, &[], buf);
-                        let scale = px_int as f32 / bf.units_per_em;
-                        for (info, pos) in shaped
-                            .glyph_infos()
-                            .iter()
-                            .zip(shaped.glyph_positions().iter())
-                        {
-                            out.push(PositionedGlyph {
-                                font_slot: BANGLA_SLOT,
-                                glyph_id: info.glyph_id as u16,
-                                x_offset: pos.x_offset as f32 * scale,
-                                y_offset: pos.y_offset as f32 * scale,
-                                x_advance: pos.x_advance as f32 * scale,
-                            });
-                        }
-                        continue;
-                    }
+                let shaped_bn = with_bangla_font(|bf| {
+                    let face = rustybuzz::Face::from_slice(&bf.bytes, 0)?;
+                    let mut buf = rustybuzz::UnicodeBuffer::new();
+                    buf.push_str(slice);
+                    buf.set_script(rustybuzz::script::BENGALI);
+                    buf.set_direction(rustybuzz::Direction::LeftToRight);
+                    let shaped = rustybuzz::shape(&face, &[], buf);
+                    let scale = px_int as f32 / bf.units_per_em;
+                    let glyphs: Vec<PositionedGlyph> = shaped
+                        .glyph_infos()
+                        .iter()
+                        .zip(shaped.glyph_positions().iter())
+                        .map(|(info, pos)| PositionedGlyph {
+                            font_slot: BANGLA_SLOT,
+                            glyph_id: info.glyph_id as u16,
+                            x_offset: pos.x_offset as f32 * scale,
+                            y_offset: pos.y_offset as f32 * scale,
+                            x_advance: pos.x_advance as f32 * scale,
+                        })
+                        .collect();
+                    Some(glyphs)
+                })
+                .flatten();
+                if let Some(glyphs) = shaped_bn {
+                    out.extend(glyphs);
+                    continue;
                 }
             }
 
@@ -358,28 +543,37 @@ impl TextRenderer {
             let mut prev_latin: Option<char> = None;
             for ch in slice.chars() {
                 if is_cjk_char(ch) {
-                    if let Some(cf) = cjk_font() {
+                    let cjk_glyph = with_cjk_font(|cf| {
                         let gid = cf.lookup_glyph_index(ch);
                         if gid != 0 {
                             let metrics = cf.metrics_indexed(gid, px_f);
-                            out.push(PositionedGlyph {
+                            Some(PositionedGlyph {
                                 font_slot: CJK_SLOT,
                                 glyph_id: gid,
                                 x_offset: 0.0,
                                 y_offset: 0.0,
                                 x_advance: metrics.advance_width,
-                            });
-                            prev_latin = None;
-                            continue;
+                            })
+                        } else {
+                            None
                         }
+                    })
+                    .flatten();
+                    if let Some(g) = cjk_glyph {
+                        out.push(g);
+                        prev_latin = None;
+                        continue;
                     }
                 }
-                if let Some(font) = latin_fonts().fonts[latin_slot as usize].as_ref() {
+                let latin_glyph = with_latin_font(latin_slot as usize, |font| {
                     let gid = font.lookup_glyph_index(ch);
                     let kern = prev_latin
                         .and_then(|p| font.horizontal_kern(p, ch, px_f))
                         .unwrap_or(0.0);
                     let metrics = font.metrics_indexed(gid, px_f);
+                    (gid, kern, metrics.advance_width)
+                });
+                if let Some((gid, kern, advance_width)) = latin_glyph {
                     if kern != 0.0 {
                         if let Some(last) = out.last_mut() {
                             last.x_advance += kern;
@@ -390,7 +584,7 @@ impl TextRenderer {
                         glyph_id: gid,
                         x_offset: 0.0,
                         y_offset: 0.0,
-                        x_advance: metrics.advance_width,
+                        x_advance: advance_width,
                     });
                     prev_latin = Some(ch);
                 }

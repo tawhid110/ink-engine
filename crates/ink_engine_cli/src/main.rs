@@ -1,47 +1,22 @@
-mod assets;
-mod audio;
-mod backdrop;
-mod bio;
-mod brush;
-mod character;
-mod dsl;
-mod fracture;
-mod ink;
-mod lighting;
-mod manhwa;
-mod noise;
-mod particles;
-mod physics;
-mod postfx;
 #[cfg(feature = "preview")]
 mod preview;
-mod render;
-mod rig;
-mod sakuga;
-mod schema;
-mod screentone;
-mod subtitles;
-mod svg_import;
-mod text;
-mod timeline;
-mod transition;
-mod vector;
-mod vfx;
-mod weather;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use physics::TimelineClock;
-use render::{
+use ink_engine_core::physics::TimelineClock;
+use ink_engine_core::render::{
     render_contact_sheet_with_audio, render_frames_with_audio, render_single_frame_with_audio,
     render_theme_sheet_with_subtitles,
 };
-use schema::{Scene, Theme};
+use ink_engine_core::schema::{Scene, Theme};
+use ink_engine_core::subtitles::{
+    parse_subtitle_color, SubtitleStyle, SubtitleStyleConfig, SubtitleTrack,
+};
+use ink_engine_core::{audio, dsl, text};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use subtitles::{parse_subtitle_color, SubtitleStyle, SubtitleStyleConfig, SubtitleTrack};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliTheme {

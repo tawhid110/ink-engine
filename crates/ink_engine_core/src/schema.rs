@@ -4928,7 +4928,13 @@ mod tests {
 
     #[test]
     fn all_existing_json_scenes_deserialize_and_validate() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root_buf = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
+        let root = root_buf.as_path();
         let scenes = [
             "demos/demo_anime.json",
             "benchmarks/scene_01_minimal.json",

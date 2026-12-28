@@ -11,6 +11,7 @@ use crate::schema::{
     LayerMeta, PaintSpec, SchematicNode, StrokeLineCap, StrokeLineJoin, StrokeSpec, VectorFillRule,
 };
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::Path;
 
@@ -935,6 +936,7 @@ pub fn import_svg_str(
 }
 
 /// Loads and imports a multi-layer `.svg` file resolved against `base_dir`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn import_svg_file(
     src: &str,
     base_dir: Option<&Path>,

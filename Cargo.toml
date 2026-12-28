@@ -1,21 +1,18 @@
-[package]
-name = "ink_engine"
-version = "1.1.0"
+[workspace]
+resolver = "2"
+members = [
+    "crates/ink_engine_core",
+    "crates/ink_engine_cli",
+]
+default-members = [
+    "crates/ink_engine_core",
+    "crates/ink_engine_cli",
+]
+
+[workspace.package]
+version = "3.0.0"
 edition = "2021"
-
-[features]
-default = []
-preview = []
-
-[dependencies]
-tiny-skia = "0.12"
-fontdue = "0.9"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-clap = { version = "4", features = ["derive"] }
-serde_yaml = "0.9"
-rayon = "1"
-rustybuzz = "0.20"
+license = "MIT OR Apache-2.0"
 
 [profile.dev]
 opt-level = 1

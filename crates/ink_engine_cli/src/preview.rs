@@ -1,9 +1,9 @@
-use crate::dsl;
-use crate::physics::TimelineClock;
-use crate::render::{render_frame_into_with_subtitles, RenderContext};
-use crate::schema::{Scene, Theme};
-use crate::subtitles::{SubtitleStyleConfig, SubtitleTrack};
-use crate::text::{FontStyle, TextRenderer};
+use ink_engine_core::dsl;
+use ink_engine_core::physics::TimelineClock;
+use ink_engine_core::render::{render_frame_into_with_subtitles, RenderContext};
+use ink_engine_core::schema::{Scene, Theme};
+use ink_engine_core::subtitles::{SubtitleStyleConfig, SubtitleTrack};
+use ink_engine_core::text::{FontStyle, TextRenderer};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -1181,7 +1181,13 @@ mod tests {
 
     #[test]
     fn preview_session_steps_scrubs_loops_and_cycles_theme() {
-        let scene_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = if manifest.join("showcase").exists() {
+            manifest.to_path_buf()
+        } else {
+            manifest.parent().unwrap().parent().unwrap().to_path_buf()
+        };
+        let scene_path = root
             .join("showcase")
             .join("v1_release")
             .join("v1_bio_explainer.yaml");
