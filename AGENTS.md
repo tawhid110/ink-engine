@@ -20,7 +20,7 @@ Installed binary: **`C:\Users\hp\.cargo\bin\ink_engine.exe`** (`ink_engine 1.1.0
    ```cmd
    cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" && cd /d "d:\work\ink engine\ink_engine" && set CARGO_INCREMENTAL=0 && cargo test --release --offline && cargo build --release --offline && cargo build --release --features preview --offline'
    ```
-   All **152/152** tests must pass with **0 `rustc` warnings**. Note: all paths containing `d:\work\ink engine` MUST be double-quoted in PowerShell/cmd.
+   All **159/159** tests must pass with **0 `rustc` warnings**. Note: all paths containing `d:\work\ink engine` MUST be double-quoted in PowerShell/cmd.
 8. **Default `--threads 8` is safe:** Peak RAM is **`~158–170 MB`** at `1920×1080` or `1080×1920` (with 2.5D parallax enabled) and **`~116 MB`** at `1080×1080`. Use `--threads 4` only if you want even tighter RAM (`~118–123 MB`).
 
 ---
@@ -119,6 +119,9 @@ Any position field accepts `[x, y]`, `"anchor_name"`, `"anchor_name + [dx, dy]"`
   - `slash` / `clash` optional fields: `element` (`none` | `water` | `fire` | `lightning` | `shadow`), `smear_echoes` (`0..=6`), `trail_dt` (`0.0..=0.5`), `impact_style` (`bw_invert` | `spot_color_flash` | `halftone_blast` | `ink_splatter`), `spot_color` (`"#RRGGBB"`).
   - `impact_burst` (`environment[]` node or verb): `{ id?, at, style: yutapon_cubes|kanada_smoke|both, force (0.1..=5.0), count (1..=80), seed, ground_y? }` — tumbling 3D cel-shaded debris cubes, union-silhouette 2-tone cel smoke puffs, and radial ground craters.
   - `impact_frame` verb (or `impact_style` + `spot_color` on `slash` / `clash` / `shatter_prop` / `lyse`): `{ style, frames (1..=6), spot_color?, alternating_polarity (true), ca_decay_frames (2), center?, seed? }`.
+- **Manhwa Panels & Cutout Bone Rigs (v2.5b — Steps 8.1–8.3):**
+  - `panel` (`environment[]`): `{ id, polygon: [[x,y],...], border_width (10), border_color, gutter_color?, bg_color?, screentone?, clip_children[], popout_children[], scroll_offset?, shatter_at?, shatter_force (1.25), seed }` — 3-pass masked interior + inked border + unclipped pop-out across gutters + Voronoi shatter (`shatter_panel { target, force? }` or `shatter_prop`). Camera mode `webtoon_scroll { from_y, to_y, curve? }`.
+  - `bone_rig` (`environment[]`): `{ id, at, scale, rot_deg, bones[], ik_constraints[], attachments[], verlet_chains[] }` — DFS cycle-checked FK + 2-bone IK, swappable PNG/SVG attachments, optional `mesh { cols, rows, influence_bones?, wind_amp, wind_freq, breathe_amp, breathe_hz, pin_top, seed }` triangle deformation, and fixed-step `60 Hz` pre-baked `verlet_chains` with emissive bloom rims. Verbs: `pose_bone { rig, bone, rot_deg?, pos?, scale?, curve? }`, `swap_attachment { rig, attachment, visible }`, `ik_target { rig, constraint, to, curve? }`.
 - **Anime / Mechanical:** `enter` (`gait?`), `dash_to` (`gait?`), `slash`, `clash`, `block`, `knockback`, `shatter_prop`
   - `gait`: `auto` (default: `walk <180 px/s`, `run 180..=520 px/s`, `flash_step >520 px/s`) | `walk` | `run` | `flash_step`
 - **Bio / Immunology:** `spawn_bio`, `flow_vessel` *(alias `flow_along`)*, `crawl_to`, `bind`, `degranulate`, `engulf`, `divide`, `lyse`

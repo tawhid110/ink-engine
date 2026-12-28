@@ -114,6 +114,17 @@ impl AssetCache {
                     let resolved = resolve_asset_path(src, base_dir);
                     cache.load_png_file(src, &resolved)?;
                 }
+                SchematicNode::BoneRig { attachments, .. } => {
+                    for att in attachments {
+                        if let Some(ref src) = att.sprite {
+                            if src.starts_with("mem://") {
+                                continue;
+                            }
+                            let resolved = resolve_asset_path(src, base_dir);
+                            cache.load_png_file(src, &resolved)?;
+                        }
+                    }
+                }
                 _ => {}
             }
         }

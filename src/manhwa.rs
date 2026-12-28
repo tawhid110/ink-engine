@@ -7,7 +7,8 @@
 
 use crate::ink::ThemeConfig;
 use crate::noise::{fbm_1d, hash_2d};
-use crate::schema::{BubbleVariant, LayerMeta, Theme};
+use crate::physics::Vec2;
+use crate::schema::{BreakEvent, BreakMode, BubbleVariant, LayerMeta, ScreentoneKind, Theme};
 use crate::subtitles::parse_subtitle_color;
 use crate::text::{contains_bangla, FontStyle, TextRenderer};
 use std::f32::consts::{PI, TAU};
@@ -743,6 +744,156 @@ pub fn draw_sfx_text(
     }
 }
 
+// ============================================================================
+// Step 8.1 — Dynamic Manhwa Panels, Scroll & Pop-Out Layers
+// ============================================================================
+
+/// Builds a closed `tiny_skia::Path` from a slanted manhwa panel polygon.
+pub fn build_panel_path(polygon: &[[f32; 2]]) -> Option<Path> {
+    if polygon.len() < 3 {
+        return None;
+    }
+    polygon_path(polygon)
+}
+
+/// Fills the interior backdrop and optional manga screentone strictly inside `polygon`.
+pub fn draw_panel_interior_bg(
+    pixmap: &mut Pixmap,
+    polygon: &[[f32; 2]],
+    bg_color: Option<&str>,
+    screentone: Option<&ScreentoneKind>,
+    cfg: &ThemeConfig,
+    xform: Transform,
+) {
+    let Some(path) = build_panel_path(polygon) else {
+        return;
+    };
+    let bg = bg_color
+        .and_then(|s| crate::vector::resolve_paint_color(s).ok())
+        .unwrap_or(match cfg.theme {
+            Theme::MangaBw => Color::from_rgba8(245, 242, 234, 255),
+            Theme::Blueprint => Color::from_rgba8(14, 34, 62, 255),
+            Theme::KurzgesagtVector => Color::from_rgba8(32, 28, 72, 255),
+            _ => cfg.bg,
+        });
+    let mut paint = Paint::default();
+    paint.set_color(bg);
+    paint.anti_alias = true;
+    pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
+
+    if let Some(st) = screentone {
+        if let Some(mut mask) = tiny_skia::Mask::new(pixmap.width(), pixmap.height()) {
+            mask.fill_path(&path, FillRule::Winding, true, xform);
+            crate::screentone::draw_screentone_masked(pixmap, &mask, st, xform);
+        }
+    }
+}
+
+/// Strokes the crisp inked frame border (and optional outer gutter halo) around `polygon`.
+pub fn draw_panel_border(
+    pixmap: &mut Pixmap,
+    polygon: &[[f32; 2]],
+    border_width: f32,
+    border_color: &str,
+    gutter_color: Option<&str>,
+    xform: Transform,
+) {
+    if border_width <= 0.05 {
+        return;
+    }
+    let Some(path) = build_panel_path(polygon) else {
+        return;
+    };
+    if let Some(gc_str) = gutter_color {
+        if let Ok(gc) = crate::vector::resolve_paint_color(gc_str) {
+            let mut gp = Paint::default();
+            gp.set_color(gc);
+            gp.anti_alias = true;
+            let gs = Stroke {
+                width: border_width + 12.0,
+                line_cap: LineCap::Square,
+                line_join: LineJoin::Miter,
+                ..Default::default()
+            };
+            pixmap.stroke_path(&path, &gp, &gs, xform, None);
+        }
+    }
+    let bc = crate::vector::resolve_paint_color(border_color)
+        .unwrap_or_else(|_| Color::from_rgba8(10, 10, 13, 255));
+    let mut bp = Paint::default();
+    bp.set_color(bc);
+    bp.anti_alias = true;
+    let bs = Stroke {
+        width: border_width,
+        line_cap: LineCap::Square,
+        line_join: LineJoin::Miter,
+        ..Default::default()
+    };
+    pixmap.stroke_path(&path, &bp, &bs, xform, None);
+}
+
+/// Draws Voronoi stress cracks right before `shatter_at`, or full exploding Voronoi shards
+/// integrated with `src/fracture.rs` after `shatter_at`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_panel_shattered(
+    pixmap: &mut Pixmap,
+    glow_buf: Option<&mut Pixmap>,
+    polygon: &[[f32; 2]],
+    bg_color: Option<&str>,
+    border_color: &str,
+    shatter_at: f32,
+    shatter_force: f32,
+    seed: u64,
+    t: f32,
+    ground_y: f32,
+    cfg: &ThemeConfig,
+    xform: Transform,
+    glow_xform: Transform,
+) {
+    if polygon.len() < 3 {
+        return;
+    }
+    let poly_v: Vec<Vec2> = polygon.iter().map(|p| Vec2::from_arr(*p)).collect();
+    let cx: f32 = poly_v.iter().map(|p| p.x).sum::<f32>() / poly_v.len() as f32;
+    let cy: f32 = poly_v.iter().map(|p| p.y).sum::<f32>() / poly_v.len() as f32;
+    let impact_world = Vec2::new(cx, cy);
+    let dt = (t - shatter_at).max(0.0);
+    let base_fill = bg_color
+        .and_then(|s| crate::vector::resolve_paint_color(s).ok())
+        .unwrap_or(match cfg.theme {
+            Theme::MangaBw => Color::from_rgba8(245, 242, 234, 255),
+            _ => cfg.bg,
+        });
+    let shadow_fill = crate::vector::resolve_paint_color(border_color)
+        .unwrap_or_else(|_| Color::from_rgba8(10, 10, 13, 255));
+    let be = BreakEvent {
+        mode: BreakMode::Shatter,
+        crack_at: (shatter_at - 0.18).max(0.0),
+        break_at: shatter_at,
+        impact_point: Some([0.0, 0.0]),
+        shard_count: Some(14),
+        force: Some(shatter_force),
+        seed: Some(seed),
+    };
+    crate::fracture::draw_shattered_polygon(
+        pixmap,
+        glow_buf,
+        &poly_v,
+        impact_world,
+        dt,
+        &be,
+        base_fill,
+        shadow_fill,
+        true,
+        None,
+        ground_y,
+        cfg.cyan,
+        cfg,
+        xform,
+        glow_xform,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -792,5 +943,38 @@ mod tests {
         let lobes = build_thought_cloud_lobes([300.0, 300.0], 140.0, 90.0, 7);
         assert_eq!(lobes.len(), 14);
         assert!(lobes.iter().all(|(c, r)| c[0].is_finite() && c[1].is_finite() && *r > 10.0));
+    }
+
+    #[test]
+    fn panel_clips_interior_and_shatter_is_deterministic() {
+        let cfg = ThemeConfig::for_theme(Theme::MangaBw);
+        let poly = [
+            [80.0f32, 100.0],
+            [320.0, 70.0],
+            [300.0, 280.0],
+            [60.0, 310.0],
+        ];
+        let mut pm = Pixmap::new(400, 400).unwrap();
+        let mut interior = Pixmap::new(400, 400).unwrap();
+        for px in interior.data_mut().chunks_exact_mut(4) {
+            px.copy_from_slice(&[255, 0, 0, 255]);
+        }
+        let path = build_panel_path(&poly).expect("panel path");
+        let mut mask = tiny_skia::Mask::new(400, 400).unwrap();
+        mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+        pm.draw_pixmap(0, 0, interior.as_ref(), &PixmapPaint::default(), Transform::identity(), Some(&mask));
+        let outside_i = ((10 * 400 + 10) * 4) as usize;
+        assert_eq!(pm.data()[outside_i + 3], 0, "clipped child leaked outside slanted panel");
+        let inside_i = ((190 * 400 + 190) * 4) as usize;
+        assert_eq!(pm.data()[inside_i], 255);
+        assert_eq!(pm.data()[inside_i + 3], 255);
+
+        let mut s1 = Pixmap::new(400, 400).unwrap();
+        let mut s2 = Pixmap::new(400, 400).unwrap();
+        draw_panel_shattered(&mut s1, None, &poly, Some("#F5F2EA"), "#0A0A0D", 1.0, 1.3, 42, 1.35, 380.0, &cfg, Transform::identity(), Transform::identity());
+        draw_panel_shattered(&mut s2, None, &poly, Some("#F5F2EA"), "#0A0A0D", 1.0, 1.3, 42, 1.35, 380.0, &cfg, Transform::identity(), Transform::identity());
+        assert_eq!(s1.data(), s2.data());
+        let non_empty = s1.data().chunks_exact(4).filter(|p| p[3] > 20).count();
+        assert!(non_empty > 500, "shattered panel rendered too few pixels ({})", non_empty);
     }
 }

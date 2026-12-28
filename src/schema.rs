@@ -1944,6 +1944,172 @@ fn default_burst_seed() -> u64 {
     1337
 }
 
+/// Hierarchical 2D bone definition for `SchematicNode::BoneRig` (Step 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoneDef {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub rest_local_pos: [f32; 2],
+    #[serde(default)]
+    pub rest_local_rot_deg: f32,
+    #[serde(default)]
+    pub length: f32,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub rot_track: Track<f32>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub pos_track: Track<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub scale_track: Track<[f32; 2]>,
+}
+
+/// 2-bone analytical IK constraint targeting a rig-space point (Step 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RigIkConstraint {
+    pub id: String,
+    pub upper_bone: String,
+    pub lower_bone: String,
+    #[serde(default)]
+    pub target: [f32; 2],
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub target_track: Track<[f32; 2]>,
+    #[serde(default = "default_facing")]
+    pub bend_sign: f32,
+    #[serde(default = "default_one")]
+    pub mix: f32,
+}
+
+fn default_pivot_center() -> [f32; 2] {
+    [0.5, 0.5]
+}
+fn default_mesh_cols() -> u32 {
+    6
+}
+fn default_mesh_rows() -> u32 {
+    8
+}
+fn default_wind_freq() -> f32 {
+    1.8
+}
+fn default_breathe_hz() -> f32 {
+    0.45
+}
+
+/// Optional 2D triangle-mesh deformation settings for a PNG `RigAttachment` (Step 8.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RigMeshSpec {
+    #[serde(default = "default_mesh_cols")]
+    pub cols: u32,
+    #[serde(default = "default_mesh_rows")]
+    pub rows: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub influence_bones: Vec<String>,
+    #[serde(default)]
+    pub wind_amp: f32,
+    #[serde(default = "default_wind_freq")]
+    pub wind_freq: f32,
+    #[serde(default)]
+    pub breathe_amp: f32,
+    #[serde(default = "default_breathe_hz")]
+    pub breathe_hz: f32,
+    #[serde(default = "default_true")]
+    pub pin_top: bool,
+    #[serde(default)]
+    pub seed: u64,
+}
+
+fn default_verlet_nodes() -> usize {
+    9
+}
+fn default_verlet_len() -> f32 {
+    180.0
+}
+fn default_verlet_w_start() -> f32 {
+    34.0
+}
+fn default_verlet_w_end() -> f32 {
+    8.0
+}
+fn default_verlet_gravity() -> f32 {
+    680.0
+}
+fn default_verlet_turb() -> f32 {
+    120.0
+}
+fn default_verlet_damping() -> f32 {
+    0.94
+}
+fn default_verlet_color() -> String {
+    "#1E1B2E".to_string()
+}
+
+/// Multi-chain Verlet secondary physics attachment (cape, hair locks, shadow aura) (Step 8.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RigVerletChainSpec {
+    pub id: String,
+    pub bone_id: String,
+    #[serde(default)]
+    pub local_offset: [f32; 2],
+    #[serde(default = "default_verlet_nodes")]
+    pub node_count: usize,
+    #[serde(default = "default_verlet_len")]
+    pub length: f32,
+    #[serde(default = "default_verlet_w_start")]
+    pub width_start: f32,
+    #[serde(default = "default_verlet_w_end")]
+    pub width_end: f32,
+    #[serde(default = "default_verlet_gravity")]
+    pub gravity: f32,
+    #[serde(default)]
+    pub wind: [f32; 2],
+    #[serde(default = "default_verlet_turb")]
+    pub turbulence: f32,
+    #[serde(default = "default_verlet_damping")]
+    pub damping: f32,
+    #[serde(default = "default_verlet_color")]
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_color: Option<String>,
+    #[serde(default)]
+    pub emissive_rim: bool,
+    #[serde(default)]
+    pub z_offset: i32,
+    #[serde(default)]
+    pub seed: u64,
+}
+
+/// Vector or transparent PNG cutout attachment mounted on a bone (Step 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RigAttachment {
+    pub id: String,
+    pub bone_id: String,
+    #[serde(default)]
+    pub z_offset: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sprite: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_d: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<PaintSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<StrokeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f32; 2]>,
+    #[serde(default = "default_pivot_center")]
+    pub pivot: [f32; 2],
+    #[serde(default)]
+    pub local_offset: [f32; 2],
+    #[serde(default)]
+    pub local_rot_deg: f32,
+    #[serde(default = "default_one")]
+    pub visible: f32,
+    #[serde(default, skip_serializing_if = "Track::is_empty")]
+    pub visible_track: Track<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<RigMeshSpec>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SchematicNode {
@@ -2461,6 +2627,62 @@ pub enum SchematicNode {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    Panel {
+        id: String,
+        polygon: Vec<[f32; 2]>,
+        #[serde(default = "default_panel_border_width")]
+        border_width: f32,
+        #[serde(default = "default_panel_border_color")]
+        border_color: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gutter_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bg_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screentone: Option<ScreentoneKind>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clip_children: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        popout_children: Vec<String>,
+        #[serde(default, skip_serializing_if = "Track::is_empty")]
+        scroll_offset: Track<[f32; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shatter_at: Option<f32>,
+        #[serde(default = "default_panel_shatter_force")]
+        shatter_force: f32,
+        #[serde(default = "default_burst_seed")]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    BoneRig {
+        id: String,
+        at: [f32; 2],
+        #[serde(default = "default_vec_scale")]
+        scale: [f32; 2],
+        #[serde(default)]
+        rot_deg: f32,
+        #[serde(default)]
+        bones: Vec<BoneDef>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ik_constraints: Vec<RigIkConstraint>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<RigAttachment>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        verlet_chains: Vec<RigVerletChainSpec>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+}
+
+fn default_panel_border_width() -> f32 {
+    10.0
+}
+fn default_panel_border_color() -> String {
+    "#0A0A0D".to_string()
+}
+fn default_panel_shatter_force() -> f32 {
+    1.25
 }
 
 impl SchematicNode {
@@ -2491,7 +2713,9 @@ impl SchematicNode {
             | SchematicNode::SpeechBubble { id, .. }
             | SchematicNode::SfxText { id, .. }
             | SchematicNode::ActionBackdrop { id, .. }
-            | SchematicNode::ImpactBurst { id, .. } => id.as_str(),
+            | SchematicNode::ImpactBurst { id, .. }
+            | SchematicNode::Panel { id, .. }
+            | SchematicNode::BoneRig { id, .. } => id.as_str(),
         }
     }
 
@@ -2522,7 +2746,9 @@ impl SchematicNode {
             | SchematicNode::SpeechBubble { meta, .. }
             | SchematicNode::SfxText { meta, .. }
             | SchematicNode::ActionBackdrop { meta, .. }
-            | SchematicNode::ImpactBurst { meta, .. } => meta,
+            | SchematicNode::ImpactBurst { meta, .. }
+            | SchematicNode::Panel { meta, .. }
+            | SchematicNode::BoneRig { meta, .. } => meta,
         }
     }
 
@@ -2553,7 +2779,9 @@ impl SchematicNode {
             | SchematicNode::SpeechBubble { meta, .. }
             | SchematicNode::SfxText { meta, .. }
             | SchematicNode::ActionBackdrop { meta, .. }
-            | SchematicNode::ImpactBurst { meta, .. } => meta,
+            | SchematicNode::ImpactBurst { meta, .. }
+            | SchematicNode::Panel { meta, .. }
+            | SchematicNode::BoneRig { meta, .. } => meta,
         }
     }
 
@@ -2572,7 +2800,17 @@ impl SchematicNode {
             | SchematicNode::SpeechBubble { at: center, .. }
             | SchematicNode::SfxText { at: center, .. }
             | SchematicNode::ActionBackdrop { center, .. }
-            | SchematicNode::ImpactBurst { at: center, .. } => *center,
+            | SchematicNode::ImpactBurst { at: center, .. }
+            | SchematicNode::BoneRig { at: center, .. } => *center,
+            SchematicNode::Panel { polygon, .. } => {
+                if polygon.is_empty() {
+                    [0.0, 0.0]
+                } else {
+                    let sx: f32 = polygon.iter().map(|p| p[0]).sum();
+                    let sy: f32 = polygon.iter().map(|p| p[1]).sum();
+                    [sx / polygon.len() as f32, sy / polygon.len() as f32]
+                }
+            }
             SchematicNode::StormClouds { .. }
             | SchematicNode::Rain { .. }
             | SchematicNode::Sakura { .. } => [0.0, 0.0],
@@ -3891,6 +4129,94 @@ impl Scene {
                             errs.push(format!("{}: ground_y must be finite", lbl));
                         }
                     }
+                }
+                SchematicNode::Panel {
+                    id,
+                    polygon,
+                    border_width,
+                    border_color,
+                    gutter_color,
+                    bg_color,
+                    screentone,
+                    scroll_offset,
+                    shatter_at,
+                    shatter_force,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] panel '{}'", i, id);
+                    if polygon.len() < 3 {
+                        errs.push(format!("{}: polygon must have >= 3 vertices (got {})", lbl, polygon.len()));
+                    }
+                    if polygon.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+                        errs.push(format!("{}: polygon vertices must be finite", lbl));
+                    }
+                    if !border_width.is_finite() || *border_width < 0.0 {
+                        errs.push(format!("{}: border_width must be finite and >= 0.0", lbl));
+                    }
+                    if let Err(e) = crate::vector::resolve_paint_color(border_color) {
+                        errs.push(format!("{}: invalid border_color '{}' ({})", lbl, border_color, e));
+                    }
+                    if let Some(gc) = gutter_color {
+                        if let Err(e) = crate::vector::resolve_paint_color(gc) {
+                            errs.push(format!("{}: invalid gutter_color '{}' ({})", lbl, gc, e));
+                        }
+                    }
+                    if let Some(bc) = bg_color {
+                        if let Err(e) = crate::vector::resolve_paint_color(bc) {
+                            errs.push(format!("{}: invalid bg_color '{}' ({})", lbl, bc, e));
+                        }
+                    }
+                    if let Some(st_kind) = screentone {
+                        if let ScreentoneKind::HalftoneDot { color, lpi, density, .. } = st_kind {
+                            if !lpi.is_finite() || *lpi <= 0.0 || !(0.0..=1.0).contains(density) {
+                                errs.push(format!("{}.screentone: invalid halftone parameters", lbl));
+                            }
+                            if let Err(e) = crate::vector::resolve_paint_color(color) {
+                                errs.push(format!("{}.screentone.color: {}", lbl, e));
+                            }
+                        }
+                    }
+                    scroll_offset.validate_finite(
+                        &format!("{}.scroll_offset", lbl),
+                        |v| v[0].is_finite() && v[1].is_finite(),
+                        &mut errs,
+                    );
+                    if let Some(sat) = shatter_at {
+                        if !sat.is_finite() || *sat < 0.0 {
+                            errs.push(format!("{}: shatter_at must be finite and >= 0.0", lbl));
+                        }
+                    }
+                    if !shatter_force.is_finite() || *shatter_force <= 0.0 {
+                        errs.push(format!("{}: shatter_force must be finite and > 0.0", lbl));
+                    }
+                }
+                SchematicNode::BoneRig {
+                    id,
+                    at,
+                    scale,
+                    rot_deg,
+                    bones,
+                    ik_constraints,
+                    attachments,
+                    verlet_chains,
+                    ..
+                } => {
+                    let lbl = format!("schematics[{}] bone_rig '{}'", i, id);
+                    if !at[0].is_finite() || !at[1].is_finite() {
+                        errs.push(format!("{}: at must be finite", lbl));
+                    }
+                    if !scale[0].is_finite() || !scale[1].is_finite() || !rot_deg.is_finite() {
+                        errs.push(format!("{}: scale/rot_deg must be finite", lbl));
+                    }
+                    crate::rig::validate_bone_rig(
+                        bones,
+                        ik_constraints,
+                        attachments,
+                        verlet_chains,
+                        self.base_dir.as_deref(),
+                        &lbl,
+                        &mut errs,
+                    );
                 }
             }
             node.meta()

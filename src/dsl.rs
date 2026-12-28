@@ -991,6 +991,66 @@ pub enum EnvProp {
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
+    Panel {
+        id: String,
+        polygon: Vec<AnchorRef>,
+        #[serde(default = "default_panel_border_width_dsl")]
+        border_width: f32,
+        #[serde(default = "default_panel_border_color_dsl")]
+        border_color: String,
+        #[serde(default)]
+        gutter_color: Option<String>,
+        #[serde(default)]
+        bg_color: Option<String>,
+        #[serde(default)]
+        screentone: Option<crate::schema::ScreentoneKind>,
+        #[serde(default)]
+        clip_children: Vec<String>,
+        #[serde(default)]
+        popout_children: Vec<String>,
+        #[serde(default)]
+        scroll_offset: Track<[f32; 2]>,
+        #[serde(default)]
+        shatter_at: Option<f32>,
+        #[serde(default = "default_panel_shatter_force_dsl")]
+        shatter_force: f32,
+        #[serde(default = "default_burst_seed")]
+        seed: u64,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+    BoneRig {
+        id: String,
+        at: AnchorRef,
+        #[serde(default = "default_vec_scale_dsl")]
+        scale: [f32; 2],
+        #[serde(default)]
+        rot_deg: f32,
+        #[serde(default)]
+        bones: Vec<crate::schema::BoneDef>,
+        #[serde(default)]
+        ik_constraints: Vec<crate::schema::RigIkConstraint>,
+        #[serde(default)]
+        attachments: Vec<crate::schema::RigAttachment>,
+        #[serde(default)]
+        verlet_chains: Vec<crate::schema::RigVerletChainSpec>,
+        #[serde(default, flatten)]
+        meta: LayerMeta,
+    },
+}
+
+fn default_vec_scale_dsl() -> [f32; 2] {
+    [1.0, 1.0]
+}
+
+fn default_panel_border_width_dsl() -> f32 {
+    10.0
+}
+fn default_panel_border_color_dsl() -> String {
+    "#0A0A0D".to_string()
+}
+fn default_panel_shatter_force_dsl() -> f32 {
+    1.25
 }
 
 fn default_burst_force() -> f32 {
@@ -1104,6 +1164,10 @@ pub enum CameraDirective {
         path: Option<Track<[f32; 3]>>,
         #[serde(default)]
         dolly_zoom: Option<bool>,
+        #[serde(default)]
+        from_y: Option<f32>,
+        #[serde(default)]
+        to_y: Option<f32>,
     },
 }
 
@@ -1474,6 +1538,39 @@ pub enum BeatVerb {
         #[serde(default = "default_burst_seed")]
         seed: u64,
     },
+    ShatterPanel {
+        target: String,
+        #[serde(default)]
+        force: Option<f32>,
+    },
+    PoseBone {
+        rig: String,
+        bone: String,
+        #[serde(default)]
+        rot_deg: Option<f32>,
+        #[serde(default)]
+        pos: Option<[f32; 2]>,
+        #[serde(default)]
+        scale: Option<[f32; 2]>,
+        #[serde(default)]
+        curve: Option<CurveKind>,
+        #[serde(default)]
+        easing: Option<Easing>,
+    },
+    SwapAttachment {
+        rig: String,
+        attachment: String,
+        visible: bool,
+    },
+    IkTarget {
+        rig: String,
+        constraint: String,
+        to: AnchorRef,
+        #[serde(default)]
+        curve: Option<CurveKind>,
+        #[serde(default)]
+        easing: Option<Easing>,
+    },
 }
 
 fn default_impact_frames_dsl() -> u32 {
@@ -1521,6 +1618,10 @@ fn verb_name(verb: &BeatVerb) -> &'static str {
         BeatVerb::Morph { .. } => "morph",
         BeatVerb::ImpactBurst { .. } => "impact_burst",
         BeatVerb::ImpactFrame { .. } => "impact_frame",
+        BeatVerb::ShatterPanel { .. } => "shatter_panel",
+        BeatVerb::PoseBone { .. } => "pose_bone",
+        BeatVerb::SwapAttachment { .. } => "swap_attachment",
+        BeatVerb::IkTarget { .. } => "ik_target",
     }
 }
 
@@ -2828,6 +2929,81 @@ pub fn compile_beatsheet_with_base_dir(
                     meta: meta.clone(),
                 });
             }
+            EnvProp::Panel {
+                id,
+                polygon,
+                border_width,
+                border_color,
+                gutter_color,
+                bg_color,
+                screentone,
+                clip_children,
+                popout_children,
+                scroll_offset,
+                shatter_at,
+                shatter_force,
+                seed,
+                meta,
+            } => {
+                let mut pts = Vec::with_capacity(polygon.len());
+                for p in polygon {
+                    pts.push(spatial.resolve(p)?);
+                }
+                let cx = if pts.is_empty() {
+                    0.0
+                } else {
+                    pts.iter().map(|p| p[0]).sum::<f32>() / pts.len() as f32
+                };
+                let cy = if pts.is_empty() {
+                    0.0
+                } else {
+                    pts.iter().map(|p| p[1]).sum::<f32>() / pts.len() as f32
+                };
+                let key = id_key(id).to_string();
+                spatial.entity_pos.insert(key.clone(), [cx, cy]);
+                schematics.push(SchematicNode::Panel {
+                    id: key,
+                    polygon: pts,
+                    border_width: *border_width,
+                    border_color: border_color.clone(),
+                    gutter_color: gutter_color.clone(),
+                    bg_color: bg_color.clone(),
+                    screentone: screentone.clone(),
+                    clip_children: clip_children.iter().map(|c| id_key(c).to_string()).collect(),
+                    popout_children: popout_children.iter().map(|c| id_key(c).to_string()).collect(),
+                    scroll_offset: scroll_offset.clone(),
+                    shatter_at: *shatter_at,
+                    shatter_force: *shatter_force,
+                    seed: *seed,
+                    meta: meta.clone(),
+                });
+            }
+            EnvProp::BoneRig {
+                id,
+                at,
+                scale,
+                rot_deg,
+                bones,
+                ik_constraints,
+                attachments,
+                verlet_chains,
+                meta,
+            } => {
+                let pos = spatial.resolve(at)?;
+                let key = id_key(id).to_string();
+                spatial.entity_pos.insert(key.clone(), pos);
+                schematics.push(SchematicNode::BoneRig {
+                    id: key,
+                    at: pos,
+                    scale: *scale,
+                    rot_deg: *rot_deg,
+                    bones: bones.clone(),
+                    ik_constraints: ik_constraints.clone(),
+                    attachments: attachments.clone(),
+                    verlet_chains: verlet_chains.clone(),
+                    meta: meta.clone(),
+                });
+            }
             EnvProp::SfxText {
                 id,
                 at,
@@ -3360,6 +3536,16 @@ pub fn compile_beatsheet_with_base_dir(
                                 id, break_event, ..
                             } if id == target_key => {
                                 *break_event = Some(be.clone());
+                                found = true;
+                            }
+                            SchematicNode::Panel {
+                                id,
+                                shatter_at,
+                                shatter_force,
+                                ..
+                            } if id == target_key => {
+                                *shatter_at = Some(break_at);
+                                *shatter_force = *force;
                                 found = true;
                             }
                             _ => {}
@@ -3989,6 +4175,150 @@ pub fn compile_beatsheet_with_base_dir(
                     });
                     record_waveform_spike(&mut schematics, t_start);
                 }
+                BeatVerb::ShatterPanel { target, force } => {
+                    let target_key = id_key(target);
+                    let mut found = false;
+                    for node in &mut schematics {
+                        if let SchematicNode::Panel {
+                            id,
+                            shatter_at,
+                            shatter_force,
+                            ..
+                        } = node
+                        {
+                            if id == target_key {
+                                *shatter_at = Some(t_start);
+                                if let Some(f) = force {
+                                    *shatter_force = *f;
+                                }
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
+                        return Err(format!("shatter_panel: unknown panel '{}'", target_key));
+                    }
+                    record_waveform_spike(&mut schematics, t_start);
+                }
+                BeatVerb::PoseBone {
+                    rig,
+                    bone,
+                    rot_deg,
+                    pos,
+                    scale,
+                    curve,
+                    easing,
+                } => {
+                    let rkey = id_key(rig);
+                    let bkey = id_key(bone);
+                    let c = curve
+                        .or_else(|| easing.map(Into::into))
+                        .unwrap_or(CurveKind::EaseInOut);
+                    let mut found = false;
+                    for node in &mut schematics {
+                        if let SchematicNode::BoneRig { id, bones, .. } = node {
+                            if id == rkey {
+                                let b = bones
+                                    .iter_mut()
+                                    .find(|bn| bn.id == bkey)
+                                    .ok_or_else(|| format!("pose_bone: unknown bone '{}' on rig '{}'", bkey, rkey))?;
+                                if let Some(r) = rot_deg {
+                                    let prev = b.rot_track.eval(t_start, b.rest_local_rot_deg);
+                                    b.rot_track.upsert_key(Keyframe { t: t_start, value: prev, curve: c });
+                                    b.rot_track.upsert_key(Keyframe { t: t_end, value: *r, curve: CurveKind::Linear });
+                                }
+                                if let Some(p) = pos {
+                                    let prev = b.pos_track.eval(t_start, b.rest_local_pos);
+                                    b.pos_track.upsert_key(Keyframe { t: t_start, value: prev, curve: c });
+                                    b.pos_track.upsert_key(Keyframe { t: t_end, value: *p, curve: CurveKind::Linear });
+                                }
+                                if let Some(s) = scale {
+                                    let prev = b.scale_track.eval(t_start, [1.0, 1.0]);
+                                    b.scale_track.upsert_key(Keyframe { t: t_start, value: prev, curve: c });
+                                    b.scale_track.upsert_key(Keyframe { t: t_end, value: *s, curve: CurveKind::Linear });
+                                }
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
+                        return Err(format!("pose_bone: unknown bone_rig '{}'", rkey));
+                    }
+                }
+                BeatVerb::SwapAttachment {
+                    rig,
+                    attachment,
+                    visible,
+                } => {
+                    let rkey = id_key(rig);
+                    let akey = id_key(attachment);
+                    let mut found = false;
+                    for node in &mut schematics {
+                        if let SchematicNode::BoneRig { id, attachments, .. } = node {
+                            if id == rkey {
+                                let att = attachments
+                                    .iter_mut()
+                                    .find(|a| a.id == akey)
+                                    .ok_or_else(|| format!("swap_attachment: unknown attachment '{}' on rig '{}'", akey, rkey))?;
+                                if att.visible_track.keys.is_empty() && t_start > 1e-4 {
+                                    att.visible_track.upsert_key(Keyframe {
+                                        t: 0.0,
+                                        value: att.visible,
+                                        curve: CurveKind::Hold,
+                                    });
+                                }
+                                att.visible_track.upsert_key(Keyframe {
+                                    t: t_start,
+                                    value: if *visible { 1.0 } else { 0.0 },
+                                    curve: CurveKind::Hold,
+                                });
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
+                        return Err(format!("swap_attachment: unknown bone_rig '{}'", rkey));
+                    }
+                }
+                BeatVerb::IkTarget {
+                    rig,
+                    constraint,
+                    to,
+                    curve,
+                    easing,
+                } => {
+                    let rkey = id_key(rig);
+                    let ckey = id_key(constraint);
+                    let dest = spatial.resolve(to)?;
+                    let c = curve
+                        .or_else(|| easing.map(Into::into))
+                        .unwrap_or(CurveKind::EaseInOut);
+                    let mut found = false;
+                    for node in &mut schematics {
+                        if let SchematicNode::BoneRig {
+                            id,
+                            at,
+                            ik_constraints,
+                            ..
+                        } = node
+                        {
+                            if id == rkey {
+                                let local_dest = [dest[0] - at[0], dest[1] - at[1]];
+                                let ik = ik_constraints
+                                    .iter_mut()
+                                    .find(|k| k.id == ckey)
+                                    .ok_or_else(|| format!("ik_target: unknown constraint '{}' on rig '{}'", ckey, rkey))?;
+                                let prev = ik.target_track.eval(t_start, ik.target);
+                                ik.target_track.upsert_key(Keyframe { t: t_start, value: prev, curve: c });
+                                ik.target_track.upsert_key(Keyframe { t: t_end, value: local_dest, curve: CurveKind::Linear });
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
+                        return Err(format!("ik_target: unknown bone_rig '{}'", rkey));
+                    }
+                }
                 BeatVerb::Fade {
                     target,
                     to,
@@ -4475,10 +4805,34 @@ pub fn compile_beatsheet_with_base_dir(
                         aperture,
                         path,
                         dolly_zoom,
+                        from_y,
+                        to_y,
                     } => {
                         let norm_mode = mode
                             .as_deref()
                             .map(|m| m.trim().to_ascii_lowercase().replace(['-', ' '], "_"));
+                        if norm_mode.as_deref() == Some("webtoon_scroll")
+                            || (from_y.is_some() && to_y.is_some())
+                        {
+                            let fy = from_y.unwrap_or(center[1]);
+                            let ty = to_y.unwrap_or(center[1] + 900.0);
+                            let sc_curve = curve.unwrap_or(CurveKind::EaseInOut);
+                            let x = target
+                                .as_ref()
+                                .and_then(|a| spatial.resolve(a).ok())
+                                .map(|p| p[0])
+                                .unwrap_or(center[0]);
+                            camera_tracks.target.upsert_key(Keyframe {
+                                t: t_start,
+                                value: [x, fy],
+                                curve: sc_curve,
+                            });
+                            camera_tracks.target.upsert_key(Keyframe {
+                                t: t_end,
+                                value: [x, ty],
+                                curve: CurveKind::Linear,
+                            });
+                        }
                         let (def_zoom, def_shake, def_tr, def_dz) = match norm_mode.as_deref() {
                             Some("wide") => (0.90, 0.0, Some(1.0), false),
                             Some("push_in") => (1.18, 0.0, Some(1.0), false),

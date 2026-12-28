@@ -38,6 +38,7 @@ pub struct PreparedShot {
     pub backdrop: Arc<BackdropCache>,
     pub particle_bakes: Arc<ParticleBakeCache>,
     pub vector_paths: Arc<VectorPathCache>,
+    pub rig_bakes: Arc<crate::rig::RigBakeCache>,
     pub t_start: f32,
     pub t_end: f32,
     pub transition_in: crate::schema::TransitionSpec,
@@ -62,6 +63,7 @@ impl PreparedShot {
             let backdrop = Arc::new(BackdropCache::new_with_depth(out_w, out_h, &cfg, preset));
             let particle_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(&local));
             let vector_paths = Arc::new(VectorPathCache::preparse_for_scene(&local));
+            let rig_bakes = Arc::new(crate::rig::RigBakeCache::prebake_for_scene(&local));
             let clock = TimelineClock::build(&local);
             out.push(PreparedShot {
                 shot_scene: local,
@@ -70,6 +72,7 @@ impl PreparedShot {
                 backdrop,
                 particle_bakes,
                 vector_paths,
+                rig_bakes,
                 t_start: shot.t_start,
                 t_end: shot.t_end,
                 transition_in: shot.transition_in.clone(),
@@ -87,12 +90,14 @@ pub struct WorkerScratch {
     pub assets: Arc<AssetCache>,
     pub particle_bakes: Arc<ParticleBakeCache>,
     pub vector_paths: Arc<VectorPathCache>,
+    pub rig_bakes: Arc<crate::rig::RigBakeCache>,
     pub prepared_shots: Arc<Vec<PreparedShot>>,
     pub hatch_mask: Mask,
     pub glow: Option<GlowScratch>,
     pub postfx: Option<PostFxScratch>,
     pub layer_scratch: Option<Pixmap>,
     pub sprite_scratch: Option<Pixmap>,
+    pub panel_scratch: Option<Pixmap>,
     pub shot_scratch_a: Option<Pixmap>,
     pub shot_scratch_b: Option<Pixmap>,
     pub shadow_cache: std::collections::HashMap<(String, String, u32), (Pixmap, u32)>,
@@ -108,6 +113,7 @@ impl WorkerScratch {
         assets: Arc<AssetCache>,
         particle_bakes: Arc<ParticleBakeCache>,
         vector_paths: Arc<VectorPathCache>,
+        rig_bakes: Arc<crate::rig::RigBakeCache>,
         prepared_shots: Arc<Vec<PreparedShot>>,
     ) -> Self {
         let cfg = ThemeConfig::for_theme(theme);
@@ -127,12 +133,14 @@ impl WorkerScratch {
             assets,
             particle_bakes,
             vector_paths,
+            rig_bakes,
             prepared_shots,
             hatch_mask,
             glow,
             postfx: None,
             layer_scratch: None,
             sprite_scratch: None,
+            panel_scratch: None,
             shot_scratch_a: None,
             shot_scratch_b: None,
             shadow_cache: std::collections::HashMap::new(),
@@ -145,6 +153,7 @@ impl WorkerScratch {
         self.backdrop = Arc::clone(&shot.backdrop);
         self.particle_bakes = Arc::clone(&shot.particle_bakes);
         self.vector_paths = Arc::clone(&shot.vector_paths);
+        self.rig_bakes = Arc::clone(&shot.rig_bakes);
         if self.cfg.glow_gain.is_some() && self.glow.is_none() {
             self.glow = Some(GlowScratch::new((out_w / 2).max(1), (out_h / 2).max(1)));
         }
@@ -276,6 +285,7 @@ impl RenderContext {
         let backdrop = Arc::new(BackdropCache::new_with_depth(out_w, out_h, &cfg, preset));
         let particle_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(scene));
         let vector_paths = Arc::new(VectorPathCache::preparse_for_scene(scene));
+        let rig_bakes = Arc::new(crate::rig::RigBakeCache::prebake_for_scene(scene));
         let prepared_shots = PreparedShot::build_all(scene, out_w, out_h, theme_override);
         let scratch = WorkerScratch::new_with_shots(
             out_w,
@@ -285,6 +295,7 @@ impl RenderContext {
             assets,
             particle_bakes,
             vector_paths,
+            rig_bakes,
             prepared_shots,
         );
         let pixmap = Pixmap::new(out_w, out_h).expect("valid output resolution");
@@ -356,6 +367,7 @@ pub fn render_frame_into_pixmap(
         let prev_backdrop = Arc::clone(&scratch.backdrop);
         let prev_bakes = Arc::clone(&scratch.particle_bakes);
         let prev_vectors = Arc::clone(&scratch.vector_paths);
+        let prev_rigs = Arc::clone(&scratch.rig_bakes);
 
         // Check if global_t falls inside any transition window between shot[i-1] and shot[i].
         let mut active_transition: Option<(usize, f32)> = None;
@@ -448,6 +460,7 @@ pub fn render_frame_into_pixmap(
         scratch.backdrop = prev_backdrop;
         scratch.particle_bakes = prev_bakes;
         scratch.vector_paths = prev_vectors;
+        scratch.rig_bakes = prev_rigs;
         return;
     }
 
@@ -527,7 +540,11 @@ fn render_single_scene_into_pixmap(
                 )
             })
     });
+    let has_rig_emissive = scene.schematics.iter().any(|n| {
+        matches!(n, SchematicNode::BoneRig { verlet_chains, .. } if verlet_chains.iter().any(|c| c.emissive_rim))
+    });
     let has_emissive = has_sakuga_emissive
+        || has_rig_emissive
         || scene
             .schematics
             .iter()
@@ -590,11 +607,37 @@ fn render_single_scene_into_pixmap(
 
     // 5-7. Z-sorted world draw pass (schematics, ground shockwaves, bio_agents, actors)
     //      Preserves exact v1.1 order when all z_index == 0; applies LayerMeta alpha, blend & keyframes.
+    //      Children owned by an active `SchematicNode::Panel` are skipped here so they draw once inside/over the panel.
+    let mut panel_owned_ids: Vec<String> = Vec::new();
+    for node in &scene.schematics {
+        if let SchematicNode::Panel {
+            clip_children,
+            popout_children,
+            meta,
+            ..
+        } = node
+        {
+            if meta.effective_alpha(timing.real_time) > 1e-4 {
+                for cid in clip_children.iter().chain(popout_children.iter()) {
+                    panel_owned_ids.push(cid.clone());
+                }
+            }
+        }
+    }
+    let is_panel_owned = |eid: &str| -> bool {
+        panel_owned_ids.iter().any(|cid| {
+            eid == cid || eid.starts_with(&format!("{}#", cid))
+        })
+    };
+
     let mut world_items: Vec<WorldDrawItem> = Vec::with_capacity(
         scene.schematics.len() + scene.bio_agents.len() + scene.actors.len() + 1,
     );
     for (idx, node) in scene.schematics.iter().enumerate() {
-        if !is_hud_widget(node) && node.meta().effective_alpha(timing.real_time) > 1e-4 {
+        if !is_hud_widget(node)
+            && !is_panel_owned(node.id())
+            && node.meta().effective_alpha(timing.real_time) > 1e-4
+        {
             world_items.push(WorldDrawItem {
                 z_index: node.meta().z_index,
                 stage: 0,
@@ -610,7 +653,7 @@ fn render_single_scene_into_pixmap(
         kind: WorldDrawKind::GroundShockwaves,
     });
     for (idx, agent) in scene.bio_agents.iter().enumerate() {
-        if agent.meta.effective_alpha(timing.real_time) > 1e-4 {
+        if !is_panel_owned(&agent.id) && agent.meta.effective_alpha(timing.real_time) > 1e-4 {
             world_items.push(WorldDrawItem {
                 z_index: agent.meta.z_index,
                 stage: 2,
@@ -620,7 +663,7 @@ fn render_single_scene_into_pixmap(
         }
     }
     for (idx, actor) in scene.actors.iter().enumerate() {
-        if actor.meta.effective_alpha(timing.real_time) > 1e-4 {
+        if !is_panel_owned(&actor.id) && actor.meta.effective_alpha(timing.real_time) > 1e-4 {
             world_items.push(WorldDrawItem {
                 z_index: actor.meta.z_index,
                 stage: 3,
@@ -638,10 +681,212 @@ fn render_single_scene_into_pixmap(
     let shared_assets = Arc::clone(&scratch.assets);
     let shared_bakes = Arc::clone(&scratch.particle_bakes);
     let shared_vectors = Arc::clone(&scratch.vector_paths);
+    let shared_rig_bakes = Arc::clone(&scratch.rig_bakes);
     for item in world_items {
         match item.kind {
             WorldDrawKind::Schematic(idx) => {
                 let node = &scene.schematics[idx];
+                if let SchematicNode::Panel {
+                    polygon,
+                    border_width,
+                    border_color,
+                    gutter_color,
+                    bg_color,
+                    screentone,
+                    clip_children,
+                    popout_children,
+                    scroll_offset,
+                    shatter_at,
+                    shatter_force,
+                    seed,
+                    meta,
+                    ..
+                } = node
+                {
+                    let entity_t = meta.quantize_time(timing.real_time);
+                    let alpha = meta.effective_alpha(timing.real_time);
+                    let local_xf = entity_local_transform(meta, node.anchor_origin(), entity_t);
+                    let z_cam = cam_xform_for_z(meta.z);
+                    let ixf = z_cam.pre_concat(local_xf);
+                    let igxf = Transform::from_scale(0.5, 0.5).pre_concat(ixf);
+
+                    let draw_panel_child = |dst: &mut Pixmap, sc: &mut WorkerScratch, cid: &str, base_cam: Transform| {
+                        let base_glow = Transform::from_scale(0.5, 0.5).pre_concat(base_cam);
+                        // Matching schematic(s) including SVG `<id>#` members
+                        for (cidx, cnode) in scene.schematics.iter().enumerate() {
+                            if matches!(cnode, SchematicNode::Panel { .. }) {
+                                continue;
+                            }
+                            if cnode.id() == cid || cnode.id().starts_with(&format!("{}#", cid)) {
+                                let cm = cnode.meta();
+                                if cm.effective_alpha(timing.real_time) > 1e-4 {
+                                    let ct = cm.quantize_time(timing.real_time);
+                                    let c_local = entity_local_transform(cm, cnode.anchor_origin(), ct);
+                                    let cxf = base_cam.pre_concat(c_local);
+                                    let cgxf = base_glow.pre_concat(c_local);
+                                    draw_schematic_node(
+                                        dst,
+                                        &mut sc.hatch_mask,
+                                        sc.glow.as_mut().map(|g| &mut g.glow_buf),
+                                        &mut sc.text,
+                                        &shared_assets,
+                                        &shared_bakes,
+                                        &shared_vectors,
+                                        &shared_rig_bakes,
+                                        scene,
+                                        &mut sc.sprite_scratch,
+                                        &mut sc.shadow_cache,
+                                        cnode,
+                                        cidx as u32,
+                                        timing,
+                                        ground_y,
+                                        scene_duration,
+                                        scene_dims,
+                                        scene_fps,
+                                        &sc.cfg,
+                                        boil_step,
+                                        cam,
+                                        base_cam,
+                                        cxf,
+                                        cgxf,
+                                    );
+                                }
+                            }
+                        }
+                        if let Some((bidx, bagent)) = scene.bio_agents.iter().enumerate().find(|(_, b)| b.id == cid) {
+                            if bagent.meta.effective_alpha(timing.real_time) > 1e-4 {
+                                let bt = bagent.meta.quantize_time(timing.real_time);
+                                let b_local = entity_local_transform(&bagent.meta, bagent.pos, bt);
+                                bio::draw_bio_agent(
+                                    dst,
+                                    sc.glow.as_mut().map(|g| &mut g.glow_buf),
+                                    bagent,
+                                    bidx as u32,
+                                    bt,
+                                    ground_y,
+                                    &sc.cfg,
+                                    base_cam.pre_concat(b_local),
+                                    base_glow.pre_concat(b_local),
+                                );
+                            }
+                        }
+                        if let Some((aidx, actor)) = scene.actors.iter().enumerate().find(|(_, a)| a.id == cid) {
+                            if actor.meta.effective_alpha(timing.real_time) > 1e-4 {
+                                let at = clock.actor_at_frame(aidx, frame);
+                                let scarf = clock.scarf_at_frame(aidx, frame);
+                                let pose = evaluate_actor_pose(actor, at, scarf, scene);
+                                let act_t = actor.meta.quantize_time(timing.real_time);
+                                let a_local = entity_local_transform(&actor.meta, actor.base_pos, act_t);
+                                character::draw_actor(
+                                    dst,
+                                    &mut sc.hatch_mask,
+                                    sc.glow.as_mut().map(|g| &mut g.glow_buf),
+                                    actor,
+                                    &pose,
+                                    aidx as u32,
+                                    &sc.cfg,
+                                    boil_step,
+                                    timing.real_time,
+                                    base_cam.pre_concat(a_local),
+                                    base_glow.pre_concat(a_local),
+                                );
+                            }
+                        }
+                    };
+
+                    if shatter_at.is_some_and(|st| entity_t >= st) {
+                        manhwa::draw_panel_shattered(
+                            pixmap,
+                            scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+                            polygon,
+                            bg_color.as_deref(),
+                            border_color,
+                            shatter_at.unwrap_or(0.0),
+                            *shatter_force,
+                            *seed,
+                            entity_t,
+                            ground_y,
+                            &scratch.cfg,
+                            ixf,
+                            igxf,
+                        );
+                    } else {
+                        // Pass 1: Clipped interior (bg + optional screentone + scroll-offset clip_children)
+                        let mut p_scr = match scratch.panel_scratch.take() {
+                            Some(p) if p.width() == out_w && p.height() == out_h => p,
+                            _ => Pixmap::new(out_w, out_h).expect("valid panel scratch dims"),
+                        };
+                        p_scr.data_mut().fill(0);
+                        manhwa::draw_panel_interior_bg(
+                            &mut p_scr,
+                            polygon,
+                            bg_color.as_deref(),
+                            screentone.as_ref(),
+                            &scratch.cfg,
+                            ixf,
+                        );
+                        let scroll = scroll_offset.eval(entity_t, [0.0, 0.0]);
+                        let child_cam = z_cam.pre_translate(-scroll[0], -scroll[1]);
+                        for cid in clip_children {
+                            draw_panel_child(&mut p_scr, scratch, cid, child_cam);
+                        }
+                        if let Some(panel_path) = manhwa::build_panel_path(polygon) {
+                            if let Some(mut mask) = Mask::new(out_w, out_h) {
+                                mask.fill_path(&panel_path, FillRule::Winding, true, ixf);
+                                let paint = PixmapPaint {
+                                    opacity: alpha.clamp(0.0, 1.0),
+                                    blend_mode: meta.blend_mode.to_skia(),
+                                    quality: tiny_skia::FilterQuality::Nearest,
+                                };
+                                pixmap.draw_pixmap(
+                                    0,
+                                    0,
+                                    p_scr.as_ref(),
+                                    &paint,
+                                    Transform::identity(),
+                                    Some(&mask),
+                                );
+                            }
+                        }
+                        scratch.panel_scratch = Some(p_scr);
+
+                        // Pass 2: Crisp inked panel frame border + optional pre-shatter stress cracks
+                        manhwa::draw_panel_border(
+                            pixmap,
+                            polygon,
+                            *border_width,
+                            border_color,
+                            gutter_color.as_deref(),
+                            ixf,
+                        );
+                        if let Some(sat) = shatter_at {
+                            if entity_t >= (sat - 0.18).max(0.0) && entity_t < *sat {
+                                let poly_v: Vec<Vec2> = polygon.iter().map(|p| Vec2::from_arr(*p)).collect();
+                                let cx = poly_v.iter().map(|p| p.x).sum::<f32>() / poly_v.len().max(1) as f32;
+                                let cy = poly_v.iter().map(|p| p.y).sum::<f32>() / poly_v.len().max(1) as f32;
+                                let prog = ((entity_t - (sat - 0.18).max(0.0)) / 0.18).clamp(0.0, 1.0);
+                                crate::fracture::draw_stress_cracks(
+                                    pixmap,
+                                    scratch.glow.as_mut().map(|g| &mut g.glow_buf),
+                                    &poly_v,
+                                    Vec2::new(cx, cy),
+                                    prog,
+                                    *seed as u32,
+                                    scratch.cfg.cyan,
+                                    &scratch.cfg,
+                                    ixf,
+                                    igxf,
+                                );
+                            }
+                        }
+                    }
+
+                    // Pass 3: Unclipped pop-out children rendered boldly over the panel border/gutter!
+                    for cid in popout_children {
+                        draw_panel_child(pixmap, scratch, cid, z_cam);
+                    }
+                    continue;
+                }
                 let meta = node.meta();
                 let alpha = meta.effective_alpha(timing.real_time);
                 let emissive = meta.effective_emissive(timing.real_time);
@@ -705,6 +950,7 @@ fn render_single_scene_into_pixmap(
                         &shared_assets,
                         &shared_bakes,
                         &shared_vectors,
+                        &shared_rig_bakes,
                         scene,
                         &mut sc.sprite_scratch,
                         &mut sc.shadow_cache,
@@ -739,6 +985,7 @@ fn render_single_scene_into_pixmap(
                                 &shared_assets,
                                 &shared_bakes,
                                 &shared_vectors,
+                                &shared_rig_bakes,
                                 scene,
                                 &mut scratch.sprite_scratch,
                                 &mut scratch.shadow_cache,
@@ -759,6 +1006,31 @@ fn render_single_scene_into_pixmap(
                             pf.accumulate_emissive_item(emissive * alpha);
                         }
                         scratch.postfx = Some(pf);
+                    }
+                } else if bloom_active {
+                    if let SchematicNode::BoneRig {
+                        id,
+                        verlet_chains,
+                        meta,
+                        ..
+                    } = node
+                    {
+                        if verlet_chains.iter().any(|c| c.emissive_rim) {
+                            if let Some(mut pf) = scratch.postfx.take() {
+                                let e_pm = pf.begin_emissive_item();
+                                crate::rig::draw_bone_rig_emissive(
+                                    e_pm,
+                                    &shared_rig_bakes,
+                                    id,
+                                    verlet_chains,
+                                    meta.quantize_time(timing.real_time),
+                                    &scratch.cfg,
+                                    igxf,
+                                );
+                                pf.accumulate_emissive_item(1.1 * alpha);
+                                scratch.postfx = Some(pf);
+                            }
+                        }
                     }
                 }
             }
@@ -1159,6 +1431,7 @@ fn render_single_scene_into_pixmap(
                     &shared_assets,
                     &shared_bakes,
                     &shared_vectors,
+                    &shared_rig_bakes,
                     scene,
                     &mut sc.sprite_scratch,
                     &mut sc.shadow_cache,
@@ -2337,6 +2610,7 @@ fn draw_schematic_node(
     assets: &AssetCache,
     particle_bakes: &ParticleBakeCache,
     vector_paths: &VectorPathCache,
+    rig_bakes: &crate::rig::RigBakeCache,
     scene: &Scene,
     sprite_scratch: &mut Option<Pixmap>,
     shadow_cache: &mut std::collections::HashMap<(String, String, u32), (Pixmap, u32)>,
@@ -3965,6 +4239,39 @@ fn draw_schematic_node(
                 xform,
             );
         }
+        SchematicNode::Panel { .. } => {
+            // Rendered directly in the top-level world_items loop for clean clip/popout/child access.
+        }
+        SchematicNode::BoneRig {
+            id,
+            at,
+            scale,
+            rot_deg,
+            bones,
+            ik_constraints,
+            attachments,
+            verlet_chains,
+            meta,
+            ..
+        } => {
+            let entity_t = meta.quantize_time(timing.real_time);
+            crate::rig::draw_bone_rig(
+                pixmap,
+                assets,
+                rig_bakes,
+                id,
+                bones,
+                ik_constraints,
+                attachments,
+                verlet_chains,
+                *at,
+                *scale,
+                *rot_deg,
+                entity_t,
+                cfg,
+                xform,
+            );
+        }
     }
 }
 
@@ -4062,6 +4369,7 @@ where
     ));
     let shared_bakes = Arc::new(ParticleBakeCache::prebake_for_scene(scene));
     let shared_vectors = Arc::new(VectorPathCache::preparse_for_scene(scene));
+    let shared_rigs = Arc::new(crate::rig::RigBakeCache::prebake_for_scene(scene));
     let shared_shots = PreparedShot::build_all(scene, scene.width, scene.height, theme_override);
     // Bounded batch (`batch_size = num_threads`) keeps Peak RAM tightly bounded on 1080p runs.
     let batch_size = num_threads.min(total_frames as usize).max(1);
@@ -4081,6 +4389,7 @@ where
         let assets = Arc::clone(&shared_assets);
         let bakes = Arc::clone(&shared_bakes);
         let vectors = Arc::clone(&shared_vectors);
+        let rigs = Arc::clone(&shared_rigs);
         let shots = Arc::clone(&shared_shots);
         pool.install(|| {
             batch_pixmaps[..count]
@@ -4096,6 +4405,7 @@ where
                             Arc::clone(&assets),
                             Arc::clone(&bakes),
                             Arc::clone(&vectors),
+                            Arc::clone(&rigs),
                             Arc::clone(&shots),
                         )
                     },

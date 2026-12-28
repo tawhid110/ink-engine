@@ -111,6 +111,8 @@ All `EnvProp` entries accept `active_color` **or** alias `color`.
 | `membrane_orb` | `id`, `at`, `radius`, `active_color` (`primary`), `wobble_hz` (`1.4`) |
 | `waveform` | `id`, `rect?` or (`at?`, `size?` `[360, 108]`), `freq_hz` (`3.5`), `label?`, `active_color` (`primary`), `spike_at?`, `spikes[]` *(auto-collects `slash`/`clash`/`shatter_prop`/`lyse`/`fire_impulse`/`dock_ligand`)* |
 | `bracket` | `id`, `from`, `to`, `offset` (`28`), `label?`, `active_color` (`primary`) |
+| `panel` | `id`, `polygon[]` (`>=3` pts), `border_width` (`10`), `border_color`, `gutter_color?`, `bg_color?`, `screentone?`, `clip_children[]`, `popout_children[]`, `scroll_offset?`, `shatter_at?`, `shatter_force` (`1.25`), `seed` |
+| `bone_rig` | `id`, `at`, `scale`, `rot_deg`, `bones[]`, `ik_constraints[]`, `attachments[]` (with optional `mesh` deform), `verlet_chains[]` (fixed-step `60 Hz`, optional `emissive_rim`) |
 
 Semantic color strings: `primary`, `cyan`, `amber`, `crimson`, `teal`, `emerald`, `violet`, `coral`, `rose`, `gold`, `ivory`, or `#RRGGBB`.  
 Enum accents: `primary`, `cyan`, `amber`, `crimson`.
@@ -160,6 +162,10 @@ Every `environment[]` prop, `cast[]` member, `enter`, and `spawn_bio` accepts op
 | `shatter_prop` | `target` (`glass_bottle` or `chamber`), `crack_lead` (`0`), `force` (`1.0`), `shard_count?`, `seed?`, `impact_style?`, `spot_color?` |
 | `impact_burst` | `id?`, `at`, `style` (`yutapon_cubes` \| `kanada_smoke` \| `both`), `force` (`1.2`, `0.1..=5.0`), `count` (`28`, `1..=80`), `seed` (`1337`), `ground_y?` *(also valid in `environment[]`)* |
 | `impact_frame` | `style` (`bw_invert` \| `spot_color_flash` \| `halftone_blast` \| `ink_splatter`), `frames` (`2`, `1..=6`), `spot_color?`, `alternating_polarity` (`true`), `ca_decay_frames` (`2`, `<=12`), `center?`, `seed` (`1337`) |
+| `shatter_panel` | `target` (`panel` id), `force?` — triggers Voronoi shatter at beat start *(also supported by `shatter_prop`)* |
+| `pose_bone` | `rig`, `bone`, `rot_deg?`, `pos?`, `scale?`, `curve?` |
+| `swap_attachment` | `rig`, `attachment`, `visible` — seeds initial `t=0` `Hold` key automatically |
+| `ik_target` | `rig`, `constraint`, `to` (world anchor, converted to rig-local), `curve?` |
 
 ### Bio / Immunology Verbs
 | `verb` | Fields & Defaults |
