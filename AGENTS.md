@@ -18,7 +18,7 @@ Installed binary: **`C:\Users\hp\.cargo\bin\ink_engine.exe`** (`ink_engine 3.0.0
 ## 1. Hard Rules & Guardrails
 
 1. **Always inspect visuals before final MP4 renders.** Generate a `contact-sheet`, `theme-sheet`, or `frame` PNG and open it with your image reader before rendering full videos.
-2. **Pure CPU headless CLI by default.** Never add `wgpu`, OpenGL, or external GUI crates. Keep `.cargo/config.toml` at `jobs = 4` (`target-cpu=haswell`). The optional native Win32 live preview window (`src/preview.rs`, zero external crates) lives strictly behind `--features preview` (`default = []`), and is enabled in the installed binary on `PATH`.
+2. **Pure CPU headless CLI by default.** Never add `wgpu`, OpenGL, or external GUI crates. Keep `.cargo/config.toml` at `jobs = 4` (`target-cpu=haswell`). The optional native Win32 live preview window (`crates/ink_engine_cli/src/preview.rs`, zero external crates) lives strictly behind `--features preview` (`default = []`), and is enabled in the installed binary on `PATH`.
 3. **`h264_qsv` ONLY — zero `libx264` fallback.** `ink_engine render` intentionally fails loudly if Intel Quick Sync (`h264_qsv`) is unavailable. Do not re-add software fallback unless the user explicitly asks.
 4. **Strict `rayon` & random-access determinism.** Noise, 2-bone IK stride phase, camera drift/shake, 2.5D parallax, neuro/receptor/DNA animations, and `--auto-sfx` audio synthesis must remain pure stateless functions of `(seed, t, scene)`. Single-frame renders and multi-threaded `rayon` renders must stay byte-identical.
 5. **Stay inside this workspace.** Do not modify external factory folders unless explicitly instructed.
@@ -40,7 +40,7 @@ Installed binary: **`C:\Users\hp\.cargo\bin\ink_engine.exe`** (`ink_engine 3.0.0
 
 | Command | Purpose |
 | :--- | :--- |
-| `ink_engine --version` | Print installed engine version (`ink_engine 1.1.0`). |
+| `ink_engine --version` | Print installed engine version (`ink_engine 3.0.0`). |
 | `ink_engine validate <scene_or_dsl>` | Parse, compile (if DSL), and run strict `Scene::validate()`. |
 | `ink_engine compile <beatsheet.yaml> --out <scene.json>` | Compile a Beat-Sheet YAML/JSON into pretty-printed, validated Scene JSON. |
 | `ink_engine preview <file> [--theme <t>] [--srt <subs.srt>] [--srt-style <s>] [--srt-scale <f>] [--srt-y <f>] [--srt-words <json>] [--srt-highlight <col>] [--font-bn <path>] [--scale 0.5] [--start <s>]` | *(Enabled with `--features preview`, installed on `PATH`)* Native pure-CPU Win32 live preview window with scrubber, speed control, theme cycling, PNG capture, and automatic YAML/SRT/Whisper-JSON hot-reload. |
@@ -150,6 +150,11 @@ Any position field accepts `[x, y]`, `"anchor_name"`, `"anchor_name + [dx, dy]"`
 ### Beat Timing Rule
 - Avoid overlapping actions on the same actor — each actor's timeline must be strictly non-overlapping (`next.t_start >= prev.t_end`) and within `duration` (`BUG-07` validator enforces this).
 - Working examples:
+  - **v3.0 Flagships:**
+    - `9:16` 500-Dot Lorenz Chaos + Storm + Karaoke: [01_butterfly_chaos_9x16.yaml](file:///d:/work/ink%20engine/ink_engine/showcase/v2_flagships/01_butterfly_chaos_9x16.yaml)
+    - `16:9` Sakuga Elemental Duel (Yutapon / Kanada / Kurokoma): [02_sakuga_duel_16x9.yaml](file:///d:/work/ink%20engine/ink_engine/showcase/v2_flagships/02_sakuga_duel_16x9.yaml)
+    - `9:16` Manhwa Chapter (`manga_bw`, Pop-Out Rig, Verlet, Shatter): [03_manhwa_chapter_9x16.yaml](file:///d:/work/ink%20engine/ink_engine/showcase/v2_flagships/03_manhwa_chapter_9x16.yaml)
+    - `1:1` Science / Neuro Explainer (Morph, Audio-Reactive, Ducking): [04_science_neuro_1x1.yaml](file:///d:/work/ink%20engine/ink_engine/showcase/v2_flagships/04_science_neuro_1x1.yaml)
   - `9:16` Shorts Neuro/Receptor/DNA: [scene_v1_1_part3_shorts_neuro.yaml](file:///d:/work/ink%20engine/ink_engine/showcase/v1_1_part3_demo/scene_v1_1_part3_shorts_neuro.yaml)
   - `1:1` Square Pharma: [scene_v1_1_part3_square_pharma.yaml](file:///d:/work/ink%20engine/ink_engine/showcase/v1_1_part3_demo/scene_v1_1_part3_square_pharma.yaml)
   - `16:9` 4-Theme Kit: [scene_v1_1_part3_themes_kit.yaml](file:///d:/work/ink%20engine/ink_engine/showcase/v1_1_part3_demo/scene_v1_1_part3_themes_kit.yaml)

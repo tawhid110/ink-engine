@@ -1,6 +1,6 @@
-# `NEON_DSL_SPEC.md` — `ink_engine v1.1.0` Beat-Sheet DSL Reference
+# `NEON_DSL_SPEC.md` — `ink_engine v3.0.0` Beat-Sheet DSL Reference
 
-Compact system-prompt reference for authoring validated `.yaml` / `.yml` / `.json` Beat-Sheets for **`ink_engine v1.1.0`** (pure-CPU Rust engine, `16:9` / `9:16` / `1:1` responsive layouts, 2.5D parallax, procedural `--auto-sfx`, hardware `h264_qsv + aac`, Bangla + English `.srt` burn-in).
+Compact system-prompt reference for authoring validated `.yaml` / `.yml` / `.json` Beat-Sheets for **`ink_engine v3.0.0`** (pure-CPU Rust engine + WebAssembly playground, `16:9` / `9:16` / `1:1` responsive layouts, 2.5D parallax, Sakuga VFX, Manhwa panels, 2D bone rigs, 3-track VO+BGM ducking & procedural `--auto-sfx`, hardware `h264_qsv + aac`, Bangla + English `.srt` burn-in).
 
 ---
 
