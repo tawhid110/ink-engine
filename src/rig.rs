@@ -8,13 +8,15 @@
 //!   FBM wind ripple + breathing) and fixed-step pre-baked multi-chain Verlet cloth/aura physics.
 
 use crate::assets::{validate_png_source, AssetCache};
+use crate::audio::AudioEnvelope;
 use crate::brush::draw_nib_stroke;
 use crate::ink::ThemeConfig;
-use crate::noise::{curl_2d, fbm_1d};
+use crate::noise::{curl_2d, fbm_1d, hash_2d};
 use crate::physics::{solve_ik_2bone, Vec2};
 use crate::schema::{
-    BoneDef, RigAttachment, RigIkConstraint, RigMeshSpec, RigVerletChainSpec, Scene,
-    SchematicNode, StrokeLineCap, StrokeLineJoin,
+    AudioBand, BoneDef, BrowExpression, EyeExpression, FaceRigSpec, MouthViseme, RigAttachment,
+    RigIkConstraint, RigMeshSpec, RigVerletChainSpec, Scene, SchematicNode, StrokeLineCap,
+    StrokeLineJoin,
 };
 use crate::vector::{build_paint, parse_svg_path, resolve_paint_color, validate_paint_spec};
 use std::collections::{HashMap, HashSet};
@@ -60,6 +62,7 @@ pub fn validate_bone_rig(
     ik_constraints: &[RigIkConstraint],
     attachments: &[RigAttachment],
     verlet_chains: &[RigVerletChainSpec],
+    face_rig: Option<&FaceRigSpec>,
     base_dir: Option<&Path>,
     label: &str,
     errs: &mut Vec<String>,
@@ -281,6 +284,22 @@ pub fn validate_bone_rig(
             if let Err(e) = resolve_paint_color(oc) {
                 errs.push(format!("{}.verlet_chains[{}].outline_color: {}", label, i, e));
             }
+        }
+    }
+
+    // Validate optional facial expression rig (Step 8.4)
+    if let Some(fr) = face_rig {
+        if !bone_idx.contains_key(fr.bone_id.as_str()) {
+            errs.push(format!("{}.face_rig: unknown bone_id '{}'", label, fr.bone_id));
+        }
+        if !fr.scale.is_finite() || fr.scale <= 0.0 {
+            errs.push(format!("{}.face_rig: scale must be finite and > 0.0", label));
+        }
+        if let Err(e) = resolve_paint_color(&fr.eye_color) {
+            errs.push(format!("{}.face_rig.eye_color: {}", label, e));
+        }
+        if let Err(e) = resolve_paint_color(&fr.glint_color) {
+            errs.push(format!("{}.face_rig.glint_color: {}", label, e));
         }
     }
 }
@@ -1017,8 +1036,382 @@ pub fn draw_verlet_chain(
     }
 }
 
-/// Renders a hierarchical 2D cutout / vector bone rig (including deformed mesh sprites
-/// and pre-baked Verlet secondary cloth/aura chains) onto `pixmap`.
+// ============================================================================
+// Step 8.4 — Facial Expression Rig, Auto-Blink & Audio-Driven Lip-Sync
+// ============================================================================
+
+#[inline]
+fn hash_f01(idx: i32, seed: u64) -> f32 {
+    let h = hash_2d(idx, 17, seed);
+    ((h >> 40) as u32) as f32 / ((1u32 << 24) as f32)
+}
+
+/// Generates deterministic Poisson-like blink trigger timestamps in `[0..=max_t]`
+/// with inter-blink intervals strictly within `[2.4s, 5.2s]`.
+pub fn generate_blink_times(max_t: f32, seed: u64) -> Vec<f32> {
+    let mut times = Vec::new();
+    let mut cur = 0.0f32;
+    let mut idx = 0i32;
+    while cur <= max_t + 5.2 && idx < 200 {
+        let interval = 2.4 + hash_f01(idx, seed ^ 0xB11A_1001) * 2.8;
+        cur += interval;
+        times.push(cur);
+        idx += 1;
+    }
+    times
+}
+
+/// Evaluates deterministic auto-blink eye state at `t` (0.14s close/open cycle).
+pub fn eval_auto_blink_eye(t: f32, seed: u64) -> Option<EyeExpression> {
+    const BLINK_DUR: f32 = 0.14;
+    let times = generate_blink_times(t.max(0.0), seed);
+    for bt in times {
+        let dt = t - bt;
+        if (0.0..BLINK_DUR).contains(&dt) {
+            let u = dt / BLINK_DUR;
+            return Some(if (0.28..=0.72).contains(&u) {
+                EyeExpression::Closed
+            } else {
+                EyeExpression::Half
+            });
+        }
+    }
+    None
+}
+
+/// Maps `AudioEnvelope` (`0.65 * rms + 0.35 * mid`) to anime mouth visemes with causal
+/// hysteresis so silence locks `Closed`, loud vowels open `WideA`, and 1-frame chatter vanishes.
+pub fn eval_lipsync_viseme(vo: &AudioEnvelope, t: f32, stepped_fps: Option<f32>) -> MouthViseme {
+    let fps = stepped_fps.unwrap_or(12.0).clamp(4.0, 60.0);
+    let q_t = (t.max(0.0) * fps).floor() / fps;
+    let step_dt = 1.0 / fps;
+    let start_t = (q_t - 0.5).max(0.0);
+    let steps = ((q_t - start_t) / step_dt).round() as usize;
+
+    let mut cur = MouthViseme::Closed;
+    for s in 0..=steps {
+        let st = start_t + s as f32 * step_dt;
+        let energy = (0.65 * vo.sample_smoothed(AudioBand::Rms, st, 45.0)
+            + 0.35 * vo.sample_smoothed(AudioBand::Mid, st, 45.0))
+        .clamp(0.0, 1.0);
+        cur = match cur {
+            MouthViseme::Closed => {
+                if energy >= 0.52 {
+                    MouthViseme::WideA
+                } else if energy >= 0.24 {
+                    MouthViseme::MidOpen
+                } else if energy >= 0.08 {
+                    MouthViseme::SmallO
+                } else {
+                    MouthViseme::Closed
+                }
+            }
+            MouthViseme::SmallO => {
+                if energy >= 0.52 {
+                    MouthViseme::WideA
+                } else if energy >= 0.24 {
+                    MouthViseme::MidOpen
+                } else if energy < 0.05 {
+                    MouthViseme::Closed
+                } else {
+                    MouthViseme::SmallO
+                }
+            }
+            MouthViseme::MidOpen => {
+                if energy >= 0.52 {
+                    MouthViseme::WideA
+                } else if energy < 0.05 {
+                    MouthViseme::Closed
+                } else if energy < 0.18 {
+                    MouthViseme::SmallO
+                } else {
+                    MouthViseme::MidOpen
+                }
+            }
+            MouthViseme::WideA => {
+                if energy < 0.05 {
+                    MouthViseme::Closed
+                } else if energy < 0.18 {
+                    MouthViseme::SmallO
+                } else if energy < 0.42 {
+                    MouthViseme::MidOpen
+                } else {
+                    MouthViseme::WideA
+                }
+            }
+            MouthViseme::Grit => cur,
+        };
+    }
+    cur
+}
+
+/// Resolves `(eyes, brows, mouth, glint_intensity)` at time `t`.
+pub fn resolve_face_state(
+    spec: &FaceRigSpec,
+    vo: Option<&AudioEnvelope>,
+    t: f32,
+    stepped_fps: Option<f32>,
+) -> (EyeExpression, BrowExpression, MouthViseme, f32) {
+    let mut eyes = spec.default_eyes;
+    let mut brows = spec.default_brows;
+    let mut mouth = spec.default_mouth;
+    let mut explicit_mouth = false;
+    let mut explicit_eyes = false;
+    let mut glint = 0.0f32;
+
+    for ev in &spec.events {
+        if ev.t <= t {
+            if let Some(e) = ev.eyes {
+                eyes = e;
+                explicit_eyes = true;
+            }
+            if let Some(b) = ev.brows {
+                brows = b;
+            }
+            if let Some(m) = ev.mouth {
+                mouth = m;
+                explicit_mouth = true;
+            }
+            if ev.eye_glint {
+                let dur = ev.glint_duration.max(0.05);
+                let dt = t - ev.t;
+                if (0.0..=dur).contains(&dt) {
+                    let u = dt / dur;
+                    let env = if u < 0.2 { u / 0.2 } else { (1.0 - (u - 0.2) / 0.8).max(0.0) };
+                    glint = glint.max(env);
+                }
+            }
+        }
+    }
+
+    if spec.auto_blink && !matches!(eyes, EyeExpression::GlowAngry | EyeExpression::Closed) && !explicit_eyes {
+        if let Some(blink_e) = eval_auto_blink_eye(t, spec.seed) {
+            eyes = blink_e;
+        }
+    } else if spec.auto_blink && eyes == EyeExpression::Open {
+        if let Some(blink_e) = eval_auto_blink_eye(t, spec.seed) {
+            eyes = blink_e;
+        }
+    }
+
+    if spec.lip_sync && !explicit_mouth {
+        if let Some(env) = vo {
+            mouth = eval_lipsync_viseme(env, t, stepped_fps);
+        }
+    }
+
+    (eyes, brows, mouth, glint)
+}
+
+fn fill_ellipse_path(pixmap: &mut Pixmap, cx: f32, cy: f32, rx: f32, ry: f32, color: Color, xf: Transform) {
+    let mut pb = PathBuilder::new();
+    let segs = 16usize;
+    for i in 0..segs {
+        let a = (i as f32 / segs as f32) * TAU;
+        let x = cx + a.cos() * rx;
+        let y = cy + a.sin() * ry;
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    pb.close();
+    if let Some(p) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        pixmap.fill_path(&p, &paint, FillRule::Winding, xf, None);
+    }
+}
+
+fn stroke_line_pair(pixmap: &mut Pixmap, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color, xf: Transform) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(x0, y0);
+    pb.line_to(x1, y1);
+    if let Some(p) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        let st = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            ..Default::default()
+        };
+        pixmap.stroke_path(&p, &paint, &st, xf, None);
+    }
+}
+
+fn draw_star_glint(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: Color, xf: Transform) {
+    let mut pb = PathBuilder::new();
+    let inner = r * 0.16;
+    for i in 0..8 {
+        let a = (i as f32 / 8.0) * TAU;
+        let rad = if i % 2 == 0 { r } else { inner };
+        let x = cx + a.cos() * rad;
+        let y = cy + a.sin() * rad;
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    pb.close();
+    if let Some(p) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        pixmap.fill_path(&p, &paint, FillRule::Winding, xf, None);
+    }
+}
+
+/// Renders anime eyes, brows, lip-sync mouth visemes, and eye-glint flare on a `BoneRig`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_face_rig(
+    pixmap: &mut Pixmap,
+    states: &[BoneWorldState],
+    spec: &FaceRigSpec,
+    vo: Option<&AudioEnvelope>,
+    t: f32,
+    stepped_fps: Option<f32>,
+    cfg: &ThemeConfig,
+    xform: Transform,
+) {
+    let Some(bs) = states.iter().find(|s| s.id == spec.bone_id) else {
+        return;
+    };
+    let (eyes, brows, mouth, glint) = resolve_face_state(spec, vo, t, stepped_fps);
+    let fxf = xform
+        .pre_concat(bs.world_xform)
+        .pre_translate(spec.local_offset[0], spec.local_offset[1])
+        .pre_rotate(90.0) // align upright when head bone points upward (-90 deg)
+        .pre_scale(spec.scale, spec.scale);
+
+    let ink = cfg.ink;
+    let white = Color::from_rgba8(250, 250, 255, 255);
+    let iris = resolve_paint_color(&spec.eye_color).unwrap_or(Color::from_rgba8(56, 189, 248, 255));
+    let glint_col = resolve_paint_color(&spec.glint_color).unwrap_or(Color::from_rgba8(255, 59, 92, 255));
+
+    // Eyes (±14, -4)
+    for ex in [-14.0f32, 14.0] {
+        let ey = -4.0f32;
+        match eyes {
+            EyeExpression::Open => {
+                fill_ellipse_path(pixmap, ex, ey, 7.5, 6.2, white, fxf);
+                fill_ellipse_path(pixmap, ex, ey, 4.2, 5.2, iris, fxf);
+                fill_ellipse_path(pixmap, ex, ey, 2.0, 2.6, ink, fxf);
+                fill_ellipse_path(pixmap, ex + 2.0, ey - 2.2, 1.8, 1.8, white, fxf);
+                stroke_line_pair(pixmap, ex - 8.5, ey - 4.5, ex + 8.5, ey - 5.2, 2.8, ink, fxf);
+            }
+            EyeExpression::Half => {
+                fill_ellipse_path(pixmap, ex, ey + 1.0, 7.5, 3.2, white, fxf);
+                fill_ellipse_path(pixmap, ex, ey + 1.2, 3.6, 2.6, iris, fxf);
+                stroke_line_pair(pixmap, ex - 8.5, ey - 1.0, ex + 8.5, ey - 1.0, 3.0, ink, fxf);
+            }
+            EyeExpression::Closed => {
+                stroke_line_pair(pixmap, ex - 8.0, ey + 1.5, ex + 8.0, ey + 1.5, 3.0, ink, fxf);
+            }
+            EyeExpression::GlowAngry => {
+                fill_ellipse_path(pixmap, ex, ey, 8.2, 5.0, Color::from_rgba8(16, 14, 24, 255), fxf);
+                fill_ellipse_path(pixmap, ex, ey, 5.2, 3.8, glint_col, fxf);
+                fill_ellipse_path(pixmap, ex, ey, 2.6, 2.0, white, fxf);
+            }
+            EyeExpression::WideShock => {
+                fill_ellipse_path(pixmap, ex, ey, 8.8, 9.2, white, fxf);
+                fill_ellipse_path(pixmap, ex, ey, 2.4, 2.6, ink, fxf);
+                stroke_line_pair(pixmap, ex - 9.0, ey - 8.5, ex + 9.0, ey - 8.5, 2.4, ink, fxf);
+            }
+        }
+    }
+
+    // Brows
+    let (ly_in, ly_out, ry_in, ry_out) = match brows {
+        BrowExpression::Neutral => (-14.5, -14.5, -14.5, -14.5),
+        BrowExpression::Angry => (-11.0, -17.5, -11.0, -17.5),
+        BrowExpression::Sad => (-17.5, -11.5, -17.5, -11.5),
+        BrowExpression::Raised => (-20.0, -18.5, -20.0, -18.5),
+    };
+    stroke_line_pair(pixmap, -22.5, ly_out, -6.5, ly_in, 2.8, ink, fxf);
+    stroke_line_pair(pixmap, 6.5, ry_in, 22.5, ry_out, 2.8, ink, fxf);
+
+    // Mouth visemes at (0, 18)
+    let my = 18.0f32;
+    let mouth_dark = Color::from_rgba8(68, 22, 34, 255);
+    match mouth {
+        MouthViseme::Closed => {
+            stroke_line_pair(pixmap, -8.5, my, 8.5, my, 2.6, ink, fxf);
+        }
+        MouthViseme::SmallO => {
+            fill_ellipse_path(pixmap, 0.0, my, 5.2, 5.8, mouth_dark, fxf);
+            stroke_line_pair(pixmap, -5.0, my - 5.2, 5.0, my - 5.2, 1.8, ink, fxf);
+        }
+        MouthViseme::MidOpen => {
+            fill_ellipse_path(pixmap, 0.0, my + 1.0, 9.2, 6.4, mouth_dark, fxf);
+            fill_ellipse_path(pixmap, 0.0, my - 2.8, 7.2, 2.0, white, fxf);
+        }
+        MouthViseme::WideA => {
+            fill_ellipse_path(pixmap, 0.0, my + 2.0, 12.2, 10.0, mouth_dark, fxf);
+            fill_ellipse_path(pixmap, 0.0, my - 4.0, 9.8, 2.6, white, fxf);
+            fill_ellipse_path(pixmap, 0.0, my + 6.5, 7.8, 3.6, Color::from_rgba8(224, 92, 114, 255), fxf);
+        }
+        MouthViseme::Grit => {
+            fill_ellipse_path(pixmap, 0.0, my, 12.0, 4.8, white, fxf);
+            stroke_line_pair(pixmap, -11.5, my, 11.5, my, 1.8, ink, fxf);
+            stroke_line_pair(pixmap, -12.0, my - 4.8, 12.0, my - 4.8, 2.2, ink, fxf);
+            stroke_line_pair(pixmap, -12.0, my + 4.8, 12.0, my + 4.8, 2.2, ink, fxf);
+        }
+    }
+
+    // Dramatic eye-glint star flare
+    if glint > 0.04 {
+        let mut gc = glint_col;
+        gc.set_alpha(glint);
+        draw_star_glint(pixmap, 14.0, -4.0, 34.0 * glint, gc, fxf);
+        let mut wc = white;
+        wc.set_alpha(glint);
+        draw_star_glint(pixmap, 14.0, -4.0, 18.0 * glint, wc, fxf);
+    }
+}
+
+/// Renders glowing eyes & eye-glint star flares into the HDR bloom emissive buffer.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_face_glint_emissive(
+    emissive_pm: &mut Pixmap,
+    bones: &[BoneDef],
+    ik_constraints: &[RigIkConstraint],
+    origin: [f32; 2],
+    scale: [f32; 2],
+    rot_deg: f32,
+    spec: &FaceRigSpec,
+    vo: Option<&AudioEnvelope>,
+    t: f32,
+    stepped_fps: Option<f32>,
+    emissive_xform: Transform,
+) {
+    let states = evaluate_rig_pose(bones, ik_constraints, origin, scale, rot_deg, t);
+    let Some(bs) = states.iter().find(|s| s.id == spec.bone_id) else {
+        return;
+    };
+    let (eyes, _, _, glint) = resolve_face_state(spec, vo, t, stepped_fps);
+    let fxf = emissive_xform
+        .pre_concat(bs.world_xform)
+        .pre_translate(spec.local_offset[0], spec.local_offset[1])
+        .pre_rotate(90.0)
+        .pre_scale(spec.scale, spec.scale);
+    let glint_col = resolve_paint_color(&spec.glint_color).unwrap_or(Color::from_rgba8(255, 59, 92, 255));
+    if eyes == EyeExpression::GlowAngry {
+        fill_ellipse_path(emissive_pm, -14.0, -4.0, 6.2, 4.4, glint_col, fxf);
+        fill_ellipse_path(emissive_pm, 14.0, -4.0, 6.2, 4.4, glint_col, fxf);
+    }
+    if glint > 0.04 {
+        let mut gc = glint_col;
+        gc.set_alpha(glint);
+        draw_star_glint(emissive_pm, 14.0, -4.0, 38.0 * glint, gc, fxf);
+    }
+}
+
+/// Renders a hierarchical 2D cutout / vector bone rig (including deformed mesh sprites,
+/// pre-baked Verlet secondary cloth/aura chains, and optional facial rig) onto `pixmap`.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_bone_rig(
     pixmap: &mut Pixmap,
@@ -1029,6 +1422,9 @@ pub fn draw_bone_rig(
     ik_constraints: &[RigIkConstraint],
     attachments: &[RigAttachment],
     verlet_chains: &[RigVerletChainSpec],
+    face_rig: Option<&FaceRigSpec>,
+    vo: Option<&AudioEnvelope>,
+    stepped_fps: Option<f32>,
     origin: [f32; 2],
     scale: [f32; 2],
     rot_deg: f32,
@@ -1185,6 +1581,10 @@ pub fn draw_bone_rig(
             }
         }
     }
+
+    if let Some(fr) = face_rig {
+        draw_face_rig(pixmap, &states, fr, vo, t, stepped_fps, cfg, xform);
+    }
 }
 
 /// Renders emissive Verlet aura rims into the Step 5.1 HDR bloom emissive buffer.
@@ -1235,7 +1635,7 @@ mod tests {
             make_bone("b", Some("a"), [0.0, 0.0], 0.0, 50.0),
         ];
         let mut errs = Vec::new();
-        validate_bone_rig(&bones_2, &[], &[], &[], None, "rig2", &mut errs);
+        validate_bone_rig(&bones_2, &[], &[], &[], None, None, "rig2", &mut errs);
         assert!(errs.iter().any(|e| e.contains("cyclic")), "expected cycle error: {:?}", errs);
 
         // 3-node cycle
@@ -1245,13 +1645,13 @@ mod tests {
             make_bone("c", Some("b"), [0.0, 0.0], 0.0, 50.0),
         ];
         let mut errs3 = Vec::new();
-        validate_bone_rig(&bones_3, &[], &[], &[], None, "rig3", &mut errs3);
+        validate_bone_rig(&bones_3, &[], &[], &[], None, None, "rig3", &mut errs3);
         assert!(errs3.iter().any(|e| e.contains("cyclic")), "expected 3-node cycle error: {:?}", errs3);
 
         // Self-parenting
         let self_b = vec![make_bone("solo", Some("solo"), [0.0, 0.0], 0.0, 50.0)];
         let mut errs_s = Vec::new();
-        validate_bone_rig(&self_b, &[], &[], &[], None, "rig_self", &mut errs_s);
+        validate_bone_rig(&self_b, &[], &[], &[], None, None, "rig_self", &mut errs_s);
         assert!(errs_s.iter().any(|e| e.contains("parent itself")), "expected self-parent error: {:?}", errs_s);
     }
 
@@ -1365,8 +1765,8 @@ mod tests {
         let bakes = RigBakeCache::empty();
         let mut p0 = Pixmap::new(240, 160).unwrap();
         let mut p1 = Pixmap::new(240, 160).unwrap();
-        draw_bone_rig(&mut p0, &assets, &bakes, "r", &bones, &[], &attachments, &[], [80.0, 80.0], [1.0, 1.0], 0.0, 0.2, &cfg, Transform::identity());
-        draw_bone_rig(&mut p1, &assets, &bakes, "r", &bones, &[], &attachments, &[], [80.0, 80.0], [1.0, 1.0], 0.0, 1.2, &cfg, Transform::identity());
+        draw_bone_rig(&mut p0, &assets, &bakes, "r", &bones, &[], &attachments, &[], None, None, None, [80.0, 80.0], [1.0, 1.0], 0.0, 0.2, &cfg, Transform::identity());
+        draw_bone_rig(&mut p1, &assets, &bakes, "r", &bones, &[], &attachments, &[], None, None, None, [80.0, 80.0], [1.0, 1.0], 0.0, 1.2, &cfg, Transform::identity());
 
         // t=0.2 shows red PNG fist, zero cyan blade pixels
         let red_0 = p0.data().chunks_exact(4).filter(|p| p[0] > 200 && p[2] < 130).count();
@@ -1471,5 +1871,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn auto_blink_intervals_within_bounds() {
+        let times = generate_blink_times(30.0, 42);
+        assert!(times.len() >= 5);
+        let mut prev = 0.0f32;
+        for &bt in &times {
+            let interval = bt - prev;
+            assert!(
+                (2.39..=5.21).contains(&interval),
+                "blink interval {} out of [2.4, 5.2]",
+                interval
+            );
+            assert_eq!(eval_auto_blink_eye(bt + 0.07, 42), Some(EyeExpression::Closed));
+            prev = bt;
+        }
+    }
+
+    #[test]
+    fn lipsync_silence_closed_loud_wide_and_hysteresis_stable() {
+        let fps = 30.0f32;
+        // Build 3.0s envelope: silent [0..1s), loud vowel [1..2s), noisy border [2..3s) oscillating 0.06..0.07
+        let n = 90usize;
+        let mut rms = vec![0.0f32; n];
+        let mut mid = vec![0.0f32; n];
+        for i in 0..n {
+            if (30..60).contains(&i) {
+                rms[i] = 0.85;
+                mid[i] = 0.78;
+            } else if i >= 60 {
+                let v = if i % 2 == 0 { 0.07 } else { 0.055 };
+                rms[i] = v;
+                mid[i] = v;
+            }
+        }
+        let env = AudioEnvelope {
+            fps,
+            rms,
+            low: vec![0.0; n],
+            mid,
+            high: vec![0.0; n],
+        };
+        assert_eq!(eval_lipsync_viseme(&env, 0.5, Some(12.0)), MouthViseme::Closed);
+        assert_eq!(eval_lipsync_viseme(&env, 1.5, Some(12.0)), MouthViseme::WideA);
+        // Hysteresis keeps small 0.055..0.07 border oscillations stable without chattering to Closed
+        let v_a = eval_lipsync_viseme(&env, 2.50, Some(12.0));
+        let v_b = eval_lipsync_viseme(&env, 2.58, Some(12.0));
+        assert_eq!(v_a, v_b, "hysteresis chattered between {:?} and {:?}", v_a, v_b);
     }
 }

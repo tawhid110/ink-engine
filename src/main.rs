@@ -32,7 +32,7 @@ mod weather;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use physics::TimelineClock;
 use render::{
-    render_contact_sheet_with_subtitles, render_frames, render_single_frame_with_subtitles,
+    render_contact_sheet_with_audio, render_frames_with_audio, render_single_frame_with_audio,
     render_theme_sheet_with_subtitles,
 };
 use schema::{Scene, Theme};
@@ -167,10 +167,14 @@ enum Cmd {
         out: PathBuf,
         #[arg(long, value_enum)]
         theme: Option<CliTheme>,
+        #[arg(long)]
+        audio: Option<PathBuf>,
+        #[arg(long)]
+        bgm: Option<PathBuf>,
         #[command(flatten)]
         srt_args: SrtArgs,
     },
-    /// Render scene directly to MP4 via FFmpeg h264_qsv stdin pipe (optional --audio & --srt)
+    /// Render scene directly to MP4 via FFmpeg h264_qsv stdin pipe (optional --audio, --bgm & --srt)
     Render {
         scene: PathBuf,
         #[arg(long, default_value = "final.mp4")]
@@ -183,6 +187,14 @@ enum Cmd {
         end: Option<f32>,
         #[arg(long)]
         audio: Option<PathBuf>,
+        #[arg(long)]
+        bgm: Option<PathBuf>,
+        #[arg(long, allow_hyphen_values = true)]
+        bgm_gain: Option<f32>,
+        #[arg(long, allow_hyphen_values = true, default_value_t = -10.0)]
+        bgm_duck_db: f32,
+        #[arg(long, default_value_t = 1.5)]
+        bgm_fade_out: f32,
         #[arg(long)]
         auto_sfx: bool,
         #[arg(long, allow_hyphen_values = true)]
@@ -215,6 +227,10 @@ enum Cmd {
         out: PathBuf,
         #[arg(long, value_enum)]
         theme: Option<CliTheme>,
+        #[arg(long)]
+        audio: Option<PathBuf>,
+        #[arg(long)]
+        bgm: Option<PathBuf>,
         #[command(flatten)]
         srt_args: SrtArgs,
     },
@@ -242,6 +258,44 @@ enum Cmd {
 
 fn load_and_validate(path: &Path) -> Result<Scene, String> {
     dsl::load_scene_or_beatsheet(path)
+}
+
+fn load_audio_file_stereo_44100(path: &Path) -> Result<Vec<f32>, String> {
+    if let Ok(pcm) = audio::read_wav_stereo_44100(path) {
+        return Ok(pcm);
+    }
+    let tmp_wav = std::env::temp_dir().join(format!(
+        "ink_engine_dec_{}_{}.wav",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let status = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            &path.to_string_lossy(),
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-f",
+            "wav",
+            &tmp_wav.to_string_lossy(),
+        ])
+        .status()
+        .map_err(|e| format!("Failed invoking ffmpeg to decode '{}': {}", path.display(), e))?;
+    if !status.success() {
+        let _ = fs::remove_file(&tmp_wav);
+        return Err(format!("ffmpeg failed decoding audio '{}'", path.display()));
+    }
+    let res = audio::read_wav_stereo_44100(&tmp_wav);
+    let _ = fs::remove_file(&tmp_wav);
+    res
 }
 
 fn load_optional_subtitles(srt_args: &SrtArgs) -> Result<Option<SubtitleTrack>, String> {
@@ -327,6 +381,7 @@ fn pipe_to_ffmpeg_qsv(
     subtitles: Option<&SubtitleTrack>,
     num_threads: usize,
     progress_json: Option<&Path>,
+    audio_envelopes: std::sync::Arc<audio::AudioEnvelopes>,
 ) -> Result<(), String> {
     if let Some(ap) = audio_path {
         if !ap.exists() {
@@ -472,7 +527,7 @@ fn pipe_to_ffmpeg_qsv(
     }
 
     let mut done_frames = 0u32;
-    let write_err = render_frames(
+    let write_err = render_frames_with_audio(
         scene,
         &clock,
         theme_override,
@@ -480,6 +535,7 @@ fn pipe_to_ffmpeg_qsv(
         end_f,
         num_threads,
         subtitles,
+        audio_envelopes,
         |f, pix| {
             stdin
                 .write_all(pix.data())
@@ -579,16 +635,39 @@ fn main() {
             times,
             out,
             theme,
+            audio,
+            bgm,
             srt_args,
         } => load_and_validate(&scene).and_then(|s| {
             let subs = load_optional_subtitles(&srt_args)?;
+            let vo_env = match audio {
+                Some(ref p) => Some(audio::AudioEnvelope::from_stereo_pcm(
+                    &load_audio_file_stereo_44100(p)?,
+                    audio::SAMPLE_RATE,
+                    s.fps as f32,
+                )),
+                None => None,
+            };
+            let bgm_env = match bgm {
+                Some(ref p) => Some(audio::AudioEnvelope::from_stereo_pcm(
+                    &load_audio_file_stereo_44100(p)?,
+                    audio::SAMPLE_RATE,
+                    s.fps as f32,
+                )),
+                None => None,
+            };
+            let envs = std::sync::Arc::new(audio::AudioEnvelopes {
+                vo: vo_env,
+                bgm: bgm_env,
+            });
             let t0 = Instant::now();
             ensure_parent_dir(&out);
-            let sheet = render_contact_sheet_with_subtitles(
+            let sheet = render_contact_sheet_with_audio(
                 &s,
                 &times,
                 theme.map(Into::into),
                 subs.as_ref(),
+                envs,
             );
             sheet
                 .save_png(&out)
@@ -607,6 +686,10 @@ fn main() {
             start,
             end,
             audio,
+            bgm,
+            bgm_gain,
+            bgm_duck_db,
+            bgm_fade_out,
             auto_sfx,
             sfx_gain,
             sfx_out,
@@ -631,42 +714,109 @@ fn main() {
                 .max(1);
 
             let effective_gain_db = sfx_gain.unwrap_or(if audio.is_some() { -14.0 } else { -4.0 });
-            let (sfx_path_buf, temp_sfx_to_clean) = if auto_sfx {
-                let tsfx = Instant::now();
-                // Solo --auto-sfx bakes gain into WAV; dual-track synthesizes at 0 dB and attenuates in FFmpeg.
-                let synth_gain = if audio.is_some() { 0.0 } else { effective_gain_db };
-                let (pcm, stats) = audio::synthesize_scene_audio(&s, synth_gain);
-                let (target_wav, is_temp) = match sfx_out {
-                    Some(p) => (p, false),
-                    None => (
-                        out.with_extension("autosfx_tmp.wav"),
-                        true,
-                    ),
-                };
-                audio::write_wav_stereo_16(&target_wav, &pcm, stats.sample_rate)?;
-                println!(
-                    "Auto-SFX: {} events synthesized in {:.1} ms (peak {:.2} dBFS, RMS {:.2} dBFS, gain {:.1} dB) -> '{}'",
-                    stats.event_count,
-                    tsfx.elapsed().as_secs_f32() * 1000.0,
-                    stats.peak_dbfs,
-                    stats.rms_dbfs,
-                    effective_gain_db,
-                    target_wav.display()
-                );
-                let clean = if is_temp {
-                    Some(target_wav.clone())
+            let eff_bgm_gain_db = bgm_gain.unwrap_or(if audio.is_some() { -16.0 } else { -10.0 });
+
+            // Precompute immutable multi-band audio envelopes for reactive bindings & lip-sync (Step 9.2 + 8.4)
+            let vo_pcm_pre = match audio {
+                Some(ref ap) => Some(load_audio_file_stereo_44100(ap)?),
+                None => None,
+            };
+            let bgm_pcm_pre = match bgm {
+                Some(ref bp) => Some(load_audio_file_stereo_44100(bp)?),
+                None => None,
+            };
+            let audio_envelopes = std::sync::Arc::new(audio::AudioEnvelopes {
+                vo: vo_pcm_pre.as_deref().map(|p| {
+                    audio::AudioEnvelope::from_stereo_pcm(p, audio::SAMPLE_RATE, s.fps as f32)
+                }),
+                bgm: bgm_pcm_pre.as_deref().map(|p| {
+                    audio::AudioEnvelope::from_stereo_pcm(p, audio::SAMPLE_RATE, s.fps as f32)
+                }),
+            });
+
+            // Unified 3-track pre-mix path when --bgm is provided (deterministic sidechain ducking!)
+            let (audio_for_mux, sfx_path_buf, temp_sfx_to_clean, temp_mix_to_clean) = if bgm.is_some() {
+                let bgm_pcm = bgm_pcm_pre.as_deref().unwrap();
+                let sfx_pcm_f = if auto_sfx {
+                    let tsfx = Instant::now();
+                    let (pcm_i16, stats) = audio::synthesize_scene_audio(&s, 0.0);
+                    if let Some(ref p) = sfx_out {
+                        audio::write_wav_stereo_16(p, &pcm_i16, stats.sample_rate)?;
+                    }
+                    println!(
+                        "Auto-SFX: {} events synthesized in {:.1} ms (peak {:.2} dBFS, RMS {:.2} dBFS, gain {:.1} dB)",
+                        stats.event_count,
+                        tsfx.elapsed().as_secs_f32() * 1000.0,
+                        stats.peak_dbfs,
+                        stats.rms_dbfs,
+                        effective_gain_db
+                    );
+                    Some(pcm_i16.into_iter().map(|v| v as f32 / 32768.0).collect::<Vec<f32>>())
                 } else {
                     None
                 };
-                (Some(target_wav), clean)
+                let (mixed_i16, mix_stats) = audio::mix_three_tracks_with_ducking(
+                    vo_pcm_pre.as_deref(),
+                    Some(bgm_pcm),
+                    sfx_pcm_f.as_deref(),
+                    s.duration,
+                    eff_bgm_gain_db,
+                    bgm_duck_db,
+                    bgm_fade_out,
+                    effective_gain_db,
+                );
+                let mix_wav = out.with_extension("mix_tmp.wav");
+                audio::write_wav_stereo_16(&mix_wav, &mixed_i16, mix_stats.sample_rate)?;
+                println!(
+                    "3-Track Mix: peak {:.2} dBFS, RMS {:.2} dBFS (bgm {:.1} dB, duck -{:.1} dB, fade {:.1}s) -> '{}'",
+                    mix_stats.peak_dbfs,
+                    mix_stats.rms_dbfs,
+                    eff_bgm_gain_db,
+                    bgm_duck_db.abs(),
+                    bgm_fade_out,
+                    mix_wav.display()
+                );
+                (Some(mix_wav.clone()), None, None, Some(mix_wav))
             } else {
-                (None, None)
+                let (sfx_p, tmp_s) = if auto_sfx {
+                    let tsfx = Instant::now();
+                    // Solo --auto-sfx bakes gain into WAV; dual-track synthesizes at 0 dB and attenuates in FFmpeg.
+                    let synth_gain = if audio.is_some() { 0.0 } else { effective_gain_db };
+                    let (pcm, stats) = audio::synthesize_scene_audio(&s, synth_gain);
+                    let (target_wav, is_temp) = match sfx_out {
+                        Some(p) => (p, false),
+                        None => (
+                            out.with_extension("autosfx_tmp.wav"),
+                            true,
+                        ),
+                    };
+                    audio::write_wav_stereo_16(&target_wav, &pcm, stats.sample_rate)?;
+                    println!(
+                        "Auto-SFX: {} events synthesized in {:.1} ms (peak {:.2} dBFS, RMS {:.2} dBFS, gain {:.1} dB) -> '{}'",
+                        stats.event_count,
+                        tsfx.elapsed().as_secs_f32() * 1000.0,
+                        stats.peak_dbfs,
+                        stats.rms_dbfs,
+                        effective_gain_db,
+                        target_wav.display()
+                    );
+                    let clean = if is_temp {
+                        Some(target_wav.clone())
+                    } else {
+                        None
+                    };
+                    (Some(target_wav), clean)
+                } else {
+                    (None, None)
+                };
+                (audio, sfx_p, tmp_s, None)
             };
 
-            let codec_label = match (audio.is_some(), auto_sfx) {
-                (true, true) => "h264_qsv + aac (vo + auto-sfx)",
-                (true, false) | (false, true) => "h264_qsv + aac",
-                (false, false) => "h264_qsv",
+            let codec_label = match (audio_for_mux.is_some(), sfx_path_buf.is_some(), bgm.is_some()) {
+                (_, _, true) => "h264_qsv + aac (3-track mix + ducking)",
+                (true, true, false) => "h264_qsv + aac (vo + auto-sfx)",
+                (true, false, false) | (false, true, false) => "h264_qsv + aac",
+                (false, false, false) => "h264_qsv",
             };
             println!(
                 "Rendering {} frames ({:.2}s..{:.2}s, {} thread{}) -> '{}'...",
@@ -684,16 +834,20 @@ fn main() {
                 end_f,
                 theme_ovr,
                 &out,
-                audio.as_deref(),
+                audio_for_mux.as_deref(),
                 sfx_path_buf.as_deref(),
                 effective_gain_db,
                 start_s,
                 subs.as_ref(),
                 num_threads,
                 progress_json.as_deref(),
+                audio_envelopes,
             );
             if let Some(tmp_p) = temp_sfx_to_clean {
                 let _ = fs::remove_file(&tmp_p);
+            }
+            if let Some(tmp_m) = temp_mix_to_clean {
+                let _ = fs::remove_file(&tmp_m);
             }
             res?;
             println!(
@@ -729,13 +883,35 @@ fn main() {
             time,
             out,
             theme,
+            audio,
+            bgm,
             srt_args,
         } => load_and_validate(&scene).and_then(|s| {
             let subs = load_optional_subtitles(&srt_args)?;
+            let vo_env = match audio {
+                Some(ref p) => Some(audio::AudioEnvelope::from_stereo_pcm(
+                    &load_audio_file_stereo_44100(p)?,
+                    audio::SAMPLE_RATE,
+                    s.fps as f32,
+                )),
+                None => None,
+            };
+            let bgm_env = match bgm {
+                Some(ref p) => Some(audio::AudioEnvelope::from_stereo_pcm(
+                    &load_audio_file_stereo_44100(p)?,
+                    audio::SAMPLE_RATE,
+                    s.fps as f32,
+                )),
+                None => None,
+            };
+            let envs = std::sync::Arc::new(audio::AudioEnvelopes {
+                vo: vo_env,
+                bgm: bgm_env,
+            });
             let t0 = Instant::now();
             ensure_parent_dir(&out);
             let frame =
-                render_single_frame_with_subtitles(&s, time, theme.map(Into::into), subs.as_ref());
+                render_single_frame_with_audio(&s, time, theme.map(Into::into), subs.as_ref(), envs);
             frame
                 .save_png(&out)
                 .map_err(|e| format!("Failed saving '{}': {}", out.display(), e))?;

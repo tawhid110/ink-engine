@@ -1773,6 +1773,7 @@ mod tests {
                 center: None,
                 seed: 7,
             }],
+            audio_bindings: vec![],
             scenes: vec![],
             base_dir: None,
         };

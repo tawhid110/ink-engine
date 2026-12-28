@@ -1399,6 +1399,7 @@ mod tests {
             postfx: crate::schema::PostFxSpec::default(),
             lighting: crate::schema::LightingSpec::default(),
             impact_frames: vec![],
+            audio_bindings: vec![],
             scenes: vec![],
             base_dir: None,
             actors: vec![
@@ -1639,6 +1640,7 @@ mod tests {
             postfx: crate::schema::PostFxSpec::default(),
             lighting: crate::schema::LightingSpec::default(),
             impact_frames: vec![],
+            audio_bindings: vec![],
             scenes: vec![],
             base_dir: None,
             actors: vec![ActorSpec {
@@ -1867,6 +1869,7 @@ mod tests {
             postfx: crate::schema::PostFxSpec::default(),
             lighting: crate::schema::LightingSpec::default(),
             impact_frames: vec![],
+            audio_bindings: vec![],
             scenes: vec![],
             base_dir: None,
             actors: vec![ActorSpec {

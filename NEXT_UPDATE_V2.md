@@ -69,7 +69,7 @@ Every AI coding agent implementing **any** sub-step below MUST follow these inva
 | `noise.rs` | Deterministic hash/FBM/curl noise, trauma shake |
 | `particles.rs` | 5,000-particle emitter engine & `f64` RK4 chaos attractor swarms (`Arc<ParticleBakeCache>`) |
 | `physics.rs` | `TimelineClock`, easing, camera evaluation, action kinematics |
-| `rig.rs` | Hierarchical 2D bone rig (cycle-checked FK + 2-bone IK), swappable PNG/vector attachments, LBS triangle mesh deform & fixed-step Verlet cloth/aura chains |
+| `rig.rs` | Hierarchical 2D bone rig (cycle-checked FK + 2-bone IK), swappable PNG/vector attachments, LBS triangle mesh deform, fixed-step Verlet cloth/aura chains, facial expression rig & audio-driven lip-sync |
 | `sakuga.rs` | Stepped timing helper consumer, smear crescents, elemental ribbons (`water`/`fire`/`lightning`/`shadow`), Yutapon 3D debris cubes, Kanada 2-tone cel smoke, craters & Kurokoma impact frames |
 | `screentone.rs` | Manga screentones (`halftone_dot`, `gradient_tone`, `cross_hatch`, `sand_noise_tone`) and analog paper tooth for `Theme::MangaBw` |
 | `subtitles.rs` | `.srt` parser, responsive wrapping, Bangla/English pill rendering |
@@ -80,7 +80,7 @@ Every AI coding agent implementing **any** sub-step below MUST follow these inva
 | `vector.rs` | Pure-Rust SVG 1.1 path `d` parser, `Arc<VectorPathCache>`, multi-stop linear/radial gradients & `clip_to` rendering |
 | `vfx.rs` | Slash arcs, sparks, dust puffs, speedlines, impact flash |
 | `weather.rs` | Anime weather VFX (`storm_clouds`, branching emissive `lightning` + ambient flash, 3-plane `rain` + splash ripples, `sakura` / `snow` / `embers` 3D-tumbled drift with DOF bokeh) |
-| `audio.rs` | Pure-Rust 44.1 kHz stereo procedural `--auto-sfx` Foley synthesizer |
+| `audio.rs` | Pure-Rust 44.1 kHz stereo procedural `--auto-sfx` Foley synthesizer (incl. anime/manhwa pack), 3-track VO+BGM+SFX sidechain ducking mixer & causal SVF audio-reactive envelopes |
 | `preview.rs` | Optional Win32 live preview (`--features preview`) |
 
 ### Standard Verification Command (Windows MSVC, Offline)
@@ -128,10 +128,10 @@ Copy-paste prompt template:
 | **8** | **8.1** | Dynamic Manhwa Panels, Scroll & Pop-Out Layers | `v2.5` | `[x]` | 1.3, 3.1, 4.2 |
 | | **8.2** | Hierarchical 2D Bone Rig (Vector + PNG Cutout) | `v2.5` | `[x]` | 3.1, 7.1 |
 | | **8.3** | 2D Triangle Mesh Deform & Verlet Cloth/Aura Physics | `v2.5` | `[x]` | 8.2 |
-| | **8.4** | Facial Expression Rig & Automatic Audio Lip-Sync | `v2.5` | `[ ]` | 8.2, 9.2 |
-| **9** | **9.1** | 3-Track Mix & Automatic BGM Sidechain Ducking | `v2.5` | `[ ]` | — |
-| | **9.2** | Audio-Reactive Animation Bindings | `v2.5` | `[ ]` | 1.2, 9.1 |
-| | **9.3** | Anime & Manhwa Procedural Foley Pack | `v2.5` | `[ ]` | 6.3, 7.4, 8.1 |
+| | **8.4** | Facial Expression Rig & Automatic Audio Lip-Sync | `v2.5` | `[x]` | 8.2, 9.2 |
+| **9** | **9.1** | 3-Track Mix & Automatic BGM Sidechain Ducking | `v2.5` | `[x]` | — |
+| | **9.2** | Audio-Reactive Animation Bindings | `v2.5` | `[x]` | 1.2, 9.1 |
+| | **9.3** | Anime & Manhwa Procedural Foley Pack | `v2.5` | `[x]` | 6.3, 7.4, 8.1 |
 | **10** | **10.1** | Workspace Split (`ink_engine_core` + `ink_engine_cli`) | `v3.0` | `[ ]` | Steps 1–9 |
 | | **10.2** | WebAssembly Target (`ink_engine_wasm`) | `v3.0` | `[ ]` | 10.1 |
 | | **10.3** | Browser Live Playground (`web/`) | `v3.0` | `[ ]` | 10.2 |

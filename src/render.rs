@@ -91,6 +91,7 @@ pub struct WorkerScratch {
     pub particle_bakes: Arc<ParticleBakeCache>,
     pub vector_paths: Arc<VectorPathCache>,
     pub rig_bakes: Arc<crate::rig::RigBakeCache>,
+    pub audio_envelopes: Arc<crate::audio::AudioEnvelopes>,
     pub prepared_shots: Arc<Vec<PreparedShot>>,
     pub hatch_mask: Mask,
     pub glow: Option<GlowScratch>,
@@ -134,6 +135,7 @@ impl WorkerScratch {
             particle_bakes,
             vector_paths,
             rig_bakes,
+            audio_envelopes: Arc::new(crate::audio::AudioEnvelopes::default()),
             prepared_shots,
             hatch_mask,
             glow,
@@ -483,7 +485,40 @@ fn render_single_scene_into_pixmap(
     let boil_step = (timing.real_time * 12.0).floor() as u32; // 12 FPS ("on twos") hand-drawn line boil
 
     // Camera transform mapping scene world coordinates -> output pixels
-    let cam = evaluate_camera(scene, timing.real_time, frame, timing.in_hitstop);
+    let mut cam = evaluate_camera(scene, timing.real_time, frame, timing.in_hitstop);
+    let mut audio_bloom_override: Option<f32> = None;
+    for ab in &scene.audio_bindings {
+        let Some(val) = scratch.audio_envelopes.eval_binding(ab, timing.real_time) else {
+            continue;
+        };
+        if ab.target == "camera" {
+            match ab.prop {
+                crate::schema::AudioReactiveProp::CameraZoom => {
+                    cam.zoom = (cam.zoom * val).clamp(0.1, 10.0);
+                }
+                crate::schema::AudioReactiveProp::CameraShake => {
+                    let sx = crate::noise::fbm_1d(timing.real_time * 18.0, 2, 0x92A1) * val;
+                    let sy = crate::noise::fbm_1d(timing.real_time * 18.0 + 13.7, 2, 0x92A2) * val;
+                    cam.shake_offset = Vec2::new(cam.shake_offset.x + sx, cam.shake_offset.y + sy);
+                }
+                _ => {}
+            }
+        } else if ab.target == "postfx" && ab.prop == crate::schema::AudioReactiveProp::BloomIntensity {
+            audio_bloom_override = Some(val.max(0.0));
+        }
+    }
+    let shared_audio_eval = Arc::clone(&scratch.audio_envelopes);
+    let audio_entity_prop = |eid: &str, prop: crate::schema::AudioReactiveProp| -> Option<f32> {
+        let mut hit = None;
+        for ab in &scene.audio_bindings {
+            if ab.target == eid && ab.prop == prop {
+                if let Some(v) = shared_audio_eval.eval_binding(ab, timing.real_time) {
+                    hit = Some(v);
+                }
+            }
+        }
+        hit
+    };
     let res_scale_x = out_w as f32 / scene.width as f32;
     let res_scale_y = out_h as f32 / scene.height as f32;
     let res_scale = res_scale_x.min(res_scale_y);
@@ -529,7 +564,8 @@ fn render_single_scene_into_pixmap(
     );
 
     // 2b. Lazily initialize & clear multi-pass HDR bloom emissive buffer when active
-    let bloom_intensity = scene.postfx.effective_bloom_intensity(timing.real_time);
+    let bloom_intensity = audio_bloom_override
+        .unwrap_or_else(|| scene.postfx.effective_bloom_intensity(timing.real_time));
     let has_sakuga_emissive = scene.actors.iter().any(|a| {
         a.meta.effective_alpha(timing.real_time) > 1e-4
             && a.actions.iter().any(|act| {
@@ -541,10 +577,19 @@ fn render_single_scene_into_pixmap(
             })
     });
     let has_rig_emissive = scene.schematics.iter().any(|n| {
-        matches!(n, SchematicNode::BoneRig { verlet_chains, .. } if verlet_chains.iter().any(|c| c.emissive_rim))
+        matches!(
+            n,
+            SchematicNode::BoneRig { verlet_chains, face_rig, .. }
+                if verlet_chains.iter().any(|c| c.emissive_rim) || face_rig.is_some()
+        )
+    });
+    let has_audio_emissive = scene.audio_bindings.iter().any(|ab| {
+        ab.prop == crate::schema::AudioReactiveProp::Emissive
+            || ab.prop == crate::schema::AudioReactiveProp::BloomIntensity
     });
     let has_emissive = has_sakuga_emissive
         || has_rig_emissive
+        || has_audio_emissive
         || scene
             .schematics
             .iter()
@@ -682,6 +727,7 @@ fn render_single_scene_into_pixmap(
     let shared_bakes = Arc::clone(&scratch.particle_bakes);
     let shared_vectors = Arc::clone(&scratch.vector_paths);
     let shared_rig_bakes = Arc::clone(&scratch.rig_bakes);
+    let shared_audio = Arc::clone(&scratch.audio_envelopes);
     for item in world_items {
         match item.kind {
             WorldDrawKind::Schematic(idx) => {
@@ -733,6 +779,7 @@ fn render_single_scene_into_pixmap(
                                         &shared_bakes,
                                         &shared_vectors,
                                         &shared_rig_bakes,
+                                        &shared_audio,
                                         scene,
                                         &mut sc.sprite_scratch,
                                         &mut sc.shadow_cache,
@@ -888,10 +935,26 @@ fn render_single_scene_into_pixmap(
                     continue;
                 }
                 let meta = node.meta();
-                let alpha = meta.effective_alpha(timing.real_time);
-                let emissive = meta.effective_emissive(timing.real_time);
+                let mut alpha = meta.effective_alpha(timing.real_time);
+                let mut emissive = meta.effective_emissive(timing.real_time);
+                if let Some(op_m) = audio_entity_prop(node.id(), crate::schema::AudioReactiveProp::Opacity) {
+                    alpha = (alpha * op_m).clamp(0.0, 1.0);
+                }
+                if let Some(em_v) = audio_entity_prop(node.id(), crate::schema::AudioReactiveProp::Emissive) {
+                    emissive = em_v.max(0.0);
+                }
                 let entity_t = meta.quantize_time(timing.real_time);
-                let local_xf = entity_local_transform(meta, node.anchor_origin(), entity_t);
+                let audio_sc = audio_entity_prop(node.id(), crate::schema::AudioReactiveProp::Scale).unwrap_or(1.0);
+                let origin = node.anchor_origin();
+                let base_local = entity_local_transform(meta, origin, entity_t);
+                let local_xf = if (audio_sc - 1.0).abs() > 1e-4 {
+                    base_local
+                        .pre_translate(origin[0], origin[1])
+                        .pre_scale(audio_sc, audio_sc)
+                        .pre_translate(-origin[0], -origin[1])
+                } else {
+                    base_local
+                };
                 let z_cam = cam_xform_for_z(meta.z);
                 let z_glow = Transform::from_scale(0.5, 0.5).pre_concat(z_cam);
                 let ixf = z_cam.pre_concat(local_xf);
@@ -951,6 +1014,7 @@ fn render_single_scene_into_pixmap(
                         &shared_bakes,
                         &shared_vectors,
                         &shared_rig_bakes,
+                        &shared_audio,
                         scene,
                         &mut sc.sprite_scratch,
                         &mut sc.shadow_cache,
@@ -986,6 +1050,7 @@ fn render_single_scene_into_pixmap(
                                 &shared_bakes,
                                 &shared_vectors,
                                 &shared_rig_bakes,
+                                &shared_audio,
                                 scene,
                                 &mut scratch.sprite_scratch,
                                 &mut scratch.shadow_cache,
@@ -1010,23 +1075,48 @@ fn render_single_scene_into_pixmap(
                 } else if bloom_active {
                     if let SchematicNode::BoneRig {
                         id,
+                        at,
+                        scale,
+                        rot_deg,
+                        bones,
+                        ik_constraints,
                         verlet_chains,
+                        face_rig,
                         meta,
                         ..
                     } = node
                     {
-                        if verlet_chains.iter().any(|c| c.emissive_rim) {
+                        let has_chain_em = verlet_chains.iter().any(|c| c.emissive_rim);
+                        if has_chain_em || face_rig.is_some() {
                             if let Some(mut pf) = scratch.postfx.take() {
                                 let e_pm = pf.begin_emissive_item();
-                                crate::rig::draw_bone_rig_emissive(
-                                    e_pm,
-                                    &shared_rig_bakes,
-                                    id,
-                                    verlet_chains,
-                                    meta.quantize_time(timing.real_time),
-                                    &scratch.cfg,
-                                    igxf,
-                                );
+                                let et = meta.quantize_time(timing.real_time);
+                                if has_chain_em {
+                                    crate::rig::draw_bone_rig_emissive(
+                                        e_pm,
+                                        &shared_rig_bakes,
+                                        id,
+                                        verlet_chains,
+                                        et,
+                                        &scratch.cfg,
+                                        igxf,
+                                    );
+                                }
+                                if let Some(fr) = face_rig {
+                                    crate::rig::draw_face_glint_emissive(
+                                        e_pm,
+                                        bones,
+                                        ik_constraints,
+                                        *at,
+                                        *scale,
+                                        *rot_deg,
+                                        fr,
+                                        shared_audio.vo.as_ref(),
+                                        et,
+                                        meta.stepped_fps,
+                                        igxf,
+                                    );
+                                }
                                 pf.accumulate_emissive_item(1.1 * alpha);
                                 scratch.postfx = Some(pf);
                             }
@@ -1432,6 +1522,7 @@ fn render_single_scene_into_pixmap(
                     &shared_bakes,
                     &shared_vectors,
                     &shared_rig_bakes,
+                    &shared_audio,
                     scene,
                     &mut sc.sprite_scratch,
                     &mut sc.shadow_cache,
@@ -2611,6 +2702,7 @@ fn draw_schematic_node(
     particle_bakes: &ParticleBakeCache,
     vector_paths: &VectorPathCache,
     rig_bakes: &crate::rig::RigBakeCache,
+    audio_envelopes: &crate::audio::AudioEnvelopes,
     scene: &Scene,
     sprite_scratch: &mut Option<Pixmap>,
     shadow_cache: &mut std::collections::HashMap<(String, String, u32), (Pixmap, u32)>,
@@ -3899,6 +3991,7 @@ fn draw_schematic_node(
             );
         }
         SchematicNode::StormClouds {
+            id,
             storminess,
             storminess_track,
             wind_speed,
@@ -3908,7 +4001,14 @@ fn draw_schematic_node(
             seed,
             ..
         } => {
-            let eff_storminess = storminess_track.eval(timing.real_time, *storminess);
+            let mut eff_storminess = storminess_track.eval(timing.real_time, *storminess);
+            for ab in &scene.audio_bindings {
+                if ab.target == *id && ab.prop == crate::schema::AudioReactiveProp::Storminess {
+                    if let Some(v) = audio_envelopes.eval_binding(ab, timing.real_time) {
+                        eff_storminess = v.clamp(0.0, 1.0);
+                    }
+                }
+            }
             weather::draw_storm_clouds(
                 pixmap,
                 scene_dims.0,
@@ -4251,6 +4351,7 @@ fn draw_schematic_node(
             ik_constraints,
             attachments,
             verlet_chains,
+            face_rig,
             meta,
             ..
         } => {
@@ -4264,6 +4365,9 @@ fn draw_schematic_node(
                 ik_constraints,
                 attachments,
                 verlet_chains,
+                face_rig.as_ref(),
+                audio_envelopes.vo.as_ref(),
+                meta.stepped_fps,
                 *at,
                 *scale,
                 *rot_deg,
@@ -4294,6 +4398,7 @@ fn sample_polyline(pts: &[Vec2], lens: &[f32], mut dist: f32) -> Vec2 {
 
 /// Renders `[start_f, end_f)` sequentially (1T) or via bounded-batch `rayon` parallelism (MT),
 /// delivering frames strictly in order `start_f..end_f` to `sink`.
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub fn render_frames<F>(
     scene: &Scene,
@@ -4323,6 +4428,38 @@ where
 }
 
 /// Same as `render_frames`, using a caller-provided `Arc<AssetCache>` (for tests / WASM).
+/// Renders frames `[start_f, end_f)` in parallel with optional audio envelopes.
+#[allow(clippy::too_many_arguments)]
+pub fn render_frames_with_audio<F>(
+    scene: &Scene,
+    clock: &TimelineClock,
+    theme_override: Option<Theme>,
+    start_f: u32,
+    end_f: u32,
+    num_threads: usize,
+    subtitles: Option<&SubtitleTrack>,
+    audio_envelopes: Arc<crate::audio::AudioEnvelopes>,
+    sink: F,
+) -> Result<(), String>
+where
+    F: FnMut(u32, &Pixmap) -> Result<(), String>,
+{
+    let assets = Arc::new(AssetCache::preload_for_scene(scene)?);
+    render_frames_with_assets_and_audio(
+        scene,
+        clock,
+        theme_override,
+        start_f,
+        end_f,
+        num_threads,
+        subtitles,
+        assets,
+        audio_envelopes,
+        sink,
+    )
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub fn render_frames_with_assets<F>(
     scene: &Scene,
@@ -4333,6 +4470,36 @@ pub fn render_frames_with_assets<F>(
     num_threads: usize,
     subtitles: Option<&SubtitleTrack>,
     shared_assets: Arc<AssetCache>,
+    sink: F,
+) -> Result<(), String>
+where
+    F: FnMut(u32, &Pixmap) -> Result<(), String>,
+{
+    render_frames_with_assets_and_audio(
+        scene,
+        clock,
+        theme_override,
+        start_f,
+        end_f,
+        num_threads,
+        subtitles,
+        shared_assets,
+        Arc::new(crate::audio::AudioEnvelopes::default()),
+        sink,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_frames_with_assets_and_audio<F>(
+    scene: &Scene,
+    clock: &TimelineClock,
+    theme_override: Option<Theme>,
+    start_f: u32,
+    end_f: u32,
+    num_threads: usize,
+    subtitles: Option<&SubtitleTrack>,
+    shared_assets: Arc<AssetCache>,
+    shared_audio: Arc<crate::audio::AudioEnvelopes>,
     mut sink: F,
 ) -> Result<(), String>
 where
@@ -4351,6 +4518,7 @@ where
             theme_override,
             shared_assets,
         );
+        ctx.scratch.audio_envelopes = shared_audio;
         for f in start_f..end_f {
             render_frame_into_with_subtitles(&mut ctx, scene, clock, f, subtitles);
             sink(f, &ctx.pixmap)?;
@@ -4390,6 +4558,7 @@ where
         let bakes = Arc::clone(&shared_bakes);
         let vectors = Arc::clone(&shared_vectors);
         let rigs = Arc::clone(&shared_rigs);
+        let audio = Arc::clone(&shared_audio);
         let shots = Arc::clone(&shared_shots);
         pool.install(|| {
             batch_pixmaps[..count]
@@ -4397,7 +4566,7 @@ where
                 .enumerate()
                 .for_each_init(
                     || {
-                        WorkerScratch::new_with_shots(
+                        let mut ws = WorkerScratch::new_with_shots(
                             scene.width,
                             scene.height,
                             theme,
@@ -4407,7 +4576,9 @@ where
                             Arc::clone(&vectors),
                             Arc::clone(&rigs),
                             Arc::clone(&shots),
-                        )
+                        );
+                        ws.audio_envelopes = Arc::clone(&audio);
+                        ws
                     },
                     |scratch, (offset, pix)| {
                         render_frame_into_pixmap(
@@ -4431,7 +4602,25 @@ where
     Ok(())
 }
 
+/// Renders a single full-resolution frame with optional subtitles and audio envelopes.
+pub fn render_single_frame_with_audio(
+    scene: &Scene,
+    time: f32,
+    theme_override: Option<Theme>,
+    subtitles: Option<&SubtitleTrack>,
+    audio_envelopes: Arc<crate::audio::AudioEnvelopes>,
+) -> Pixmap {
+    let assets = Arc::new(AssetCache::preload_for_scene(scene).unwrap_or_default());
+    let clock = TimelineClock::build(scene);
+    let mut ctx = RenderContext::new_with_assets(scene, scene.width, scene.height, theme_override, assets);
+    ctx.scratch.audio_envelopes = audio_envelopes;
+    let frame = (time.clamp(0.0, scene.duration) * scene.fps as f32).round() as u32;
+    render_frame_into_with_subtitles(&mut ctx, scene, &clock, frame, subtitles);
+    ctx.pixmap
+}
+
 /// Renders a single full-resolution frame at `time` seconds with optional bilingual subtitles.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn render_single_frame_with_subtitles(
     scene: &Scene,
     time: f32,
@@ -4443,6 +4632,7 @@ pub fn render_single_frame_with_subtitles(
 }
 
 /// Renders a single frame using a caller-provided `Arc<AssetCache>`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn render_single_frame_with_assets(
     scene: &Scene,
     time: f32,
@@ -4529,7 +4719,46 @@ fn draw_sheet_dividers(sheet: &mut Pixmap, tile_w: u32, tile_h: u32) {
     draw_sheet_dividers_grid(sheet, tile_w, tile_h, 2, 2);
 }
 
+/// Renders up to 4 timestamps into a 2x2 contact sheet (or 5..=6 into 3x2) with optional audio envelopes.
+pub fn render_contact_sheet_with_audio(
+    scene: &Scene,
+    times: &[f32],
+    theme_override: Option<Theme>,
+    subtitles: Option<&SubtitleTrack>,
+    audio_envelopes: Arc<crate::audio::AudioEnvelopes>,
+) -> Pixmap {
+    let clock = TimelineClock::build(scene);
+    let cols: u32 = if times.len() > 4 { 3 } else { 2 };
+    let rows: u32 = 2;
+    let max_tiles = (cols * rows) as usize;
+    let tile_w = (scene.width / cols).max(320);
+    let tile_h = (scene.height / rows).max(180);
+    let mut ctx = RenderContext::new(scene, tile_w, tile_h, theme_override);
+    ctx.scratch.audio_envelopes = audio_envelopes;
+    let mut sheet = Pixmap::new(tile_w * cols, tile_h * rows).expect("valid contact sheet dims");
+    sheet.fill(Color::from_rgba8(18, 18, 22, 255));
+
+    let paint = PixmapPaint::default();
+    for (i, &t) in times.iter().take(max_tiles).enumerate() {
+        let frame = (t.clamp(0.0, scene.duration) * scene.fps as f32).round() as u32;
+        render_frame_into_with_subtitles(&mut ctx, scene, &clock, frame, subtitles);
+        let col = (i as u32 % cols) as i32;
+        let row = (i as u32 / cols) as i32;
+        sheet.draw_pixmap(
+            col * tile_w as i32,
+            row * tile_h as i32,
+            ctx.pixmap.as_ref(),
+            &paint,
+            Transform::identity(),
+            None,
+        );
+    }
+    draw_sheet_dividers_grid(&mut sheet, tile_w, tile_h, cols, rows);
+    sheet
+}
+
 /// Renders up to 4 timestamps into a 2x2 contact sheet, or 5..=6 timestamps into a 3x2 grid.
+#[allow(dead_code)]
 pub fn render_contact_sheet_with_subtitles(
     scene: &Scene,
     times: &[f32],

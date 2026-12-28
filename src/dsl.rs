@@ -285,6 +285,8 @@ pub struct BeatSheetShot {
     #[serde(default)]
     pub lighting: LightingSpec,
     #[serde(default)]
+    pub audio_bindings: Vec<crate::schema::AudioBinding>,
+    #[serde(default)]
     pub environment: Vec<EnvProp>,
     #[serde(default)]
     pub cast: Vec<CastMember>,
@@ -319,6 +321,8 @@ pub struct BeatSheet {
     pub postfx: PostFxSpec,
     #[serde(default)]
     pub lighting: LightingSpec,
+    #[serde(default)]
+    pub audio_bindings: Vec<crate::schema::AudioBinding>,
     #[serde(default)]
     pub environment: Vec<EnvProp>,
     #[serde(default)]
@@ -1034,6 +1038,8 @@ pub enum EnvProp {
         attachments: Vec<crate::schema::RigAttachment>,
         #[serde(default)]
         verlet_chains: Vec<crate::schema::RigVerletChainSpec>,
+        #[serde(default)]
+        face_rig: Option<crate::schema::FaceRigSpec>,
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
@@ -1571,6 +1577,17 @@ pub enum BeatVerb {
         #[serde(default)]
         easing: Option<Easing>,
     },
+    Expression {
+        target: String,
+        #[serde(default)]
+        eyes: Option<crate::schema::EyeExpression>,
+        #[serde(default)]
+        brows: Option<crate::schema::BrowExpression>,
+        #[serde(default)]
+        mouth: Option<crate::schema::MouthViseme>,
+        #[serde(default)]
+        eye_glint: bool,
+    },
 }
 
 fn default_impact_frames_dsl() -> u32 {
@@ -1622,6 +1639,7 @@ fn verb_name(verb: &BeatVerb) -> &'static str {
         BeatVerb::PoseBone { .. } => "pose_bone",
         BeatVerb::SwapAttachment { .. } => "swap_attachment",
         BeatVerb::IkTarget { .. } => "ik_target",
+        BeatVerb::Expression { .. } => "expression",
     }
 }
 
@@ -2008,6 +2026,7 @@ pub fn compile_beatsheet_with_base_dir(
                 camera_tracks: shot.camera_tracks.clone(),
                 postfx: shot.postfx.clone(),
                 lighting: shot.lighting.clone(),
+                audio_bindings: shot.audio_bindings.clone(),
                 environment: shot.environment.clone(),
                 cast: shot.cast.clone(),
                 beats: local_beats,
@@ -2039,6 +2058,7 @@ pub fn compile_beatsheet_with_base_dir(
                 postfx: local_scene.postfx,
                 lighting: local_scene.lighting,
                 impact_frames: local_scene.impact_frames,
+                audio_bindings: local_scene.audio_bindings,
             });
         }
 
@@ -2060,6 +2080,7 @@ pub fn compile_beatsheet_with_base_dir(
             postfx: PostFxSpec::default(),
             lighting: LightingSpec::default(),
             impact_frames: Vec::new(),
+            audio_bindings: Vec::new(),
             scenes: compiled_shots,
             base_dir: base_dir.map(Path::to_path_buf),
         };
@@ -2987,6 +3008,7 @@ pub fn compile_beatsheet_with_base_dir(
                 ik_constraints,
                 attachments,
                 verlet_chains,
+                face_rig,
                 meta,
             } => {
                 let pos = spatial.resolve(at)?;
@@ -3001,6 +3023,7 @@ pub fn compile_beatsheet_with_base_dir(
                     ik_constraints: ik_constraints.clone(),
                     attachments: attachments.clone(),
                     verlet_chains: verlet_chains.clone(),
+                    face_rig: face_rig.clone(),
                     meta: meta.clone(),
                 });
             }
@@ -4319,6 +4342,62 @@ pub fn compile_beatsheet_with_base_dir(
                         return Err(format!("ik_target: unknown bone_rig '{}'", rkey));
                     }
                 }
+                BeatVerb::Expression {
+                    target,
+                    eyes,
+                    brows,
+                    mouth,
+                    eye_glint,
+                } => {
+                    let rkey = id_key(target);
+                    let mut found = false;
+                    for node in &mut schematics {
+                        if let SchematicNode::BoneRig {
+                            id,
+                            bones,
+                            face_rig,
+                            ..
+                        } = node
+                        {
+                            if id == rkey {
+                                let fr = face_rig.get_or_insert_with(|| {
+                                    let bone_id = bones
+                                        .iter()
+                                        .find(|b| b.id == "head")
+                                        .or_else(|| bones.first())
+                                        .map(|b| b.id.clone())
+                                        .unwrap_or_else(|| "head".to_string());
+                                    crate::schema::FaceRigSpec {
+                                        bone_id,
+                                        local_offset: [0.0, 0.0],
+                                        scale: 1.0,
+                                        auto_blink: true,
+                                        lip_sync: true,
+                                        default_eyes: crate::schema::EyeExpression::Open,
+                                        default_brows: crate::schema::BrowExpression::Neutral,
+                                        default_mouth: crate::schema::MouthViseme::Closed,
+                                        eye_color: "#38BDF8".to_string(),
+                                        glint_color: "#FF3B5C".to_string(),
+                                        seed: 13,
+                                        events: Vec::new(),
+                                    }
+                                });
+                                fr.events.push(crate::schema::ExpressionEvent {
+                                    t: t_start,
+                                    eyes: *eyes,
+                                    brows: *brows,
+                                    mouth: *mouth,
+                                    eye_glint: *eye_glint,
+                                    glint_duration: (t_end - t_start).clamp(0.25, 0.8),
+                                });
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
+                        return Err(format!("expression: unknown bone_rig '{}'", rkey));
+                    }
+                }
                 BeatVerb::Fade {
                     target,
                     to,
@@ -5078,6 +5157,15 @@ pub fn compile_beatsheet_with_base_dir(
         postfx,
         lighting,
         impact_frames,
+        audio_bindings: sheet
+            .audio_bindings
+            .iter()
+            .map(|b| {
+                let mut c = b.clone();
+                c.target = id_key(&c.target).to_string();
+                c
+            })
+            .collect(),
         scenes: Vec::new(),
         base_dir: base_dir.map(Path::to_path_buf),
     };

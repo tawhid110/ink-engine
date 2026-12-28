@@ -6,7 +6,10 @@ use crate::physics::{
     evaluate_camera, locomotion_inv_progress, locomotion_stride_len, resolve_gait, ResolvedGait,
     Vec2,
 };
-use crate::schema::{ActionKind, BioAction, BreakMode, ReceptorMode, Scene, SchematicNode};
+use crate::schema::{
+    ActionKind, AudioBand, AudioBinding, AudioSourceKind, BioAction, BreakMode, ElementKind,
+    ReceptorMode, Scene, SchematicNode,
+};
 use std::f32::consts::PI;
 use std::fs::File;
 use std::io::Write;
@@ -48,6 +51,12 @@ pub enum SfxKind {
     DnaUnzipSweep { duration: f32, seed: u64 },
     HudCalloutTick,
     HudWaveformBlip,
+    AnimeImpactDrop { force: f32, seed: u64 },
+    ElementalSlash { element: ElementKind, seed: u64 },
+    ThunderCrack { duration: f32, seed: u64 },
+    StormWindBed { duration: f32, storminess: f32, has_rain: bool, seed: u64 },
+    PanelSnap { is_shatter: bool, seed: u64 },
+    MorphShimmer { duration: f32, seed: u64 },
 }
 
 #[derive(Debug, Clone)]
@@ -249,7 +258,9 @@ pub fn extract_sfx_events(scene: &Scene) -> Vec<SfxEvent> {
                     anchor_pos = target;
                 }
                 ActionKind::Slash {
-                    hitstop_frames, ..
+                    hitstop_frames,
+                    element,
+                    ..
                 } => {
                     let t_whoosh = act.t_start + dur * 0.14 + prior_hitstop_sec;
                     if t_whoosh <= scene.duration {
@@ -257,7 +268,14 @@ pub fn extract_sfx_events(scene: &Scene) -> Vec<SfxEvent> {
                             time_s: t_whoosh,
                             pan: world_x_to_pan(scene, anchor_pos.x, t_whoosh),
                             gain: 0.56,
-                            kind: SfxKind::SlashWhoosh { seed: a_seed },
+                            kind: if *element != ElementKind::None {
+                                SfxKind::ElementalSlash {
+                                    element: *element,
+                                    seed: a_seed ^ 0xE1E3,
+                                }
+                            } else {
+                                SfxKind::SlashWhoosh { seed: a_seed }
+                            },
                         });
                     }
                     let impact_actor_t = act.t_start + dur * 0.42;
@@ -546,7 +564,187 @@ pub fn extract_sfx_events(scene: &Scene) -> Vec<SfxEvent> {
                     });
                 }
             }
+            SchematicNode::ImpactBurst {
+                at,
+                t_trigger,
+                force,
+                seed,
+                ..
+            } => {
+                if *t_trigger >= 0.0 && *t_trigger <= scene.duration {
+                    events.push(SfxEvent {
+                        time_s: *t_trigger,
+                        pan: world_x_to_pan(scene, at[0], *t_trigger),
+                        gain: 0.72,
+                        kind: SfxKind::AnimeImpactDrop {
+                            force: force.clamp(0.5, 2.2),
+                            seed: *seed ^ s_seed,
+                        },
+                    });
+                }
+            }
+            SchematicNode::Lightning {
+                from,
+                strike_at,
+                seed,
+                ..
+            } => {
+                for (li, &ts) in strike_at.iter().enumerate() {
+                    if ts >= 0.0 && ts <= scene.duration {
+                        events.push(SfxEvent {
+                            time_s: ts,
+                            pan: world_x_to_pan(scene, from[0], ts),
+                            gain: 0.74,
+                            kind: SfxKind::ThunderCrack {
+                                duration: (scene.duration - ts).clamp(0.8, 3.2),
+                                seed: (*seed ^ s_seed).wrapping_add(li as u64 * 53),
+                            },
+                        });
+                    }
+                }
+            }
+            SchematicNode::StormClouds { storminess, seed, .. } => {
+                let has_rain = scene
+                    .schematics
+                    .iter()
+                    .any(|n| matches!(n, SchematicNode::Rain { .. }));
+                events.push(SfxEvent {
+                    time_s: 0.0,
+                    pan: 0.0,
+                    gain: 0.16,
+                    kind: SfxKind::StormWindBed {
+                        duration: scene.duration.max(0.25),
+                        storminess: storminess.clamp(0.1, 1.0),
+                        has_rain,
+                        seed: *seed ^ s_seed,
+                    },
+                });
+            }
+            SchematicNode::Panel {
+                polygon,
+                shatter_at,
+                shatter_force,
+                seed,
+                meta,
+                ..
+            } => {
+                let cx = if polygon.is_empty() {
+                    scene.width as f32 * 0.5
+                } else {
+                    polygon.iter().map(|p| p[0]).sum::<f32>() / polygon.len() as f32
+                };
+                if let Some(tin) = meta.t_in {
+                    if tin >= 0.0 && tin <= scene.duration {
+                        events.push(SfxEvent {
+                            time_s: tin,
+                            pan: world_x_to_pan(scene, cx, tin),
+                            gain: 0.42,
+                            kind: SfxKind::PanelSnap {
+                                is_shatter: false,
+                                seed: *seed ^ s_seed,
+                            },
+                        });
+                    }
+                }
+                if let Some(sat) = shatter_at {
+                    if *sat >= 0.0 && *sat <= scene.duration {
+                        events.push(SfxEvent {
+                            time_s: *sat,
+                            pan: world_x_to_pan(scene, cx, *sat),
+                            gain: 0.72,
+                            kind: SfxKind::GlassShatter {
+                                shard_count: 14,
+                                force: shatter_force.clamp(0.5, 2.5),
+                                seed: *seed ^ 0x99,
+                            },
+                        });
+                        events.push(SfxEvent {
+                            time_s: *sat,
+                            pan: world_x_to_pan(scene, cx, *sat),
+                            gain: 0.55,
+                            kind: SfxKind::PanelSnap {
+                                is_shatter: true,
+                                seed: *seed ^ 0xAA,
+                            },
+                        });
+                    }
+                }
+            }
+            SchematicNode::SfxText {
+                at, seed, meta, ..
+            } => {
+                let tin = meta.t_in.unwrap_or(0.0);
+                if tin > 0.0 && tin <= scene.duration {
+                    events.push(SfxEvent {
+                        time_s: tin,
+                        pan: world_x_to_pan(scene, at[0], tin),
+                        gain: 0.46,
+                        kind: SfxKind::PanelSnap {
+                            is_shatter: false,
+                            seed: *seed ^ s_seed,
+                        },
+                    });
+                }
+            }
+            SchematicNode::VectorPath {
+                at,
+                trim_end,
+                morph_t,
+                ..
+            } => {
+                let anim_t = trim_end
+                    .keys
+                    .first()
+                    .or_else(|| morph_t.keys.first())
+                    .map(|k| k.t);
+                if let Some(ts) = anim_t {
+                    if ts >= 0.0 && ts <= scene.duration {
+                        events.push(SfxEvent {
+                            time_s: ts,
+                            pan: world_x_to_pan(scene, at[0], ts),
+                            gain: 0.30,
+                            kind: SfxKind::MorphShimmer {
+                                duration: 0.9,
+                                seed: s_seed ^ 0x3030,
+                            },
+                        });
+                    }
+                }
+            }
+            SchematicNode::AttractorSwarm { center, meta, .. } => {
+                let ts = meta.t_in.unwrap_or(0.0);
+                if ts >= 0.0 && ts <= scene.duration {
+                    events.push(SfxEvent {
+                        time_s: ts,
+                        pan: world_x_to_pan(scene, center[0], ts),
+                        gain: 0.28,
+                        kind: SfxKind::MorphShimmer {
+                            duration: 1.4,
+                            seed: s_seed ^ 0xA77A,
+                        },
+                    });
+                }
+            }
             _ => {}
+        }
+    }
+
+    // 2b. Standalone Kurokoma impact frames -> sub-bass anime drop
+    for (ii, ev) in scene.impact_frames.iter().enumerate() {
+        if ev.t >= 0.0 && ev.t <= scene.duration {
+            let pan = ev
+                .center
+                .map(|c| world_x_to_pan(scene, c[0], ev.t))
+                .unwrap_or(0.0);
+            events.push(SfxEvent {
+                time_s: ev.t,
+                pan,
+                gain: 0.78,
+                kind: SfxKind::AnimeImpactDrop {
+                    force: 1.3,
+                    seed: ev.seed.wrapping_add(ii as u64 * 17),
+                },
+            });
         }
     }
 
@@ -1018,6 +1216,139 @@ fn render_event(buf: &mut [f32], ev: &SfxEvent) {
                 mix_sample(buf, idx, s * env * g, gl, gr);
             }
         }
+        SfxKind::AnimeImpactDrop { force, seed } => {
+            let frames = (0.58 * SR_F) as usize;
+            let mut rng = Rng::new(seed);
+            let mut ph = 0.0f32;
+            for i in 0..frames {
+                let idx = start_f + i;
+                if idx >= total_frames {
+                    break;
+                }
+                let t = i as f32 / SR_F;
+                let u = (t / 0.58).clamp(0.0, 1.0);
+                // Pitch-swept sub-bass 120 Hz -> 32 Hz + saturated punch + transient click
+                let freq = 32.0 + 88.0 * (-t * 14.0).exp();
+                ph += 2.0 * PI * freq / SR_F;
+                let sub = (ph.sin() * 1.4).tanh();
+                let trans = rng.signed() * (-t * 95.0).exp() * 0.55;
+                let env = (1.0 - (-t * 500.0).exp()) * (1.0 - u).powf(1.6);
+                mix_sample(buf, idx, (sub * 0.78 + trans) * env * g * force.clamp(0.6, 1.5), gl, gr);
+            }
+        }
+        SfxKind::ElementalSlash { element, seed } => {
+            let frames = (0.52 * SR_F) as usize;
+            let mut rng = Rng::new(seed);
+            let mut svf = Svf::new();
+            let mut ph = 0.0f32;
+            for i in 0..frames {
+                let idx = start_f + i;
+                if idx >= total_frames {
+                    break;
+                }
+                let t = i as f32 / SR_F;
+                let u = t / 0.52;
+                let n = rng.signed();
+                let (cutoff, q, metal_f, metal_mix) = match element {
+                    ElementKind::Water => (750.0 + 1800.0 * (u * PI).sin(), 2.4, 2400.0, 0.25),
+                    ElementKind::Fire => (380.0 + 620.0 * (-t * 4.0).exp(), 1.1, 1850.0, 0.20),
+                    ElementKind::Lightning => (2800.0 + 1600.0 * rng.unit(), 3.2, 3400.0, 0.42),
+                    ElementKind::Shadow => (220.0 + 340.0 * (u * PI).sin(), 1.8, 1280.0, 0.28),
+                    ElementKind::None => (1200.0, 1.5, 2200.0, 0.30),
+                };
+                let (_, bp, _) = svf.tick(n, cutoff, q);
+                ph += 2.0 * PI * (metal_f + 420.0 * (-t * 18.0).exp()) / SR_F;
+                let shing = (ph.sin() * 0.6 + (ph * 2.71).sin() * 0.4) * (-t * 11.0).exp();
+                let env = (1.0 - (-t * 180.0).exp()) * (-t * 5.2).exp();
+                mix_sample(buf, idx, (bp * 0.85 + shing * metal_mix) * env * g, gl, gr);
+            }
+        }
+        SfxKind::ThunderCrack { duration, seed } => {
+            let frames = (duration.clamp(0.8, 3.6) * SR_F) as usize;
+            let mut rng = Rng::new(seed);
+            let mut lp_l = Svf::new();
+            let mut lp_r = Svf::new();
+            for i in 0..frames {
+                let idx = start_f + i;
+                if idx >= total_frames {
+                    break;
+                }
+                let t = i as f32 / SR_F;
+                let crack = rng.signed() * (-t * 42.0).exp() * 0.85;
+                let mod_env = (0.55 + 0.45 * (t * 7.5).sin().abs()) * (-t * 1.15).exp();
+                let (rl, _, _) = lp_l.tick(rng.signed(), 145.0 + 260.0 * (-t * 2.5).exp(), 0.8);
+                let (rr, _, _) = lp_r.tick(rng.signed(), 132.0 + 240.0 * (-t * 2.2).exp(), 0.8);
+                let sl = (crack + rl * mod_env * 0.95) * g;
+                let sr = (crack * 0.92 + rr * mod_env * 0.95) * g;
+                let off = idx * 2;
+                if off + 1 < buf.len() {
+                    buf[off] += sl;
+                    buf[off + 1] += sr;
+                }
+            }
+        }
+        SfxKind::StormWindBed {
+            duration,
+            storminess,
+            has_rain,
+            seed,
+        } => {
+            let frames = (duration.clamp(0.2, 60.0) * SR_F) as usize;
+            let mut rng = Rng::new(seed);
+            let mut svf_w = Svf::new();
+            let mut svf_r = Svf::new();
+            for i in 0..frames {
+                let idx = start_f + i;
+                if idx >= total_frames {
+                    break;
+                }
+                let t = i as f32 / SR_F;
+                let fade = (t / 0.15).min(1.0).min(((duration - t) / 0.25).max(0.0));
+                let gust = 220.0 + 180.0 * (t * 0.7).sin().abs() * storminess;
+                let (_, wind, _) = svf_w.tick(rng.signed(), gust, 1.8);
+                let rain = if has_rain {
+                    let (_, rbp, _) = svf_r.tick(rng.signed(), 2600.0, 0.75);
+                    rbp * 0.42
+                } else {
+                    0.0
+                };
+                mix_sample(buf, idx, (wind * 0.72 + rain) * fade * g, gl, gr);
+            }
+        }
+        SfxKind::PanelSnap { is_shatter, seed } => {
+            let frames = (if is_shatter { 0.22 } else { 0.12 } * SR_F) as usize;
+            let mut rng = Rng::new(seed);
+            for i in 0..frames {
+                let idx = start_f + i;
+                if idx >= total_frames {
+                    break;
+                }
+                let t = i as f32 / SR_F;
+                let thud = (2.0 * PI * (185.0 * (-t * 28.0).exp() + 65.0) * t).sin() * (-t * 36.0).exp();
+                let snap = rng.signed() * (-t * (if is_shatter { 55.0 } else { 110.0 })).exp();
+                mix_sample(buf, idx, (thud * 0.65 + snap * 0.45) * g, gl, gr);
+            }
+        }
+        SfxKind::MorphShimmer { duration, seed } => {
+            let frames = (duration.clamp(0.3, 2.2) * SR_F) as usize;
+            let mut rng = Rng::new(seed);
+            let mut ph1 = 0.0f32;
+            let mut ph2 = 0.0f32;
+            for i in 0..frames {
+                let idx = start_f + i;
+                if idx >= total_frames {
+                    break;
+                }
+                let t = i as f32 / SR_F;
+                let u = (t / duration.max(0.1)).clamp(0.0, 1.0);
+                let f1 = 523.25 * (1.0 + u * 0.5) + rng.signed() * 1.5;
+                let f2 = f1 * 1.498;
+                ph1 += 2.0 * PI * f1 / SR_F;
+                ph2 += 2.0 * PI * f2 / SR_F;
+                let env = (u * PI).sin() * (-t * 1.6).exp();
+                mix_sample(buf, idx, (ph1.sin() * 0.55 + ph2.sin() * 0.35) * env * g, gl, gr);
+            }
+        }
     }
 }
 
@@ -1061,6 +1392,31 @@ pub fn synthesize_scene_audio(scene: &Scene, gain_db: f32) -> (Vec<i16>, AudioSt
     (out, stats)
 }
 
+/// Encodes 16-bit stereo PCM samples into an in-memory RIFF/WAVE byte buffer.
+pub fn write_wav_stereo_16_bytes(samples: &[i16], sample_rate: u32) -> Vec<u8> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let byte_rate = sample_rate * 2 * 2;
+    let block_align = 4u16;
+    let mut raw = Vec::with_capacity(44 + data_bytes as usize);
+    raw.extend_from_slice(b"RIFF");
+    raw.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    raw.extend_from_slice(b"WAVE");
+    raw.extend_from_slice(b"fmt ");
+    raw.extend_from_slice(&16u32.to_le_bytes());
+    raw.extend_from_slice(&1u16.to_le_bytes());
+    raw.extend_from_slice(&2u16.to_le_bytes());
+    raw.extend_from_slice(&sample_rate.to_le_bytes());
+    raw.extend_from_slice(&byte_rate.to_le_bytes());
+    raw.extend_from_slice(&block_align.to_le_bytes());
+    raw.extend_from_slice(&16u16.to_le_bytes());
+    raw.extend_from_slice(b"data");
+    raw.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        raw.extend_from_slice(&s.to_le_bytes());
+    }
+    raw
+}
+
 /// Writes a standards-compliant 44-byte RIFF/WAVE 16-bit stereo PCM file.
 pub fn write_wav_stereo_16(path: &Path, samples: &[i16], sample_rate: u32) -> Result<(), String> {
     if let Some(parent) = path.parent() {
@@ -1068,33 +1424,426 @@ pub fn write_wav_stereo_16(path: &Path, samples: &[i16], sample_rate: u32) -> Re
             std::fs::create_dir_all(parent).ok();
         }
     }
-    let data_bytes = (samples.len() * 2) as u32;
-    let byte_rate = sample_rate * 2 * 2;
-    let block_align = 4u16;
+    let raw = write_wav_stereo_16_bytes(samples, sample_rate);
     let mut f =
         File::create(path).map_err(|e| format!("Failed creating WAV '{}': {}", path.display(), e))?;
-    f.write_all(b"RIFF")
-        .and_then(|_| f.write_all(&(36 + data_bytes).to_le_bytes()))
-        .and_then(|_| f.write_all(b"WAVE"))
-        .and_then(|_| f.write_all(b"fmt "))
-        .and_then(|_| f.write_all(&16u32.to_le_bytes()))
-        .and_then(|_| f.write_all(&1u16.to_le_bytes())) // PCM
-        .and_then(|_| f.write_all(&2u16.to_le_bytes())) // stereo
-        .and_then(|_| f.write_all(&sample_rate.to_le_bytes()))
-        .and_then(|_| f.write_all(&byte_rate.to_le_bytes()))
-        .and_then(|_| f.write_all(&block_align.to_le_bytes()))
-        .and_then(|_| f.write_all(&16u16.to_le_bytes())) // bits per sample
-        .and_then(|_| f.write_all(b"data"))
-        .and_then(|_| f.write_all(&data_bytes.to_le_bytes()))
-        .map_err(|e| format!("Failed writing WAV header '{}': {}", path.display(), e))?;
-
-    let mut raw = Vec::with_capacity(samples.len() * 2);
-    for &s in samples {
-        raw.extend_from_slice(&s.to_le_bytes());
-    }
     f.write_all(&raw)
-        .map_err(|e| format!("Failed writing WAV PCM '{}': {}", path.display(), e))?;
+        .map_err(|e| format!("Failed writing WAV '{}': {}", path.display(), e))?;
     Ok(())
+}
+
+/// Pure-Rust RIFF/WAVE loader supporting 16-bit PCM and 32-bit IEEE float (mono or stereo),
+/// linearly resampled to `44,100 Hz` interleaved stereo `Vec<f32>` in `[-1.0, 1.0]`.
+pub fn read_wav_stereo_44100(path: &Path) -> Result<Vec<f32>, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("Failed reading WAV '{}': {}", path.display(), e))?;
+    read_wav_bytes_stereo_44100(&bytes)
+        .map_err(|e| format!("WAV '{}': {}", path.display(), e))
+}
+
+pub fn read_wav_bytes_stereo_44100(bytes: &[u8]) -> Result<Vec<f32>, String> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err("not a RIFF/WAVE file".to_string());
+    }
+    let mut pos = 12usize;
+    let mut audio_format = 0u16;
+    let mut channels = 0u16;
+    let mut src_sr = 0u32;
+    let mut bits = 0u16;
+    let mut data_slice: Option<&[u8]> = None;
+
+    while pos + 8 <= bytes.len() {
+        let tag = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        pos += 8;
+        let end = pos.saturating_add(size).min(bytes.len());
+        if tag == b"fmt " && end - pos >= 16 {
+            audio_format = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]);
+            channels = u16::from_le_bytes([bytes[pos + 2], bytes[pos + 3]]);
+            src_sr = u32::from_le_bytes([
+                bytes[pos + 4],
+                bytes[pos + 5],
+                bytes[pos + 6],
+                bytes[pos + 7],
+            ]);
+            bits = u16::from_le_bytes([bytes[pos + 14], bytes[pos + 15]]);
+        } else if tag == b"data" {
+            data_slice = Some(&bytes[pos..end]);
+        }
+        pos = end + (size & 1);
+    }
+
+    let data = data_slice.ok_or_else(|| "missing data chunk".to_string())?;
+    if channels != 1 && channels != 2 {
+        return Err(format!("unsupported channel count {} (expected 1 or 2)", channels));
+    }
+    if src_sr == 0 {
+        return Err("invalid sample rate 0".to_string());
+    }
+    let bps = (bits / 8) as usize;
+    let frame_bytes = bps * channels as usize;
+    if frame_bytes == 0 {
+        return Err("invalid bits per sample".to_string());
+    }
+    let src_frames = data.len() / frame_bytes;
+    let mut stereo = Vec::with_capacity(src_frames * 2);
+
+    match (audio_format, bits) {
+        (1, 16) => {
+            for f in 0..src_frames {
+                let off = f * frame_bytes;
+                let l = i16::from_le_bytes([data[off], data[off + 1]]) as f32 / 32768.0;
+                let r = if channels == 2 {
+                    i16::from_le_bytes([data[off + 2], data[off + 3]]) as f32 / 32768.0
+                } else {
+                    l
+                };
+                stereo.push(l);
+                stereo.push(r);
+            }
+        }
+        (3, 32) => {
+            for f in 0..src_frames {
+                let off = f * frame_bytes;
+                let l = f32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]);
+                let r = if channels == 2 {
+                    f32::from_le_bytes([data[off + 4], data[off + 5], data[off + 6], data[off + 7]])
+                } else {
+                    l
+                };
+                stereo.push(if l.is_finite() { l.clamp(-1.0, 1.0) } else { 0.0 });
+                stereo.push(if r.is_finite() { r.clamp(-1.0, 1.0) } else { 0.0 });
+            }
+        }
+        _ => {
+            return Err(format!(
+                "unsupported WAV format tag={} bits={}",
+                audio_format, bits
+            ));
+        }
+    }
+
+    if src_sr == SAMPLE_RATE || src_frames <= 1 {
+        return Ok(stereo);
+    }
+    let out_frames = ((src_frames as f64) * (SAMPLE_RATE as f64 / src_sr as f64)).round() as usize;
+    let mut resampled = Vec::with_capacity(out_frames * 2);
+    let ratio = (src_frames - 1) as f64 / (out_frames.saturating_sub(1).max(1)) as f64;
+    for i in 0..out_frames {
+        let idx_f = i as f64 * ratio;
+        let i0 = (idx_f.floor() as usize).min(src_frames - 1);
+        let i1 = (i0 + 1).min(src_frames - 1);
+        let frac = (idx_f - i0 as f64) as f32;
+        let l = stereo[i0 * 2] + (stereo[i1 * 2] - stereo[i0 * 2]) * frac;
+        let r = stereo[i0 * 2 + 1] + (stereo[i1 * 2 + 1] - stereo[i0 * 2 + 1]) * frac;
+        resampled.push(l);
+        resampled.push(r);
+    }
+    Ok(resampled)
+}
+
+/// Deterministic 3-track stereo mixer (`VO + BGM + SFX`) with automatic BGM sidechain ducking
+/// (`attack ~60ms`, `release ~350ms`), seamless looping with `1.0s` crossfade, cosine fade-out,
+/// and soft-knee limiting guaranteeing peak `<= 0.955` (`<= -0.4 dBFS`, zero clipping).
+#[allow(clippy::too_many_arguments)]
+pub fn mix_three_tracks_with_ducking(
+    vo: Option<&[f32]>,
+    bgm: Option<&[f32]>,
+    sfx: Option<&[f32]>,
+    duration_s: f32,
+    bgm_gain_db: f32,
+    bgm_duck_db: f32,
+    bgm_fade_out_s: f32,
+    sfx_gain_db: f32,
+) -> (Vec<i16>, AudioStats) {
+    let frames = (duration_s.max(0.05) * SR_F).ceil().max(1.0) as usize;
+    let bgm_base_lin = 10.0f32.powf(bgm_gain_db / 20.0);
+    let duck_lin = 10.0f32.powf(-bgm_duck_db.abs() / 20.0);
+    let sfx_lin = 10.0f32.powf(sfx_gain_db / 20.0);
+    let fade_frames = (bgm_fade_out_s.max(0.0) * SR_F).round() as usize;
+
+    // Attack ~60ms, release ~350ms exponential envelope coefficients
+    let att_coeff = (-1.0 / (0.060 * SR_F)).exp();
+    let rel_coeff = (-1.0 / (0.350 * SR_F)).exp();
+    let vo_att = (-1.0 / (0.015 * SR_F)).exp();
+    let vo_rel = (-1.0 / (0.140 * SR_F)).exp();
+    let speech_thresh = 0.020f32;
+
+    let mut vo_env = 0.0f32;
+    let mut duck_gain = 1.0f32;
+
+    let bgm_frames = bgm.map(|b| b.len() / 2).unwrap_or(0);
+    let xfade_frames = (SR_F * 1.0) as usize;
+
+    let mut out = Vec::with_capacity(frames * 2);
+    let mut peak = 0.0f32;
+    let mut sum_sq = 0.0f64;
+
+    for f in 0..frames {
+        let (vl, vr) = if let Some(v) = vo {
+            let off = f * 2;
+            if off + 1 < v.len() {
+                (v[off], v[off + 1])
+            } else {
+                (0.0, 0.0)
+            }
+        } else {
+            (0.0, 0.0)
+        };
+
+        // Update VO sidechain detector & smooth BGM ducking gain
+        let vo_abs = vl.abs().max(vr.abs());
+        let vc = if vo_abs > vo_env { vo_att } else { vo_rel };
+        vo_env = vc * vo_env + (1.0 - vc) * vo_abs;
+        let target_duck = if vo.is_some() && vo_env > speech_thresh {
+            duck_lin
+        } else {
+            1.0
+        };
+        let dc = if target_duck < duck_gain {
+            att_coeff
+        } else {
+            rel_coeff
+        };
+        duck_gain = dc * duck_gain + (1.0 - dc) * target_duck;
+
+        let (bl, br) = if let Some(b) = bgm {
+            if bgm_frames > 0 {
+                let eff_xf = if bgm_frames > xfade_frames * 2 {
+                    xfade_frames
+                } else {
+                    0
+                };
+                let period = bgm_frames.saturating_sub(eff_xf).max(1);
+                let pos = f % period;
+                let mut l = b[pos * 2];
+                let mut r = b[pos * 2 + 1];
+                if eff_xf > 0 && f >= period && pos < eff_xf {
+                    let u = pos as f32 / eff_xf as f32;
+                    let fade_in = (u * PI * 0.5).sin();
+                    let fade_out = (u * PI * 0.5).cos();
+                    let tail_pos = period + pos;
+                    if tail_pos < bgm_frames {
+                        l = l * fade_in + b[tail_pos * 2] * fade_out;
+                        r = r * fade_in + b[tail_pos * 2 + 1] * fade_out;
+                    }
+                }
+                let end_fade = if fade_frames > 0 && f + fade_frames >= frames {
+                    let rem = frames.saturating_sub(f) as f32 / fade_frames as f32;
+                    (rem.clamp(0.0, 1.0) * PI * 0.5).sin()
+                } else {
+                    1.0
+                };
+                let g = bgm_base_lin * duck_gain * end_fade;
+                (l * g, r * g)
+            } else {
+                (0.0, 0.0)
+            }
+        } else {
+            (0.0, 0.0)
+        };
+
+        let (sl, sr) = if let Some(s) = sfx {
+            let off = f * 2;
+            if off + 1 < s.len() {
+                (s[off] * sfx_lin, s[off + 1] * sfx_lin)
+            } else {
+                (0.0, 0.0)
+            }
+        } else {
+            (0.0, 0.0)
+        };
+
+        // Soft limiter guaranteeing peak <= 0.955 (<= -0.4 dBFS)
+        for raw in [vl + bl + sl, vr + br + sr] {
+            let x = if raw.is_finite() { raw } else { 0.0 };
+            let lim = if x.abs() > 0.75 {
+                x.signum() * (0.75 + 0.205 * ((x.abs() - 0.75) / 0.45).tanh())
+            } else {
+                x
+            }
+            .clamp(-0.955, 0.955);
+            peak = peak.max(lim.abs());
+            sum_sq += (lim as f64) * (lim as f64);
+            out.push((lim * 32767.0).round() as i16);
+        }
+    }
+
+    let rms = (sum_sq / (frames * 2).max(1) as f64).sqrt() as f32;
+    let peak_dbfs = if peak > 1e-6 { 20.0 * peak.log10() } else { -120.0 };
+    let rms_dbfs = if rms > 1e-6 { 20.0 * rms.log10() } else { -120.0 };
+    let stats = AudioStats {
+        sample_rate: SAMPLE_RATE,
+        frames,
+        duration_s: frames as f32 / SR_F,
+        event_count: 0,
+        peak_linear: peak,
+        peak_dbfs,
+        rms_dbfs,
+    };
+    (out, stats)
+}
+
+// ============================================================================
+// Step 9.2 — Immutable Multi-Band Audio Envelopes for Reactive Bindings & Lip-Sync
+// ============================================================================
+
+/// Read-only per-frame audio loudness & 3-band energy envelopes (`Arc`-safe for `rayon`).
+#[derive(Debug, Clone, Default)]
+pub struct AudioEnvelope {
+    pub fps: f32,
+    pub rms: Vec<f32>,
+    pub low: Vec<f32>,
+    pub mid: Vec<f32>,
+    pub high: Vec<f32>,
+}
+
+/// Optional VO + BGM envelopes precomputed once before rendering.
+#[derive(Debug, Clone, Default)]
+pub struct AudioEnvelopes {
+    pub vo: Option<AudioEnvelope>,
+    pub bgm: Option<AudioEnvelope>,
+}
+
+impl AudioEnvelope {
+    /// Extracts Hann-windowed `rms`, `low` (`<160 Hz`), `mid` (`160..2400 Hz`), and
+    /// `high` (`>2400 Hz`) per-frame energies normalized to `[0.0, 1.0]` with a silence floor.
+    pub fn from_stereo_pcm(stereo: &[f32], sample_rate: u32, fps: f32) -> Self {
+        let fps = fps.max(1.0);
+        let sr = sample_rate.max(1) as f32;
+        let total_samples = stereo.len() / 2;
+        if total_samples == 0 {
+            return Self {
+                fps,
+                ..Default::default()
+            };
+        }
+        let spf = (sr / fps).round().max(1.0) as usize;
+        let num_frames = (total_samples + spf - 1) / spf;
+
+        // 3-band SVF filter bank (low < 160 Hz, mid = lp(2400) - lp(160), high = x - lp(2400))
+        let mut lp_low = Svf::new();
+        let mut lp_mid = Svf::new();
+        let mut rms = Vec::with_capacity(num_frames);
+        let mut low = Vec::with_capacity(num_frames);
+        let mut mid = Vec::with_capacity(num_frames);
+        let mut high = Vec::with_capacity(num_frames);
+
+        for fi in 0..num_frames {
+            let s0 = fi * spf;
+            let s1 = (s0 + spf).min(total_samples);
+            let win_len = (s1 - s0).max(1) as f32;
+            let mut sum_r = 0.0f64;
+            let mut sum_l = 0.0f64;
+            let mut sum_m = 0.0f64;
+            let mut sum_h = 0.0f64;
+            let mut w_sum = 0.0f64;
+            for k in s0..s1 {
+                let mono = 0.5 * (stereo[k * 2] + stereo[k * 2 + 1]);
+                let (l_band, _, _) = lp_low.tick(mono, 160.0, 0.707);
+                let (lm_band, _, _) = lp_mid.tick(mono, 2400.0, 0.707);
+                let m_band = lm_band - l_band;
+                let h_band = mono - lm_band;
+                let u = (k - s0) as f32 / win_len;
+                let hann = (0.5 - 0.5 * (2.0 * PI * u).cos()) as f64;
+                sum_r += (mono as f64) * (mono as f64) * hann;
+                sum_l += (l_band as f64) * (l_band as f64) * hann;
+                sum_m += (m_band as f64) * (m_band as f64) * hann;
+                sum_h += (h_band as f64) * (h_band as f64) * hann;
+                w_sum += hann;
+            }
+            let norm = w_sum.max(1e-6);
+            rms.push((sum_r / norm).sqrt() as f32);
+            low.push((sum_l / norm).sqrt() as f32);
+            mid.push((sum_m / norm).sqrt() as f32);
+            high.push((sum_h / norm).sqrt() as f32);
+        }
+
+        // Normalize each band by its peak (clamped above silence floor 0.02 so pure silence -> 0.0)
+        let peak_rms = rms.iter().copied().fold(0.0f32, f32::max);
+        let max_band = peak_rms.max(0.02);
+        let scale_vec = |v: &mut Vec<f32>, floor_peak: f32| {
+            let p = v.iter().copied().fold(0.0f32, f32::max);
+            if p < 0.008 {
+                v.fill(0.0);
+            } else {
+                let denom = floor_peak.max(p * 0.85).max(0.02);
+                for x in v.iter_mut() {
+                    *x = (*x / denom).clamp(0.0, 1.0);
+                }
+            }
+        };
+        scale_vec(&mut rms, max_band);
+        scale_vec(&mut low, max_band);
+        scale_vec(&mut mid, max_band);
+        scale_vec(&mut high, max_band);
+
+        Self {
+            fps,
+            rms,
+            low,
+            mid,
+            high,
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn sample_raw(&self, band: AudioBand, t: f32) -> f32 {
+        let vec = match band {
+            AudioBand::Rms => &self.rms,
+            AudioBand::Low => &self.low,
+            AudioBand::Mid => &self.mid,
+            AudioBand::High => &self.high,
+        };
+        if vec.is_empty() {
+            return 0.0;
+        }
+        let idx = ((t.max(0.0) * self.fps).floor() as usize).min(vec.len() - 1);
+        vec[idx]
+    }
+
+    /// Causal exponential moving average over recent frames within `smooth_ms`.
+    pub fn sample_smoothed(&self, band: AudioBand, t: f32, smooth_ms: f32) -> f32 {
+        let vec = match band {
+            AudioBand::Rms => &self.rms,
+            AudioBand::Low => &self.low,
+            AudioBand::Mid => &self.mid,
+            AudioBand::High => &self.high,
+        };
+        if vec.is_empty() {
+            return 0.0;
+        }
+        let cur = ((t.max(0.0) * self.fps).floor() as usize).min(vec.len() - 1);
+        if smooth_ms <= 1.0 {
+            return vec[cur];
+        }
+        let win = ((smooth_ms * 0.001 * self.fps).ceil() as usize).clamp(1, 16);
+        let start = cur.saturating_sub(win);
+        let mut acc = 0.0f32;
+        let mut wsum = 0.0f32;
+        for (k, i) in (start..=cur).enumerate() {
+            let w = (k + 1) as f32;
+            acc += vec[i] * w;
+            wsum += w;
+        }
+        (acc / wsum.max(1e-5)).clamp(0.0, 1.0)
+    }
+}
+
+impl AudioEnvelopes {
+    pub fn eval_binding(&self, b: &AudioBinding, t: f32) -> Option<f32> {
+        let env = match b.source {
+            AudioSourceKind::Vo => self.vo.as_ref()?,
+            AudioSourceKind::Bgm => self.bgm.as_ref()?,
+        };
+        let e = env.sample_smoothed(b.band, t, b.smooth_ms);
+        Some(b.min + (b.max - b.min) * e)
+    }
 }
 
 #[cfg(test)]
@@ -1300,5 +2049,153 @@ beats:
             let rms = window_rms(&samples, ev.time_s + 0.02, 0.03);
             assert!(rms > 0.004, "expected non-silent cue at {:.3}s ({:?}), got {}", ev.time_s, ev.kind, rms);
         }
+    }
+
+    #[test]
+    fn wav_roundtrip_pcm16_and_ducking_attenuates_bgm_during_speech() {
+        let dur = 4.0f32;
+        let frames = (dur * SR_F) as usize;
+        // VO: silent [0..1s), 1kHz speech [1..2.5s), silent [2.5..4s)
+        let mut vo_f = vec![0.0f32; frames * 2];
+        let mut vo_i16 = vec![0i16; frames * 2];
+        let mut bgm = vec![0.0f32; frames * 2];
+        for f in 0..frames {
+            let t = f as f32 / SR_F;
+            let vs = if (1.0..2.5).contains(&t) {
+                (2.0 * PI * 1000.0 * t).sin() * 0.55
+            } else {
+                0.0
+            };
+            let bs = (2.0 * PI * 220.0 * t).sin() * 0.50;
+            vo_f[f * 2] = vs;
+            vo_f[f * 2 + 1] = vs;
+            vo_i16[f * 2] = (vs * 32767.0).round() as i16;
+            vo_i16[f * 2 + 1] = (vs * 32767.0).round() as i16;
+            bgm[f * 2] = bs;
+            bgm[f * 2 + 1] = bs;
+        }
+        // In-memory WAV roundtrip
+        let wav_bytes = write_wav_stereo_16_bytes(&vo_i16, SAMPLE_RATE);
+        let decoded = read_wav_bytes_stereo_44100(&wav_bytes).unwrap();
+        assert_eq!(decoded.len(), vo_f.len());
+        let max_err = decoded
+            .iter()
+            .zip(vo_f.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_err < 1e-3, "WAV PCM16 roundtrip error too high: {}", max_err);
+
+        // Compare unducked BGM-only vs VO-ducked BGM contribution (subtract VO from mix)
+        let (mixed, stats) =
+            mix_three_tracks_with_ducking(Some(&vo_f), Some(&bgm), None, dur, -6.0, 12.0, 0.0, -6.0);
+        assert!(stats.peak_dbfs <= -0.35, "expected zero clipping (<= -0.4 dBFS), got {:.2}", stats.peak_dbfs);
+
+        let bgm_only_rms = |start_s: f32, win_s: f32| -> f32 {
+            let i0 = (start_s * SR_F) as usize;
+            let len = (win_s * SR_F) as usize;
+            let mut sum_sq = 0.0f64;
+            for f in i0..(i0 + len).min(frames) {
+                let s = (mixed[f * 2] as f32 / 32767.0) - vo_f[f * 2];
+                sum_sq += (s as f64) * (s as f64);
+            }
+            (sum_sq / len.max(1) as f64).sqrt() as f32
+        };
+        let rms_before = bgm_only_rms(0.3, 0.4);
+        let rms_during = bgm_only_rms(1.5, 0.6);
+        let rms_after = bgm_only_rms(3.3, 0.5);
+        assert!(
+            rms_during < rms_before * 0.45,
+            "BGM did not duck during speech: before={} during={}",
+            rms_before,
+            rms_during
+        );
+        assert!(
+            rms_after > rms_during * 1.8,
+            "BGM did not recover after speech: during={} after={}",
+            rms_during,
+            rms_after
+        );
+    }
+
+    #[test]
+    fn audio_envelope_separates_low_mid_high_bands_and_silence_is_zero() {
+        let make_sine = |freq_hz: f32, amp: f32, dur_s: f32| -> Vec<f32> {
+            let n = (dur_s * SR_F) as usize;
+            let mut v = Vec::with_capacity(n * 2);
+            for i in 0..n {
+                let s = (2.0 * PI * freq_hz * (i as f32 / SR_F)).sin() * amp;
+                v.push(s);
+                v.push(s);
+            }
+            v
+        };
+        let sil = AudioEnvelope::from_stereo_pcm(&vec![0.0; SAMPLE_RATE as usize * 2], SAMPLE_RATE, 30.0);
+        assert_eq!(sil.sample_raw(AudioBand::Rms, 0.5), 0.0);
+        assert_eq!(sil.sample_raw(AudioBand::Low, 0.5), 0.0);
+        assert_eq!(sil.sample_raw(AudioBand::Mid, 0.5), 0.0);
+        assert_eq!(sil.sample_raw(AudioBand::High, 0.5), 0.0);
+
+        let e_low = AudioEnvelope::from_stereo_pcm(&make_sine(60.0, 0.7, 0.6), SAMPLE_RATE, 30.0);
+        let e_mid = AudioEnvelope::from_stereo_pcm(&make_sine(1000.0, 0.7, 0.6), SAMPLE_RATE, 30.0);
+        let e_high = AudioEnvelope::from_stereo_pcm(&make_sine(6000.0, 0.7, 0.6), SAMPLE_RATE, 30.0);
+
+        assert!(
+            e_low.sample_raw(AudioBand::Low, 0.35) > e_low.sample_raw(AudioBand::High, 0.35) * 3.0,
+            "60 Hz sine must dominate low band"
+        );
+        assert!(
+            e_mid.sample_raw(AudioBand::Mid, 0.35) > e_mid.sample_raw(AudioBand::Low, 0.35) * 2.5,
+            "1 kHz sine must dominate mid band"
+        );
+        assert!(
+            e_high.sample_raw(AudioBand::High, 0.35) > e_high.sample_raw(AudioBand::Low, 0.35) * 3.0,
+            "6 kHz sine must dominate high band"
+        );
+    }
+
+    #[test]
+    fn anime_manhwa_foley_pack_deterministic_finite_zero_dc() {
+        let yaml = r#"
+version: 2
+title: "Foley Pack Test"
+theme: manga_bw
+duration: 4.0
+environment:
+  - { kind: storm_clouds, id: sky, storminess: 0.85 }
+  - { kind: rain, id: rain1, intensity: 0.8 }
+  - { kind: lightning, id: l1, from: [540, 100], to: [540, 900], strike_at: [0.8] }
+  - { kind: panel, id: p1, polygon: [[100,100],[500,100],[500,400],[100,400]], t_in: 0.2, shatter_at: 2.2 }
+  - { kind: sfx_text, id: sfx1, at: [400, 300], text: "BOOM", t_in: 1.2 }
+  - { kind: attractor_swarm, id: att1, at: [600, 400], attractor: lorenz, count: 16, trail_len: 12, t_in: 0.4 }
+cast:
+  - { type: actor, id: hero, at: [400, 840], height: 240, has_blade: true }
+beats:
+  - label: "FIRE SLASH"
+    at: 0.5
+    duration: 0.8
+    verbs:
+      - { verb: slash, actor: hero, element: fire, impact_style: bw_invert }
+  - label: "BURST"
+    at: 1.5
+    duration: 0.8
+    verbs:
+      - { verb: impact_burst, at: [600, 820], style: both, force: 1.2, count: 12 }
+"#;
+        let sheet: dsl::BeatSheet = serde_yaml::from_str(yaml).unwrap();
+        let scene = dsl::compile_beatsheet(&sheet).unwrap();
+        let events = extract_sfx_events(&scene);
+        assert!(events.iter().any(|e| matches!(e.kind, SfxKind::AnimeImpactDrop { .. })));
+        assert!(events.iter().any(|e| matches!(e.kind, SfxKind::ElementalSlash { .. })));
+        assert!(events.iter().any(|e| matches!(e.kind, SfxKind::ThunderCrack { .. })));
+        assert!(events.iter().any(|e| matches!(e.kind, SfxKind::StormWindBed { .. })));
+        assert!(events.iter().any(|e| matches!(e.kind, SfxKind::PanelSnap { .. })));
+        assert!(events.iter().any(|e| matches!(e.kind, SfxKind::MorphShimmer { .. })));
+
+        let (a, stats) = synthesize_scene_audio(&scene, -2.0);
+        let (b, _) = synthesize_scene_audio(&scene, -2.0);
+        assert_eq!(a, b, "audio synthesis must be bit-identical");
+        assert!(stats.peak_linear <= 0.985);
+        let mean: f64 = a.iter().map(|&v| v as f64 / 32768.0).sum::<f64>() / a.len().max(1) as f64;
+        assert!(mean.abs() < 0.01, "DC offset too high: {}", mean);
     }
 }

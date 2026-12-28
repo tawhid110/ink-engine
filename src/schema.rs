@@ -1567,6 +1567,58 @@ pub struct ImpactFrameEvent {
     pub seed: u64,
 }
 
+/// Audio source for reactive animation bindings & lip-sync (Step 9.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioSourceKind {
+    #[default]
+    Vo,
+    Bgm,
+}
+
+/// Frequency band for audio-reactive animation bindings (Step 9.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioBand {
+    #[default]
+    Rms,
+    Low,
+    Mid,
+    High,
+}
+
+/// Target visual property modulated by an audio envelope (Step 9.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioReactiveProp {
+    Scale,
+    Opacity,
+    Emissive,
+    CameraZoom,
+    CameraShake,
+    BloomIntensity,
+    Storminess,
+}
+
+fn default_audio_smooth_ms() -> f32 {
+    60.0
+}
+
+/// Maps a smoothed frequency-band energy from VO or BGM onto a visual property (Step 9.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioBinding {
+    #[serde(default)]
+    pub source: AudioSourceKind,
+    #[serde(default)]
+    pub band: AudioBand,
+    pub target: String,
+    pub prop: AudioReactiveProp,
+    pub min: f32,
+    pub max: f32,
+    #[serde(default = "default_audio_smooth_ms")]
+    pub smooth_ms: f32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SceneShot {
     pub id: String,
@@ -1598,6 +1650,8 @@ pub struct SceneShot {
     pub lighting: LightingSpec,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub impact_frames: Vec<ImpactFrameEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_bindings: Vec<AudioBinding>,
 }
 
 impl SceneShot {
@@ -1624,6 +1678,7 @@ impl SceneShot {
             postfx: self.postfx.clone(),
             lighting: self.lighting.clone(),
             impact_frames: self.impact_frames.clone(),
+            audio_bindings: self.audio_bindings.clone(),
             scenes: Vec::new(),
             base_dir: parent.base_dir.clone(),
         }
@@ -1663,6 +1718,8 @@ pub struct Scene {
     pub lighting: LightingSpec,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub impact_frames: Vec<ImpactFrameEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_bindings: Vec<AudioBinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenes: Vec<SceneShot>,
     #[serde(skip)]
@@ -2077,6 +2134,95 @@ pub struct RigVerletChainSpec {
     pub z_offset: i32,
     #[serde(default)]
     pub seed: u64,
+}
+
+/// Eye expression state for `FaceRigSpec` (Step 8.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EyeExpression {
+    #[default]
+    Open,
+    Half,
+    Closed,
+    GlowAngry,
+    WideShock,
+}
+
+/// Eyebrow expression state for `FaceRigSpec` (Step 8.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowExpression {
+    #[default]
+    Neutral,
+    Angry,
+    Sad,
+    Raised,
+}
+
+/// Mouth viseme shape for dialogue lip-sync & expressions (Step 8.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouthViseme {
+    #[default]
+    Closed,
+    SmallO,
+    MidOpen,
+    WideA,
+    Grit,
+}
+
+fn default_glint_dur() -> f32 {
+    0.35
+}
+fn default_eye_color() -> String {
+    "#38BDF8".to_string()
+}
+fn default_glint_color() -> String {
+    "#FF3B5C".to_string()
+}
+
+/// Timed expression override or eye-glint flare on a `FaceRigSpec` (Step 8.4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExpressionEvent {
+    pub t: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eyes: Option<EyeExpression>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brows: Option<BrowExpression>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mouth: Option<MouthViseme>,
+    #[serde(default)]
+    pub eye_glint: bool,
+    #[serde(default = "default_glint_dur")]
+    pub glint_duration: f32,
+}
+
+/// Facial expression rig with deterministic auto-blinking & audio-driven lip-sync (Step 8.4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceRigSpec {
+    pub bone_id: String,
+    #[serde(default)]
+    pub local_offset: [f32; 2],
+    #[serde(default = "default_one")]
+    pub scale: f32,
+    #[serde(default = "default_true")]
+    pub auto_blink: bool,
+    #[serde(default = "default_true")]
+    pub lip_sync: bool,
+    #[serde(default)]
+    pub default_eyes: EyeExpression,
+    #[serde(default)]
+    pub default_brows: BrowExpression,
+    #[serde(default)]
+    pub default_mouth: MouthViseme,
+    #[serde(default = "default_eye_color")]
+    pub eye_color: String,
+    #[serde(default = "default_glint_color")]
+    pub glint_color: String,
+    #[serde(default)]
+    pub seed: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<ExpressionEvent>,
 }
 
 /// Vector or transparent PNG cutout attachment mounted on a bone (Step 8.2).
@@ -2670,6 +2816,8 @@ pub enum SchematicNode {
         attachments: Vec<RigAttachment>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         verlet_chains: Vec<RigVerletChainSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face_rig: Option<FaceRigSpec>,
         #[serde(default, flatten)]
         meta: LayerMeta,
     },
@@ -4199,6 +4347,7 @@ impl Scene {
                     ik_constraints,
                     attachments,
                     verlet_chains,
+                    face_rig,
                     ..
                 } => {
                     let lbl = format!("schematics[{}] bone_rig '{}'", i, id);
@@ -4213,6 +4362,7 @@ impl Scene {
                         ik_constraints,
                         attachments,
                         verlet_chains,
+                        face_rig.as_ref(),
                         self.base_dir.as_deref(),
                         &lbl,
                         &mut errs,
@@ -4251,6 +4401,17 @@ impl Scene {
                         i, sc, e
                     ));
                 }
+            }
+        }
+        for (i, ab) in self.audio_bindings.iter().enumerate() {
+            if ab.target.trim().is_empty() {
+                errs.push(format!("audio_bindings[{}]: target must not be empty", i));
+            }
+            if !ab.min.is_finite() || !ab.max.is_finite() || !ab.smooth_ms.is_finite() || ab.smooth_ms < 0.0 {
+                errs.push(format!(
+                    "audio_bindings[{}]: min/max/smooth_ms must be finite and smooth_ms >= 0.0",
+                    i
+                ));
             }
         }
         self.lighting.validate(&mut errs);
@@ -4753,6 +4914,7 @@ impl Scene {
             postfx: PostFxSpec::default(),
             lighting: LightingSpec::default(),
             impact_frames: vec![],
+            audio_bindings: vec![],
             scenes: vec![],
             base_dir: None,
         }

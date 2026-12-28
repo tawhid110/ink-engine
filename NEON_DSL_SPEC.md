@@ -20,6 +20,7 @@ depth_preset: auto         # auto | industrial | microscopic | blueprint_cad | n
 camera_tracks: {}          # optional continuous Track overrides: { target?, zoom?, shake? }
 postfx: {}                 # optional { bloom, chromatic_aberration, zoom_blur, zoom_blur_focal, lens_flare, lens_flare_anchor?, lens_flare_color?, vignette, film_grain, color_grade: { preset: none|teal_orange|cold_storm|sepia_flashback|cyber_neon }, dof: { enabled, max_blur_px } }
 lighting: {}               # optional { enabled, light_angle_deg, rim_color, rim_width, rim_intensity, cel_shadow_color, cel_shadow_offset, cel_shadow_opacity, god_rays? }
+audio_bindings: []         # optional [{ source: vo|bgm, band: rms|low|mid|high, target, prop: scale|opacity|emissive|camera_zoom|camera_shake|bloom_intensity|storminess, min, max, smooth_ms }]
 environment: []            # optional list of EnvProp (tagged by `kind`)
 cast: []                   # optional upfront entities (`type: actor` | `type: bio`)
 beats: []                  # required (>= 1 beat) for single-scene mode
@@ -112,7 +113,7 @@ All `EnvProp` entries accept `active_color` **or** alias `color`.
 | `waveform` | `id`, `rect?` or (`at?`, `size?` `[360, 108]`), `freq_hz` (`3.5`), `label?`, `active_color` (`primary`), `spike_at?`, `spikes[]` *(auto-collects `slash`/`clash`/`shatter_prop`/`lyse`/`fire_impulse`/`dock_ligand`)* |
 | `bracket` | `id`, `from`, `to`, `offset` (`28`), `label?`, `active_color` (`primary`) |
 | `panel` | `id`, `polygon[]` (`>=3` pts), `border_width` (`10`), `border_color`, `gutter_color?`, `bg_color?`, `screentone?`, `clip_children[]`, `popout_children[]`, `scroll_offset?`, `shatter_at?`, `shatter_force` (`1.25`), `seed` |
-| `bone_rig` | `id`, `at`, `scale`, `rot_deg`, `bones[]`, `ik_constraints[]`, `attachments[]` (with optional `mesh` deform), `verlet_chains[]` (fixed-step `60 Hz`, optional `emissive_rim`) |
+| `bone_rig` | `id`, `at`, `scale`, `rot_deg`, `bones[]`, `ik_constraints[]`, `attachments[]` (with optional `mesh` deform), `verlet_chains[]` (fixed-step `60 Hz`, optional `emissive_rim`), `face_rig?` (`bone_id`, `local_offset`, `scale`, `auto_blink`, `lip_sync`, `default_eyes`, `default_brows`, `default_mouth`, `eye_color`, `glint_color`, `seed`) |
 
 Semantic color strings: `primary`, `cyan`, `amber`, `crimson`, `teal`, `emerald`, `violet`, `coral`, `rose`, `gold`, `ivory`, or `#RRGGBB`.  
 Enum accents: `primary`, `cyan`, `amber`, `crimson`.
@@ -166,6 +167,7 @@ Every `environment[]` prop, `cast[]` member, `enter`, and `spawn_bio` accepts op
 | `pose_bone` | `rig`, `bone`, `rot_deg?`, `pos?`, `scale?`, `curve?` |
 | `swap_attachment` | `rig`, `attachment`, `visible` — seeds initial `t=0` `Hold` key automatically |
 | `ik_target` | `rig`, `constraint`, `to` (world anchor, converted to rig-local), `curve?` |
+| `expression` | `target` (`bone_rig` id), `eyes?` (`open` \| `half` \| `closed` \| `glow_angry` \| `wide_shock`), `brows?` (`neutral` \| `angry` \| `sad` \| `raised`), `mouth?` (`closed` \| `small_o` \| `mid_open` \| `wide_a` \| `grit`), `eye_glint?` (`bool`, blooms 4-point star flare) |
 
 ### Bio / Immunology Verbs
 | `verb` | Fields & Defaults |
@@ -211,13 +213,13 @@ Every `environment[]` prop, `cast[]` member, `enter`, and `spawn_bio` accepts op
 ink_engine validate scene.yaml
 ink_engine compile scene.yaml --out scene.json
 
-# 2. Fast visual QA (always inspect before final MP4!)
-ink_engine contact-sheet scene.yaml --times 0.6,2.0,3.4,4.5 --srt subs.srt --out qa.png
+# 2. Fast visual QA (always inspect before final MP4!; supports --audio/--bgm for reactive & lip-sync preview)
+ink_engine contact-sheet scene.yaml --times 0.6,2.0,3.4,4.5 --audio vo.wav --bgm music.wav --srt subs.srt --out qa.png
 ink_engine preview scene.yaml --srt subs.srt --scale 0.5   # live Win32 hot-reload
 
-# 3. Final hardware h264_qsv + AAC render (--auto-sfx solo or mixed with --audio)
+# 3. Final hardware h264_qsv + AAC render (solo --auto-sfx or 3-track VO + ducked BGM + Foley)
 ink_engine render scene.yaml --auto-sfx --srt subs.srt --srt-style karaoke --srt-scale 1.0 --out final.mp4
-ink_engine render scene.yaml --audio vo.wav --auto-sfx --sfx-gain -14.0 --srt subs.srt --srt-style bold_outline --srt-scale 1.15 --out final_vo.mp4
+ink_engine render scene.yaml --audio vo.wav --bgm music.wav --bgm-gain -16 --bgm-duck-db -10 --bgm-fade-out 1.5 --auto-sfx --sfx-gain -14.0 --srt subs.srt --srt-style bold_outline --srt-scale 1.15 --out final_vo.mp4
 ```
 
 - **Subtitle flags (available on `render`, `frame`, `contact-sheet`, `theme-sheet`, `preview`):**
